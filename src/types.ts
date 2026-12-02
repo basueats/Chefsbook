@@ -1,0 +1,190 @@
+export type NavSection =
+  | 'feed'
+  | 'media'
+  | 'recipes'
+  | 'books'
+  | 'jobs'
+  | 'chefs'
+  | 'messages'
+  | 'admin';
+
+export interface ChefStory {
+  id: string;
+  chefId: string;
+  chefName: string;
+  chefAvatar: string;
+  chefWorkplace: string;
+  title: string;
+  mediaImage: string;
+  mediaVideo?: string;
+  timeAgo: string;
+}
+
+export type PostCategory =
+  | 'Recipe'
+  | 'Book'
+  | 'Menu'
+  | 'Cooking Video'
+  | 'Photo'
+  | 'Job Posting'
+  | 'General';
+
+export interface Chef {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  currentWorkplace: string;
+  title: string;
+  city: string;
+  country: string;
+  avatar: string;
+  cuisines: string[];
+  experienceYears: number;
+  verified: boolean;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string;
+  registeredAt?: string;
+  lastLoginAt?: string;
+  bio: string;
+  languages: string[];
+}
+
+export interface GroundingSource {
+  title: string;
+  url: string;
+}
+
+export type JobTimeframe = 'all' | 'hours' | 'week' | 'month';
+
+export interface LiveJobsSyncMeta {
+  lastSyncedAt: string | null;
+  nextSyncAt: string;
+  isSyncing: boolean;
+  error: string | null;
+  regionQuery: string;
+  timeframe?: JobTimeframe;
+}
+
+export interface CulinaryJob {
+  id: string;
+  title: string;
+  organization: string;
+  city: string;
+  country: string;
+  employmentType: 'Full-Time' | 'Contract' | 'Private Household' | 'Event Seasonal';
+  cuisineFocus: string;
+  salaryRangeUsd: string;
+  postedDate: string;
+  postedHoursAgo?: number;
+  recencyBucket?: 'hours' | 'week' | 'month';
+  applicantsCount: number;
+  status: 'Open' | 'Interviewing' | 'Filled';
+  description: string;
+  requirements: string[];
+  originalAdUrl: string;
+  sourcePlatform: string;
+  isLiveSynced?: boolean;
+  fetchedAt?: string;
+}
+
+export interface CommunityGroup {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  category: string;
+  creatorName: string;
+  memberCount: number;
+  joined: boolean;
+  coverImage: string;
+}
+
+export interface CommunityPost {
+  id: string;
+  communityId?: string;
+  communityName?: string;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  authorWorkplace: string;
+  authorExperienceYears: number;
+  authorAvatar: string;
+  city: string;
+  category: PostCategory;
+  title: string;
+  body: string;
+  image?: string;
+  video?: string;
+  externalUrl?: string;
+  sourceLabel?: string;
+  isExtracted?: boolean;
+  timestamp: string;
+  likes: number;
+  likedByMe: boolean;
+  upvotes: number;
+  userVote: -1 | 0 | 1;
+  savedByMe: boolean;
+  comments: { id: string; author: string; text: string; time: string }[];
+}
+
+export interface ExternalFeedMeta {
+  lastSyncedAt: string | null;
+  error: string | null;
+  sourceUrls: string[];
+}
+
+export interface ExternalFeedsResponse {
+  media: CommunityPost[];
+  recipes: CommunityPost[];
+  books: CommunityPost[];
+  meta: {
+    media: ExternalFeedMeta;
+    recipes: ExternalFeedMeta;
+    books: ExternalFeedMeta;
+  };
+}
+
+export interface DirectMessage {
+  id: string;
+  sender: 'me' | 'them';
+  text: string;
+  image?: string;
+  time: string;
+}
+
+export interface MessageThread {
+  id: string;
+  participantId: string;
+  participantName: string;
+  participantRole: string;
+  participantWorkplace: string;
+  participantExperienceYears: number;
+  participantAvatar: string;
+  unread: boolean;
+  messages: DirectMessage[];
+}
+
+export interface FeedPostsPageResponse {
+  posts: CommunityPost[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+  totalAllPosts: number;
+  categoryCounts: Record<string, number>;
+  communityCounts: Record<string, number>;
+  shardRouted?: number;
+}
+
+export interface ChefsPageResponse {
+  chefs: Chef[];
+  total: number;
+  registeredCount: number;
+  totalEmailVerified?: number;
+  networkCapacity?: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+}
+

@@ -1,0 +1,1450 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowBigDown,
+  ArrowBigUp,
+  BookOpen,
+  Bookmark,
+  Briefcase,
+  ChefHat,
+  Clapperboard,
+  ExternalLink,
+  Heart,
+  Home,
+  ImagePlus,
+  Images,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldCheck,
+  Users,
+  UtensilsCrossed,
+  Video,
+  X,
+} from 'lucide-react';
+import {
+  Chef,
+  ChefStory,
+  CommunityGroup,
+  CommunityPost,
+  CulinaryJob,
+  LiveJobsSyncMeta,
+  NavSection,
+  PostCategory,
+} from '../types';
+import { ASSETS, autoClassifyPost } from '../data/seedData';
+import { ResilientImage } from './ResilientImage';
+
+function safeExternalUrl(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface FeedFilterState {
+  category: 'All' | 'Saved' | PostCategory;
+  communityId: string;
+  sort: 'new' | 'top';
+  q: string;
+}
+
+interface FeedViewProps {
+  currentChef: Chef;
+  chefs: Chef[];
+  communities: CommunityGroup[];
+  stories: ChefStory[];
+  posts: CommunityPost[];
+  totalAllPosts: number;
+  totalFilteredPosts: number;
+  hasMorePosts: boolean;
+  feedLoading: boolean;
+  categoryCounts: Record<string, number>;
+  communityCounts: Record<string, number>;
+  feedFilter: FeedFilterState;
+  onChangeFeedFilter: (next: Partial<FeedFilterState>) => void;
+  onLoadMorePosts: () => void;
+  jobs: CulinaryJob[];
+  liveSyncMeta: LiveJobsSyncMeta;
+  onSyncLiveJobs: (region?: string) => void;
+  onNavigate: (section: NavSection) => void;
+  onSelectChef: (chef: Chef) => void;
+  onOpenPrivateChat: (chef: Chef) => void;
+  onCreatePost: (post: CommunityPost) => void;
+  onCreateStory: (story: ChefStory) => void;
+  onCreateJobFromPost?: (job: CulinaryJob) => void;
+  onVotePost: (postId: string, dir: 1 | -1) => void;
+  onToggleLikePost: (postId: string) => void;
+  onToggleSavePost: (postId: string) => void;
+  onAddComment: (postId: string, author: string, text: string) => void;
+  onCreateCommunity: (group: CommunityGroup) => void;
+  onToggleJoinCommunity: (groupId: string) => void;
+}
+
+const SEGREGATION_TABS: { id: 'All' | 'Saved' | PostCategory; label: string }[] = [
+  { id: 'All', label: 'All Posts' },
+  { id: 'Recipe', label: 'Recipes' },
+  { id: 'Book', label: 'Books' },
+  { id: 'Menu', label: 'Menus' },
+  { id: 'Cooking Video', label: 'Cooking Videos' },
+  { id: 'Photo', label: 'Photos' },
+  { id: 'Job Posting', label: 'Job Posts' },
+  { id: 'Saved', label: 'Saved' },
+];
+
+export const FeedView: React.FC<FeedViewProps> = ({
+  currentChef,
+  chefs,
+  communities,
+  stories,
+  posts,
+  totalAllPosts,
+  totalFilteredPosts,
+  hasMorePosts,
+  feedLoading,
+  categoryCounts,
+  communityCounts,
+  feedFilter,
+  onChangeFeedFilter,
+  onLoadMorePosts,
+  jobs,
+  liveSyncMeta,
+  onSyncLiveJobs,
+  onNavigate,
+  onSelectChef,
+  onOpenPrivateChat,
+  onCreatePost,
+  onCreateStory,
+  onCreateJobFromPost,
+  onVotePost,
+  onToggleLikePost,
+  onToggleSavePost,
+  onAddComment,
+  onCreateCommunity,
+  onToggleJoinCommunity,
+}) => {
+  const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
+  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const activeSegTab = feedFilter.category;
+  const selectedCommunityId = feedFilter.communityId;
+  const sortOrder = feedFilter.sort;
+
+  useEffect(() => {
+    const el = loadMoreSentinelRef.current;
+    if (!el || !hasMorePosts || feedLoading) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          onLoadMorePosts();
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMorePosts, feedLoading, onLoadMorePosts]);
+
+  // Facebook-style Create Post Modal state
+  const [showComposerModal, setShowComposerModal] = useState(false);
+  const [composerMode, setComposerMode] = useState<'Auto' | PostCategory>('Auto');
+  const [composerCommunityId, setComposerCommunityId] = useState<string>(communities[0]?.id || '');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [imageData, setImageData] = useState('');
+  const [videoData, setVideoData] = useState('');
+  const [jobAdUrl, setJobAdUrl] = useState('');
+  const [showJobLinkInput, setShowJobLinkInput] = useState(false);
+
+  // Stories State
+  const [activeStory, setActiveStory] = useState<ChefStory | null>(null);
+  const [showCreateStoryModal, setShowCreateStoryModal] = useState(false);
+  const [storyTitle, setStoryTitle] = useState('');
+  const [storyImage, setStoryImage] = useState('');
+  const [storyVideo, setStoryVideo] = useState('');
+
+  // Create Community Modal State
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [groupCat, setGroupCat] = useState('Recipes & Technique');
+  const [groupDesc, setGroupDesc] = useState('');
+  const [groupCover, setGroupCover] = useState('');
+
+  const firstName = currentChef.name.split(' ')[0] || currentChef.name;
+
+  const detectedCategory = autoClassifyPost({
+    title,
+    body,
+    hasVideo: Boolean(videoData),
+    hasImage: Boolean(imageData),
+    hasJobUrl: Boolean(jobAdUrl.trim()),
+    selectedMode: composerMode,
+  });
+
+  const openComposerWithPreset = (preset: 'Auto' | PostCategory, enableJobLink = false) => {
+    setComposerMode(preset);
+    setShowJobLinkInput(enableJobLink || preset === 'Job Posting');
+    setShowComposerModal(true);
+  };
+
+  const handleMediaFile = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      if (file.type.startsWith('video/')) {
+        setVideoData(reader.result);
+        setImageData('');
+      } else {
+        setImageData(reader.result);
+        setVideoData('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePublishPost = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !body.trim()) return;
+
+    const chosenGroup = communities.find((g) => g.id === composerCommunityId);
+    const finalCategory = detectedCategory;
+    const validJobLink = safeExternalUrl(jobAdUrl);
+
+    onCreatePost({
+      id: `post-${Date.now()}`,
+      communityId: chosenGroup?.id,
+      communityName: chosenGroup?.slug,
+      authorId: currentChef.id,
+      authorName: currentChef.name,
+      authorRole: currentChef.title,
+      authorWorkplace: currentChef.currentWorkplace,
+      authorExperienceYears: currentChef.experienceYears,
+      authorAvatar: currentChef.avatar,
+      city: `${currentChef.city}, ${currentChef.country}`,
+      category: finalCategory,
+      title: title.trim(),
+      body: body.trim(),
+      image: imageData || undefined,
+      video: videoData || undefined,
+      externalUrl: validJobLink,
+      timestamp: 'Just now',
+      likes: 1,
+      likedByMe: true,
+      upvotes: 1,
+      userVote: 1,
+      savedByMe: false,
+      comments: [],
+    });
+
+    if (finalCategory === 'Job Posting' && validJobLink && onCreateJobFromPost) {
+      onCreateJobFromPost({
+        id: `JOB-${Math.floor(400 + Math.random() * 590)}`,
+        title: title.trim(),
+        organization: currentChef.currentWorkplace,
+        city: currentChef.city,
+        country: currentChef.country,
+        employmentType: 'Full-Time',
+        cuisineFocus: currentChef.cuisines[0] || 'Culinary',
+        salaryRangeUsd: 'Competitive package',
+        postedDate: 'Just now',
+        applicantsCount: 0,
+        status: 'Open',
+        description: body.trim(),
+        requirements: ['Shared via Chef Feed', 'Open original ad link to apply'],
+        originalAdUrl: validJobLink,
+        sourcePlatform: 'Chef Network Post',
+      });
+    }
+
+    setTitle('');
+    setBody('');
+    setImageData('');
+    setVideoData('');
+    setJobAdUrl('');
+    setShowJobLinkInput(false);
+    setComposerMode('Auto');
+    setShowComposerModal(false);
+    onChangeFeedFilter({ category: 'All' });
+  };
+
+  const handleCreateStorySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!storyTitle.trim() || (!storyImage && !storyVideo)) return;
+    onCreateStory({
+      id: `story-${Date.now()}`,
+      chefId: currentChef.id,
+      chefName: currentChef.name,
+      chefAvatar: currentChef.avatar,
+      chefWorkplace: currentChef.currentWorkplace,
+      title: storyTitle.trim(),
+      mediaImage: storyImage || ASSETS.dishFeast,
+      mediaVideo: storyVideo || undefined,
+      timeAgo: 'Just now',
+    });
+    setStoryTitle('');
+    setStoryImage('');
+    setStoryVideo('');
+    setShowCreateStoryModal(false);
+  };
+
+  const handleCreateGroupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!groupName.trim() || !groupDesc.trim()) return;
+    const slug = groupName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const id = `grp-${Date.now()}`;
+    onCreateCommunity({
+      id,
+      name: groupName.trim(),
+      slug: `c/${slug || 'chefs'}`,
+      description: groupDesc.trim(),
+      category: groupCat,
+      creatorName: currentChef.name,
+      memberCount: 1,
+      joined: true,
+      coverImage: groupCover || ASSETS.dishFeast,
+    });
+    setGroupName('');
+    setGroupDesc('');
+    setGroupCover('');
+    setShowCreateGroup(false);
+    onChangeFeedFilter({ communityId: id });
+  };
+
+  const filteredPosts = posts;
+
+  return (
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: Facebook-Style Chef Navigation & Communities */}
+        <aside className="lg:col-span-3 space-y-5 lg:sticky lg:top-20">
+          {/* Logged-in Chef Shortcut */}
+          <div className="bg-white border border-slate-200 rounded-xl p-2 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => onSelectChef(currentChef)}
+              className="w-full flex items-center gap-3 p-2.5 rounded-lg hover:bg-slate-100 text-left transition-colors cursor-pointer"
+            >
+              <ResilientImage
+                src={currentChef.avatar}
+                alt={currentChef.name}
+                className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 truncate">{currentChef.name}</p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {currentChef.currentWorkplace}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeFeedFilter({ category: 'All' })}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <Home className="w-4 h-4 text-[#E86F24] shrink-0" />
+              <span>Chef Feed Overview</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('media')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <Images className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Photos &amp; Videos</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('recipes')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <ChefHat className="w-4 h-4 text-[#C85814] shrink-0" />
+              <span>Recipes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('books')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <BookOpen className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>Culinary Books</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeFeedFilter({ category: 'Menu' })}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <UtensilsCrossed className="w-4 h-4 text-slate-700 shrink-0" />
+              <span>Tasting Menus</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('jobs')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <Briefcase className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>Culinary Jobs</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('chefs')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <Users className="w-4 h-4 text-slate-700 shrink-0" />
+              <span>Chefs Directory</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeFeedFilter({ category: 'Saved' })}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <Bookmark className="w-4 h-4 text-purple-700 shrink-0" />
+              <span>Saved Posts</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('messages')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <MessageCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>Private Messages</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('admin')}
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4 text-slate-600 shrink-0" />
+              <span>Admin Chef Data</span>
+            </button>
+          </div>
+
+          {/* Communities Shortcuts */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-slate-500">Your Chef Communities</h2>
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(true)}
+                className="text-xs font-semibold text-[#C85814] hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Create
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => onChangeFeedFilter({ communityId: 'all' })}
+                className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium cursor-pointer tabular-nums ${
+                  selectedCommunityId === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                All Communities ({totalAllPosts})
+              </button>
+              {communities.map((g) => {
+                const postTotal = communityCounts[g.id];
+                return (
+                  <div
+                    key={g.id}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg ${
+                      selectedCommunityId === g.id ? 'bg-slate-900 text-white' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onChangeFeedFilter({ communityId: g.id })}
+                      className="text-left min-w-0 flex-1 cursor-pointer"
+                    >
+                      <p className="font-mono text-xs font-semibold truncate">{g.slug}</p>
+                      <p
+                        className={`text-[11px] truncate tabular-nums ${
+                          selectedCommunityId === g.id ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {g.memberCount.toLocaleString()} chefs
+                        {typeof postTotal === 'number' ? ` · ${postTotal} posts` : ''}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleJoinCommunity(g.id)}
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded cursor-pointer shrink-0 ${
+                        g.joined
+                          ? selectedCommunityId === g.id
+                            ? 'bg-slate-700 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                          : 'bg-[#E86F24] text-white'
+                      }`}
+                    >
+                      {g.joined ? 'Joined' : 'Join'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </aside>
+
+        {/* CENTER COLUMN: Compact Facebook Composer + Stories Strip + Auto-Segregated Feed */}
+        <section className="lg:col-span-6 space-y-5">
+          {/* 1. Compact Facebook-style "What's on your mind?" Composer Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onSelectChef(currentChef)}
+                className="shrink-0 cursor-pointer"
+              >
+                <ResilientImage
+                  src={currentChef.avatar}
+                  alt={currentChef.name}
+                  className="w-10 h-10 rounded-full object-cover object-top"
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => openComposerWithPreset('Auto')}
+                className="flex-1 text-left px-4 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200/80 text-sm text-slate-600 transition-colors cursor-pointer truncate"
+              >
+                What&apos;s on your mind, Chef {firstName}? Share a recipe, book, photo, video, or job...
+              </button>
+            </div>
+
+            <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => openComposerWithPreset('Cooking Video')}
+                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                <Video className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>Cooking Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openComposerWithPreset('Photo')}
+                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                <ImagePlus className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Photo / Dish</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openComposerWithPreset('Auto')}
+                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                <Clapperboard className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <span>Recipe / Book / Job</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Facebook-Style Chef Kitchen Stories Strip */}
+          <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+            {/* Create Story Card */}
+            <button
+              type="button"
+              onClick={() => setShowCreateStoryModal(true)}
+              className="relative w-28 sm:w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0 flex flex-col cursor-pointer group"
+            >
+              <div className="h-28 w-full overflow-hidden bg-slate-100">
+                <ResilientImage
+                  src={currentChef.avatar}
+                  alt={currentChef.name}
+                  className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                />
+              </div>
+              <div className="flex-1 flex flex-col items-center justify-center relative px-2 pt-3 pb-2 bg-white">
+                <span className="absolute -top-4 w-8 h-8 rounded-full bg-[#E86F24] text-white flex items-center justify-center ring-4 ring-white">
+                  <Plus className="w-4 h-4" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-900 text-center leading-tight">
+                  Create Story
+                </span>
+              </div>
+            </button>
+
+            {stories.map((story) => (
+              <button
+                key={story.id}
+                type="button"
+                onClick={() => setActiveStory(story)}
+                className="relative w-28 sm:w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 text-left cursor-pointer group"
+              >
+                <ResilientImage
+                  src={story.mediaImage}
+                  alt={story.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+                <div
+                  className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25"
+                  aria-hidden="true"
+                />
+                <div className="absolute top-2.5 left-2.5 w-8 h-8 rounded-full p-0.5 bg-[#E86F24]">
+                  <ResilientImage
+                    src={story.chefAvatar}
+                    alt={story.chefName}
+                    className="w-full h-full rounded-full object-cover object-top"
+                  />
+                </div>
+                <div className="absolute bottom-2.5 left-2.5 right-2.5">
+                  <p className="text-[11px] font-semibold text-white leading-tight line-clamp-2">
+                    {story.chefName}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {/* 3. Auto-Segregation Filter Tabs & Community Feed Search */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={feedFilter.q}
+                onChange={(e) => onChangeFeedFilter({ q: e.target.value })}
+                placeholder={`Search across ${totalAllPosts.toLocaleString()} community chef posts, recipes, menus, or cities...`}
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SEGREGATION_TABS.map((tab) => {
+                  const count = categoryCounts[tab.id] ?? 0;
+                  const active = activeSegTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => onChangeFeedFilter({ category: tab.id })}
+                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                        active
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onChangeFeedFilter({ sort: 'new' })}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                    sortOrder === 'new' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
+                  }`}
+                >
+                  Newest
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeFeedFilter({ sort: 'top' })}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                    sortOrder === 'top' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
+                  }`}
+                >
+                  Top Voted
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Segregated Feed Stream */}
+          <div className="space-y-4">
+            {filteredPosts.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+                <p className="text-sm text-slate-500">
+                  No posts in this category yet. Publish a {activeSegTab} post and it will appear
+                  here automatically.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openComposerWithPreset('Auto')}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                >
+                  Create Post
+                </button>
+              </div>
+            ) : (
+              filteredPosts.map((post) => {
+                const postChef = chefs.find((c) => c.id === post.authorId) || {
+                  id: post.authorId,
+                  name: post.authorName,
+                  email: '',
+                  phone: '',
+                  currentWorkplace: post.authorWorkplace,
+                  title: post.authorRole,
+                  city: post.city.split(',')[0] || post.city,
+                  country: post.city.split(',')[1]?.trim() || 'Global',
+                  avatar: post.authorAvatar,
+                  cuisines: [],
+                  experienceYears: post.authorExperienceYears,
+                  verified: true,
+                  bio: '',
+                  languages: ['English'],
+                };
+                const safeJobHref = post.externalUrl ? safeExternalUrl(post.externalUrl) : undefined;
+                const isCommentsOpen = Boolean(openComments[post.id]);
+
+                return (
+                  <article
+                    key={post.id}
+                    className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onSelectChef(postChef)}
+                          className="shrink-0 cursor-pointer"
+                        >
+                          <ResilientImage
+                            src={post.authorAvatar}
+                            alt={post.authorName}
+                            className="w-10 h-10 rounded-full object-cover object-top"
+                          />
+                        </button>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => onSelectChef(postChef)}
+                              className="font-semibold text-slate-900 hover:text-[#C85814] cursor-pointer"
+                            >
+                              {post.authorName}
+                            </button>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-500 tabular-nums">
+                              {post.authorExperienceYears} yrs exp
+                            </span>
+                            {post.communityName && (
+                              <>
+                                <span className="text-slate-400">·</span>
+                                <span className="font-mono text-[#C85814]">{post.communityName}</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {post.authorWorkplace} · {post.city} · {post.timestamp}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className="text-[11px] font-semibold text-[#C85814] shrink-0">
+                        {post.category}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="font-editorial text-xl font-semibold text-slate-900 leading-snug">
+                        {post.title}
+                      </h3>
+                      <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                        {post.body}
+                      </p>
+                    </div>
+
+                    {post.video ? (
+                      <div className="rounded-xl overflow-hidden bg-slate-950 border border-slate-200">
+                        <video src={post.video} controls className="w-full max-h-96" />
+                      </div>
+                    ) : post.image ? (
+                      <div className="relative rounded-xl overflow-hidden bg-slate-100 border border-slate-200 max-h-96">
+                        <ResilientImage
+                          src={post.image}
+                          alt={post.title}
+                          className="w-full max-h-96 object-cover"
+                        />
+                        {post.category === 'Cooking Video' && (
+                          <div className="absolute bottom-3 left-3 px-3 py-1 rounded-md bg-slate-950/80 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                            <Video className="w-3.5 h-3.5 text-[#E86F24]" />
+                            Cooking Clip
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+
+                    {safeJobHref && (
+                      <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                        <span className="text-xs text-slate-600 truncate">
+                          {post.category === 'Job Posting'
+                            ? 'Original Job Advertisement Link'
+                            : `Extracted Source: ${post.sourceLabel || 'External Reference'}`}
+                        </span>
+                        <a
+                          href={safeJobHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-md inline-flex items-center gap-1 shrink-0"
+                        >
+                          {post.category === 'Job Posting' ? 'Open Original Ad' : 'View Source'}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    )}
+
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                      <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                        <div className="inline-flex items-center gap-1 bg-slate-100 rounded-lg px-2 py-1">
+                          <button
+                            type="button"
+                            onClick={() => onVotePost(post.id, 1)}
+                            aria-label="Upvote"
+                            className={`cursor-pointer ${
+                              post.userVote === 1 ? 'text-[#E86F24]' : 'text-slate-500 hover:text-slate-900'
+                            }`}
+                          >
+                            <ArrowBigUp className={`w-4 h-4 ${post.userVote === 1 ? 'fill-[#E86F24]' : ''}`} />
+                          </button>
+                          <span className="font-mono font-semibold text-slate-900">{post.upvotes}</span>
+                          <button
+                            type="button"
+                            onClick={() => onVotePost(post.id, -1)}
+                            aria-label="Downvote"
+                            className={`cursor-pointer ${
+                              post.userVote === -1 ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                            }`}
+                          >
+                            <ArrowBigDown className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleLikePost(post.id)}
+                          className="inline-flex items-center gap-1.5 hover:text-[#E86F24] cursor-pointer"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${post.likedByMe ? 'fill-[#E86F24] text-[#E86F24]' : ''}`}
+                          />
+                          {post.likes}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenComments((prev) => ({ ...prev, [post.id]: !prev[post.id] }))
+                          }
+                          className="inline-flex items-center gap-1.5 hover:text-slate-900 cursor-pointer"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          {post.comments.length} Comments
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleSavePost(post.id)}
+                          className="inline-flex items-center gap-1.5 hover:text-slate-900 cursor-pointer"
+                        >
+                          <Bookmark
+                            className={`w-4 h-4 ${post.savedByMe ? 'fill-slate-900 text-slate-900' : ''}`}
+                          />
+                          {post.savedByMe ? 'Saved' : 'Save'}
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenPrivateChat(postChef)}
+                        className="px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Private Chat
+                      </button>
+                    </div>
+
+                    {(isCommentsOpen || post.comments.length > 0) && (
+                      <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                        {post.comments.map((c) => (
+                          <div key={c.id} className="text-xs bg-slate-50 rounded-lg px-3 py-2">
+                            <span className="font-semibold text-slate-900">{c.author}</span>{' '}
+                            <span className="text-slate-600">{c.text}</span>
+                            <span className="text-slate-400 ml-2">{c.time}</span>
+                          </div>
+                        ))}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const text = commentInputs[post.id]?.trim();
+                            if (!text) return;
+                            onAddComment(post.id, currentChef.name, text);
+                            setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
+                          }}
+                          className="flex gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={commentInputs[post.id] || ''}
+                            onChange={(e) =>
+                              setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
+                            }
+                            placeholder="Write a comment..."
+                            className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                          />
+                          <button
+                            type="submit"
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Send className="w-3 h-3" />
+                            Reply
+                          </button>
+                        </form>
+                      </div>
+                    )}
+                  </article>
+                );
+              })
+            )}
+
+            {filteredPosts.length > 0 && (
+              <div
+                ref={loadMoreSentinelRef}
+                className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3"
+              >
+                <p className="text-xs text-slate-500 tabular-nums">
+                  Showing {filteredPosts.length.toLocaleString()} of{' '}
+                  {totalFilteredPosts.toLocaleString()} community posts
+                </p>
+                {hasMorePosts && (
+                  <button
+                    type="button"
+                    disabled={feedLoading}
+                    onClick={onLoadMorePosts}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-60"
+                  >
+                    {feedLoading ? 'Loading community posts...' : 'Load More Community Posts'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT COLUMN: Live Global Jobs + Chef Contacts (WhatsApp) */}
+        <aside className="lg:col-span-3 space-y-5 lg:sticky lg:top-20">
+          {/* Live Global Jobs (10-min auto-refresh) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-medium text-[#C85814]">Auto-synced every 10m</p>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Culinary Jobs ({jobs.length})
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={liveSyncMeta.isSyncing}
+                onClick={() => onSyncLiveJobs()}
+                className="p-1.5 text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg cursor-pointer disabled:opacity-50"
+                title="Sync live global jobs now"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${liveSyncMeta.isSyncing ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {jobs.slice(0, 4).map((job) => {
+                const safeHref = safeExternalUrl(job.originalAdUrl);
+                return (
+                  <div key={job.id} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
+                    <p className="text-xs font-semibold text-slate-900 leading-snug">{job.title}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {job.organization} · {job.city}
+                    </p>
+                    <div className="flex items-center justify-between pt-0.5 text-[11px]">
+                      <span className="text-slate-400">{job.sourcePlatform}</span>
+                      {safeHref && (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-semibold text-[#C85814] hover:text-slate-900 inline-flex items-center gap-1"
+                        >
+                          Original Ad
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('jobs')}
+              className="w-full py-2 text-xs font-semibold text-slate-900 border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+            >
+              View All Jobs &amp; Original Ads
+            </button>
+          </div>
+
+          {/* Chef Contacts / Private Chat */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">Chef Contacts</h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('chefs')}
+                className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
+              >
+                All Chefs
+              </button>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {chefs
+                .filter((c) => c.id !== currentChef.id)
+                .slice(0, 5)
+                .map((chef) => (
+                  <div
+                    key={chef.id}
+                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectChef(chef)}
+                      className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                    >
+                      <ResilientImage
+                        src={chef.avatar}
+                        alt={chef.name}
+                        className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
+                          {chef.name}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {chef.city} · {chef.experienceYears} yrs exp
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPrivateChat(chef)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
+                    >
+                      Chat
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      {/* Facebook-style Create Post Modal */}
+      {showComposerModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <form
+            onSubmit={handlePublishPost}
+            className="w-full max-w-xl bg-white rounded-xl border border-slate-200 p-6 space-y-4 my-8"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h2 className="font-editorial text-2xl text-slate-900">Create Chef Post</h2>
+              <button
+                type="button"
+                onClick={() => setShowComposerModal(false)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <ResilientImage
+                  src={currentChef.avatar}
+                  alt={currentChef.name}
+                  className="w-9 h-9 rounded-full object-cover object-top"
+                />
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">{currentChef.name}</p>
+                  <p className="text-[11px] text-[#C85814] font-medium">
+                    Auto-segregates into: {detectedCategory}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Select post category or auto-detect"
+                  value={composerMode}
+                  onChange={(e) => setComposerMode(e.target.value as 'Auto' | PostCategory)}
+                  className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white font-medium"
+                >
+                  <option value="Auto">Auto-Segregate (Smart)</option>
+                  <option value="Recipe">Recipe</option>
+                  <option value="Book">Culinary Book</option>
+                  <option value="Menu">Menu Share</option>
+                  <option value="Cooking Video">Cooking Video</option>
+                  <option value="Photo">Photo</option>
+                  <option value="Job Posting">Job Posting</option>
+                </select>
+
+                <select
+                  aria-label="Community group"
+                  value={composerCommunityId}
+                  onChange={(e) => setComposerCommunityId(e.target.value)}
+                  className="text-xs font-mono border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                >
+                  {communities.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.slug}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Title (e.g. Recipe: Saffron Sea Bass, Book: Salt Fat Acid Heat, or Hiring Sous Chef...)"
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
+            />
+
+            <textarea
+              rows={4}
+              required
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={`What's cooking, Chef ${firstName}? Share ingredients, book notes, menu courses, or job details...`}
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
+            />
+
+            {(showJobLinkInput || composerMode === 'Job Posting') && (
+              <input
+                type="url"
+                value={jobAdUrl}
+                onChange={(e) => setJobAdUrl(e.target.value)}
+                placeholder="Original job advertisement URL (https://linkedin.com/jobs/...)"
+                className="w-full px-3.5 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50"
+              />
+            )}
+
+            {imageData && (
+              <div className="relative rounded-lg overflow-hidden border border-slate-200 max-h-60 bg-slate-100">
+                <img src={imageData} alt="Post upload preview" className="w-full max-h-60 object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setImageData('')}
+                  className="absolute top-2 right-2 p-1.5 bg-slate-900/80 text-white rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {videoData && (
+              <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-950">
+                <video src={videoData} controls className="w-full max-h-64" />
+                <button
+                  type="button"
+                  onClick={() => setVideoData('')}
+                  className="absolute top-2 right-2 p-1.5 bg-slate-900/80 text-white rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer">
+                  <ImagePlus className="w-4 h-4 text-emerald-600" />
+                  Photo / Video
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    onChange={(e) => handleMediaFile(e.target.files?.[0])}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setShowJobLinkInput((prev) => !prev)}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-600" />
+                  {showJobLinkInput ? 'Hide Job Link' : 'Add Job Link'}
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                className="px-5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+              >
+                Publish Post
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Story Modal */}
+      {showCreateStoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleCreateStorySubmit}
+            className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-editorial text-2xl text-slate-900">Share Kitchen Story</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateStoryModal(false)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-xl p-5 bg-slate-50 cursor-pointer hover:bg-slate-100">
+              <ImagePlus className="w-5 h-5 text-[#E86F24]" />
+              <span className="text-xs font-semibold text-slate-800">
+                Upload Dish Photo or Cooking Video
+              </span>
+              <input
+                type="file"
+                accept="image/*,video/*"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result !== 'string') return;
+                    if (file.type.startsWith('video/')) {
+                      setStoryVideo(reader.result);
+                      setStoryImage(ASSETS.dishFeast);
+                    } else {
+                      setStoryImage(reader.result);
+                      setStoryVideo('');
+                    }
+                  };
+                  reader.readAsDataURL(file);
+                }}
+                className="hidden"
+              />
+            </label>
+
+            {storyImage && !storyVideo && (
+              <img src={storyImage} alt="Story preview" className="w-full max-h-48 object-cover rounded-lg" />
+            )}
+            {storyVideo && (
+              <video src={storyVideo} controls className="w-full max-h-48 rounded-lg bg-slate-950" />
+            )}
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700">Story Caption *</span>
+              <input
+                type="text"
+                required
+                value={storyTitle}
+                onChange={(e) => setStoryTitle(e.target.value)}
+                placeholder="e.g. Prepping 40-yolk tagliolini for dinner service"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateStoryModal(false)}
+                className="px-4 py-2 text-sm text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!storyImage && !storyVideo}
+                className="px-5 py-2 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Share Story
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Story Lightbox Viewer */}
+      {activeStory && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+          <div className="relative w-full max-w-md bg-slate-900 rounded-2xl overflow-hidden border border-slate-800">
+            <div className="p-4 flex items-center justify-between gap-3 bg-gradient-to-b from-black/70 to-transparent absolute top-0 left-0 right-0 z-10">
+              <button
+                type="button"
+                onClick={() => {
+                  const found = chefs.find((c) => c.id === activeStory.chefId);
+                  setActiveStory(null);
+                  if (found) onSelectChef(found);
+                }}
+                className="flex items-center gap-2.5 text-left cursor-pointer"
+              >
+                <ResilientImage
+                  src={activeStory.chefAvatar}
+                  alt={activeStory.chefName}
+                  className="w-9 h-9 rounded-full object-cover object-top ring-2 ring-[#E86F24]"
+                />
+                <div>
+                  <p className="text-xs font-semibold text-white">{activeStory.chefName}</p>
+                  <p className="text-[11px] text-slate-300">
+                    {activeStory.chefWorkplace} · {activeStory.timeAgo}
+                  </p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveStory(null)}
+                className="p-1.5 text-white hover:bg-white/10 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="aspect-[3/4] bg-black">
+              {activeStory.mediaVideo ? (
+                <video src={activeStory.mediaVideo} controls autoPlay className="w-full h-full object-cover" />
+              ) : (
+                <ResilientImage
+                  src={activeStory.mediaImage}
+                  alt={activeStory.title}
+                  className="w-full h-full object-cover"
+                />
+              )}
+            </div>
+
+            <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-3">
+              <p className="text-xs text-slate-200 font-medium">{activeStory.title}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  const found = chefs.find((c) => c.id === activeStory.chefId);
+                  setActiveStory(null);
+                  if (found) onOpenPrivateChat(found);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg shrink-0 cursor-pointer"
+              >
+                Message Chef
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Community Modal */}
+      {showCreateGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleCreateGroupSubmit}
+            className="w-full max-w-lg bg-white rounded-xl border border-slate-200 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-editorial text-2xl text-slate-900">Create Chef Community</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700">Community Name</span>
+              <input
+                type="text"
+                required
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="e.g. Global Sourdough & Fermentation Guild"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700">Focus Area</span>
+              <input
+                type="text"
+                value={groupCat}
+                onChange={(e) => setGroupCat(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-700">Description</span>
+              <textarea
+                rows={3}
+                required
+                value={groupDesc}
+                onChange={(e) => setGroupDesc(e.target.value)}
+                placeholder="What recipes, books, menus, or videos should chefs share here?"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer">
+              <ImagePlus className="w-4 h-4 text-[#E86F24]" />
+              {groupCover ? 'Cover photo ready' : 'Upload cover photo (optional)'}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === 'string') setGroupCover(reader.result);
+                  };
+                  reader.readAsDataURL(f);
+                }}
+                className="hidden"
+              />
+            </label>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="px-4 py-2 text-sm text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+              >
+                Create Community
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </main>
+  );
+};

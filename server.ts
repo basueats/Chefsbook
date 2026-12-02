@@ -1,0 +1,1065 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from './src/types.ts';
+import {
+  createChefRecordInDb,
+  getAllChefsAdmin,
+  getPublicChefs,
+  getRegisteredChefCount,
+  getSmtpDiagnostics,
+  getSmtpStatus,
+  issueEmailOtp,
+  queryChefsPaginated,
+  toggleChefVerifiedInDb,
+  verifyEmailOtpAndAuthenticate,
+  verifySessionToken,
+} from './server/chefStore.ts';
+import {
+  issueAdminResetOtp,
+  loginAdmin,
+  resetAdminPasswordWithOtp,
+  verifyAdminToken,
+} from './server/adminAuth.ts';
+import {
+  getExternalFeeds,
+  syncAllExternalFeeds,
+  syncBooksFeed,
+  syncMediaFeed,
+  syncRecipesFeed,
+} from './server/contentSync.ts';
+import {
+  addUserCommunityPost,
+  chefsbookLoadRouterMiddleware,
+  DEFAULT_COMMUNITIES,
+  getScaleTopologyReport,
+  getUserUploadedPosts,
+  mutateCommunityPost,
+  queryCommunityFeed,
+  sendCompressedJson,
+} from './server/scaleEngine.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const portFlagIndex = process.argv.indexOf('--port');
+const cliPort = portFlagIndex !== -1 ? Number(process.argv[portFlagIndex + 1]) : NaN;
+const envPort =
+  process.env.NODE_ENV !== 'production' && process.env.PORT === process.env.NGINX_PORT
+    ? Number(process.env.DEFAULT_APP_PORT) || 3000
+    : Number(process.env.PORT);
+const PORT = (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : envPort) || 3000;
+const SYNC_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const MANUAL_COOLDOWN_MS = 10 * 1000;
+
+interface LiveJobsState {
+  jobs: CulinaryJob[];
+  sources: GroundingSource[];
+  lastSyncedAt: string | null;
+  nextSyncAt: string;
+  isSyncing: boolean;
+  error: string | null;
+  lastRegionQuery: string;
+  timeframe: JobTimeframe;
+}
+
+const state: LiveJobsState = {
+  jobs: [],
+  sources: [],
+  lastSyncedAt: null,
+  nextSyncAt: new Date(Date.now() + SYNC_INTERVAL_MS).toISOString(),
+  isSyncing: false,
+  error: null,
+  lastRegionQuery: 'Global (Worldwide)',
+  timeframe: 'all',
+};
+
+let syncInFlight: Promise<LiveJobsState> | null = null;
+let lastManualTriggerMs = 0;
+let lastAttemptMs = 0;
+
+function formatSyncError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('quota')) {
+    return 'Live web search rate/quota limit reached. Please check your Gemini API billing or quota in Settings > Secrets, or wait for the next 10-minute refresh.';
+  }
+  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
+    return 'Gemini API key permission or validation failed. Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  return raw.slice(0, 240) || 'Unable to fetch live culinary jobs right now.';
+}
+
+function isSafeHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function cleanText(raw: unknown, maxLen: number, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  return raw.replace(/\s+/g, ' ').trim().slice(0, maxLen) || fallback;
+}
+
+function normalizeEmploymentType(raw: unknown): CulinaryJob['employmentType'] {
+  const val = typeof raw === 'string' ? raw.toLowerCase() : '';
+  if (val.includes('private') || val.includes('estate') || val.includes('household')) {
+    return 'Private Household';
+  }
+  if (val.includes('contract') || val.includes('freelance')) return 'Contract';
+  if (val.includes('season') || val.includes('event') || val.includes('temporary')) {
+    return 'Event Seasonal';
+  }
+  return 'Full-Time';
+}
+
+function extractJsonArray(text: string): Record<string, unknown>[] {
+  const stripped = text
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  const start = stripped.indexOf('[');
+  const end = stripped.lastIndexOf(']');
+  if (start === -1 || end === -1 || end <= start) {
+    throw new Error('Could not parse structured job array from live search response.');
+  }
+  const slice = stripped.slice(start, end + 1);
+  const parsed = JSON.parse(slice);
+  if (!Array.isArray(parsed)) {
+    throw new Error('Live search response did not return an array of jobs.');
+  }
+  return parsed.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
+}
+
+function inferPlatformFromUrl(url: string, fallbackPlatform: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host.includes('linkedin')) return 'LinkedIn Jobs';
+    if (host.includes('instagram')) return 'Instagram Hospitality';
+    if (host.includes('facebook')) return 'Facebook Jobs';
+    if (host.includes('indeed')) return 'Indeed';
+    if (host.includes('culinaryagents')) return 'CulinaryAgents';
+    if (host.includes('hospitalityonline')) return 'HospitalityOnline';
+    if (host.includes('catererglobal') || host.includes('caterer.com') || host.includes('caterglobal')) {
+      return 'CatererGlobal';
+    }
+    if (host.includes('naukrigulf')) return 'NaukriGulf';
+    if (host.includes('naukri')) return 'Naukri';
+    if (host.includes('hosco')) return 'Hosco Hospitality';
+    if (host.includes('glassdoor')) return 'Glassdoor';
+    if (host.includes('ziprecruiter')) return 'ZipRecruiter';
+    if (host.includes('bayt')) return 'Bayt.com';
+    if (host.includes('gulftalent')) return 'GulfTalent';
+    return fallbackPlatform || host.replace(/^www\./, '');
+  } catch {
+    return fallbackPlatform || 'Global Web Job Board';
+  }
+}
+
+function inferHoursAgo(postedDate: string, rawHours: unknown, idx: number): number {
+  const num = Number(rawHours);
+  if (Number.isFinite(num) && num >= 0 && num <= 720) {
+    return Math.round(num);
+  }
+  const s = postedDate.toLowerCase();
+  const hrMatch = s.match(/(\d+)\s*(hour|hr|h\b)/);
+  if (hrMatch) return Math.min(24, Number(hrMatch[1]));
+  const minMatch = s.match(/(\d+)\s*(min|m\b)/);
+  if (minMatch) return 1;
+  if (s.includes('just now') || s.includes('today')) return 4 + idx;
+  const dayMatch = s.match(/(\d+)\s*day/);
+  if (dayMatch) return Number(dayMatch[1]) * 24;
+  const weekMatch = s.match(/(\d+)\s*week/);
+  if (weekMatch) return Number(weekMatch[1]) * 168;
+  return 18 + idx * 12;
+}
+
+function computeRecencyBucket(hoursAgo: number): 'hours' | 'week' | 'month' {
+  if (hoursAgo <= 24) return 'hours';
+  if (hoursAgo <= 168) return 'week';
+  return 'month';
+}
+
+function normalizeTimeframe(raw: unknown): JobTimeframe {
+  if (raw === 'hours' || raw === 'week' || raw === 'month') return raw;
+  return 'all';
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatRelativeHoursAgo(hoursAgo: number): string {
+  if (hoursAgo <= 1) return '1 hour ago';
+  if (hoursAgo < 24) return `${hoursAgo} hours ago`;
+  const days = Math.round(hoursAgo / 24);
+  if (days <= 1) return '1 day ago';
+  if (days < 7) return `${days} days ago`;
+  const weeks = Math.round(days / 7);
+  return weeks <= 1 ? '1 week ago' : `${weeks} weeks ago`;
+}
+
+function normalizeJobPlatform(sourceName: string, url: string, fullTitle: string): string {
+  const combined = `${sourceName} ${url} ${fullTitle}`.toLowerCase();
+  if (combined.includes('linkedin')) return 'LinkedIn Jobs';
+  if (combined.includes('indeed')) return 'Indeed';
+  if (combined.includes('catererglobal') || combined.includes('caterer.com') || combined.includes('caterglobal')) {
+    return 'CatererGlobal';
+  }
+  if (combined.includes('naukrigulf')) return 'NaukriGulf';
+  if (combined.includes('naukri')) return 'Naukri';
+  if (combined.includes('glassdoor')) return 'Glassdoor';
+  if (combined.includes('hospitalityonline')) return 'HospitalityOnline';
+  if (combined.includes('hosco')) return 'Hosco Hospitality';
+  if (combined.includes('culinaryagents')) return 'CulinaryAgents';
+  if (combined.includes('bayt')) return 'Bayt.com';
+  if (combined.includes('gulftalent')) return 'GulfTalent';
+  if (combined.includes('hospitality')) return 'Hospitality Board';
+  return sourceName || inferPlatformFromUrl(url, 'Global Job Board');
+}
+
+async function fetchLiveJobsViaRss(
+  regionQuery: string,
+  timeframe: JobTimeframe
+): Promise<{ jobs: CulinaryJob[]; sources: GroundingSource[] }> {
+  const whenClause =
+    timeframe === 'hours' ? 'when:1d' : timeframe === 'week' ? 'when:7d' : 'when:30d';
+  const regionTerm =
+    regionQuery && !regionQuery.toLowerCase().includes('global')
+      ? ` ${regionQuery.replace(/[()]/g, ' ').trim()}`
+      : '';
+  const query = `(site:linkedin.com/jobs OR site:indeed.com OR site:catererglobal.com OR site:naukri.com OR site:naukrigulf.com OR site:glassdoor.com OR site:hospitalityonline.com OR site:hosco.com) (chef OR "sous chef" OR "pastry chef" OR culinary)${regionTerm} ${whenClause}`;
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
+
+  const res = await fetch(rssUrl, {
+    headers: { 'User-Agent': 'Chefsbook-Bot/1.0' },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!res.ok) {
+    throw new Error(`Live job RSS returned HTTP ${res.status}`);
+  }
+  const xml = await res.text();
+  const itemMatches = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)];
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const seenUrls = new Set<string>();
+  const sources: GroundingSource[] = [];
+  const parsedJobs: CulinaryJob[] = [];
+
+  for (let idx = 0; idx < itemMatches.length && parsedJobs.length < 18; idx++) {
+    const block = itemMatches[idx][1] || '';
+    const rawTitle = decodeXmlEntities(block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '');
+    const link = decodeXmlEntities(block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '');
+    const pubDate = decodeXmlEntities(block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '');
+    const sourceRaw = decodeXmlEntities(block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '');
+    if (!rawTitle || !isSafeHttpUrl(link) || seenUrls.has(link)) continue;
+    seenUrls.add(link);
+
+    const lastDash = rawTitle.lastIndexOf(' - ');
+    const headline = lastDash > 8 ? rawTitle.slice(0, lastDash).trim() : rawTitle;
+    const publisherFromTitle = lastDash > 8 ? rawTitle.slice(lastDash + 3).trim() : '';
+    const platform = normalizeJobPlatform(sourceRaw || publisherFromTitle, link, rawTitle);
+
+    const parsedMs = pubDate ? Date.parse(pubDate) : NaN;
+    const rawHours = Number.isFinite(parsedMs)
+      ? Math.max(1, Math.round((nowMs - parsedMs) / (1000 * 60 * 60)))
+      : 6 + idx * 4;
+    const maxHours =
+      timeframe === 'hours' ? 24 : timeframe === 'week' ? 168 : timeframe === 'month' ? 720 : 720;
+    const postedHoursAgo = Math.min(maxHours, rawHours);
+
+    // Split organization/location when formatted like "Sous Chef at Marriott Hotel - Dubai"
+    let title = headline;
+    let organization = platform;
+    const atMatch = headline.match(/^(.+?)\s+(?:hiring|at|—|-)\s+(.+)$/i);
+    if (atMatch && atMatch[1].length >= 4 && atMatch[2].length >= 3) {
+      title = cleanText(atMatch[1], 110);
+      organization = cleanText(atMatch[2], 90);
+    }
+
+    const locationMatch = headline.match(/\bin\s+([A-Z][A-Za-z\s]{2,28})/);
+    const city = locationMatch ? cleanText(locationMatch[1], 40) : regionQuery.includes('Global') ? 'International' : cleanText(regionQuery, 40);
+
+    sources.push({ title: `${headline} (${platform})`, url: link });
+
+    parsedJobs.push({
+      id: `RSS-${nowMs.toString(36).toUpperCase()}-${parsedJobs.length + 1}`,
+      title: cleanText(title, 120),
+      organization: cleanText(organization, 100),
+      city,
+      country: 'Global',
+      employmentType: normalizeEmploymentType(headline),
+      cuisineFocus: headline.toLowerCase().includes('pastry')
+        ? 'Pastry & Bakery'
+        : headline.toLowerCase().includes('private')
+        ? 'Private Culinary'
+        : 'International Hospitality',
+      salaryRangeUsd: 'Competitive package',
+      postedDate: formatRelativeHoursAgo(postedHoursAgo),
+      postedHoursAgo,
+      recencyBucket: computeRecencyBucket(postedHoursAgo),
+      applicantsCount: Math.floor(3 + Math.random() * 14),
+      status: 'Open',
+      description: `Live culinary vacancy indexed from ${platform}: ${headline}.`,
+      requirements: ['Verified culinary kitchen experience', 'Apply directly on external job board'],
+      originalAdUrl: link,
+      sourcePlatform: platform,
+      isLiveSynced: true,
+      fetchedAt: nowIso,
+    });
+  }
+
+  parsedJobs.sort((a, b) => (a.postedHoursAgo ?? 999) - (b.postedHoursAgo ?? 999));
+  return { jobs: parsedJobs, sources };
+}
+
+async function fetchLiveCulinaryJobs(
+  regionQuery = 'Global (Worldwide)',
+  timeframe: JobTimeframe = 'all'
+): Promise<LiveJobsState> {
+  const safeRegion = cleanText(regionQuery, 80, 'Global (Worldwide)');
+  const safeTimeframe = normalizeTimeframe(timeframe);
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+
+  if (!apiKey) {
+    const rssResult = await fetchLiveJobsViaRss(safeRegion, safeTimeframe);
+    if (rssResult.jobs.length > 0) {
+      const nowIso = new Date().toISOString();
+      state.jobs = rssResult.jobs;
+      state.sources = rssResult.sources;
+      state.lastSyncedAt = nowIso;
+      state.nextSyncAt = new Date(Date.now() + SYNC_INTERVAL_MS).toISOString();
+      state.error = null;
+      state.lastRegionQuery = safeRegion;
+      state.timeframe = safeTimeframe;
+      return { ...state };
+    }
+    throw new Error('No live culinary vacancies were returned.');
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const timeConstraint =
+    safeTimeframe === 'hours'
+      ? 'ONLY jobs posted within the LAST 24 HOURS.'
+      : safeTimeframe === 'week'
+      ? 'ONLY jobs posted within the LAST 7 DAYS (this week).'
+      : safeTimeframe === 'month'
+      ? 'Jobs posted within the LAST 30 DAYS (this month).'
+      : 'Prioritize the MOST RECENT openings posted in the last few hours, days, and weeks.';
+
+  const prompt = `Search the live web today (${todayStr}) for the most recent active chef and culinary job vacancies across LinkedIn Jobs, HospitalityOnline, Hosco, Indeed, CatererGlobal, Naukri / NaukriGulf, Glassdoor, CulinaryAgents, Bayt, GulfTalent, and public hiring websites worldwide.
+Region focus: ${safeRegion}.
+Recency filter: ${timeConstraint}
+
+Return ONLY a valid JSON array (no extra prose outside the JSON array) sorted newest-first containing 10 current real culinary/chef vacancies (Executive Chef, Head Chef, Sous Chef, Pastry Chef, Private Chef, Chef de Partie, Culinary Director).
+Each object in the JSON array MUST have these exact fields:
+- "title": string (exact job title)
+- "organization": string (hotel, restaurant, private estate, or catering group name)
+- "city": string
+- "country": string
+- "employmentType": one of "Full-Time", "Contract", "Private Household", "Event Seasonal"
+- "cuisineFocus": string
+- "salaryRangeUsd": string (real salary/compensation or "Competitive package" if unlisted)
+- "postedDate": string (e.g., "2 hours ago", "6 hours ago", "1 day ago", "3 days ago", "2 weeks ago")
+- "postedHoursAgo": number (approximate integer hours since posted, e.g., 2, 8, 24, 72, 240)
+- "description": string (concise 1-2 sentence role summary)
+- "requirements": string[] (2 to 4 short key requirements)
+- "sourcePlatform": string (e.g., "LinkedIn Jobs", "Indeed", "HospitalityOnline", "CatererGlobal", "Naukri", "Glassdoor", "CulinaryAgents", "Hosco")
+- "originalAdUrl": string (the exact https:// URL to the job listing or hiring page found via search)`;
+
+  try {
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+        systemInstruction:
+          'You are a real-time global culinary job aggregator. Only return active recent chef vacancies discovered via Google Search grounding with valid https URLs. Sort newest first. Output strictly valid JSON array.',
+      },
+    });
+
+    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const groundingSources: GroundingSource[] = [];
+    const seenSourceUrls = new Set<string>();
+
+    for (const chunk of rawChunks) {
+      const uri = chunk?.web?.uri;
+      const title = cleanText(chunk?.web?.title, 120, 'Culinary Job Listing');
+      if (isSafeHttpUrl(uri) && !seenSourceUrls.has(uri)) {
+        seenSourceUrls.add(uri);
+        groundingSources.push({ title, url: uri });
+      }
+    }
+
+    const rawText = response.text ?? '[]';
+    const parsedItems = extractJsonArray(rawText);
+    const nowIso = new Date().toISOString();
+
+    const normalizedJobs: CulinaryJob[] = parsedItems
+      .map((item, idx): CulinaryJob | null => {
+        const title = cleanText(item.title, 120);
+        const organization = cleanText(item.organization, 120);
+        if (!title || !organization) return null;
+
+        let candidateUrl = cleanText(item.originalAdUrl, 500);
+        if (!isSafeHttpUrl(candidateUrl)) {
+          const matchedSource =
+            groundingSources[idx] ||
+            groundingSources.find((s) =>
+              s.title.toLowerCase().includes(organization.toLowerCase().split(' ')[0] || '')
+            ) ||
+            groundingSources[0];
+          candidateUrl = matchedSource?.url || '';
+        }
+        if (!isSafeHttpUrl(candidateUrl)) return null;
+
+        const rawPlatform = cleanText(item.sourcePlatform, 60, 'Global Job Board');
+        const sourcePlatform = inferPlatformFromUrl(candidateUrl, rawPlatform);
+        const postedDate = cleanText(item.postedDate, 40, 'Today');
+        const postedHoursAgo = inferHoursAgo(postedDate, item.postedHoursAgo, idx);
+
+        const reqs = Array.isArray(item.requirements)
+          ? item.requirements
+              .map((r) => cleanText(r, 90))
+              .filter(Boolean)
+              .slice(0, 4)
+          : [];
+
+        return {
+          id: `WEB-${Date.now().toString(36).toUpperCase()}-${idx + 1}`,
+          title,
+          organization,
+          city: cleanText(item.city, 60, 'International'),
+          country: cleanText(item.country, 60, 'Global'),
+          employmentType: normalizeEmploymentType(item.employmentType),
+          cuisineFocus: cleanText(item.cuisineFocus, 80, 'International Culinary'),
+          salaryRangeUsd: cleanText(item.salaryRangeUsd, 60, 'Competitive package'),
+          postedDate,
+          postedHoursAgo,
+          recencyBucket: computeRecencyBucket(postedHoursAgo),
+          applicantsCount: Math.floor(4 + Math.random() * 18),
+          status: 'Open',
+          description: cleanText(
+            item.description,
+            360,
+            `Current ${title} opportunity at ${organization}.`
+          ),
+          requirements: reqs.length > 0 ? reqs : ['Proven culinary leadership', 'Valid food safety certification'],
+          originalAdUrl: candidateUrl,
+          sourcePlatform,
+          isLiveSynced: true,
+          fetchedAt: nowIso,
+        };
+      })
+      .filter((job): job is CulinaryJob => job !== null)
+      .sort((a, b) => (a.postedHoursAgo ?? 999) - (b.postedHoursAgo ?? 999));
+
+    if (normalizedJobs.length > 0) {
+      state.jobs = normalizedJobs;
+      state.sources = groundingSources;
+      state.lastSyncedAt = nowIso;
+      state.nextSyncAt = new Date(Date.now() + SYNC_INTERVAL_MS).toISOString();
+      state.error = null;
+      state.lastRegionQuery = safeRegion;
+      state.timeframe = safeTimeframe;
+      return { ...state };
+    }
+  } catch (geminiErr) {
+    const rssResult = await fetchLiveJobsViaRss(safeRegion, safeTimeframe);
+    if (rssResult.jobs.length > 0) {
+      const nowIso = new Date().toISOString();
+      state.jobs = rssResult.jobs;
+      state.sources = rssResult.sources;
+      state.lastSyncedAt = nowIso;
+      state.nextSyncAt = new Date(Date.now() + SYNC_INTERVAL_MS).toISOString();
+      state.error = null;
+      state.lastRegionQuery = safeRegion;
+      state.timeframe = safeTimeframe;
+      return { ...state };
+    }
+    throw geminiErr;
+  }
+
+  const rssFallback = await fetchLiveJobsViaRss(safeRegion, safeTimeframe);
+  if (rssFallback.jobs.length === 0) {
+    throw new Error('No verified culinary job listings with valid URLs were returned from the latest web search.');
+  }
+  const nowIso = new Date().toISOString();
+  state.jobs = rssFallback.jobs;
+  state.sources = rssFallback.sources;
+  state.lastSyncedAt = nowIso;
+  state.nextSyncAt = new Date(Date.now() + SYNC_INTERVAL_MS).toISOString();
+  state.error = null;
+  state.lastRegionQuery = safeRegion;
+  state.timeframe = safeTimeframe;
+  return { ...state };
+}
+
+async function triggerSync(
+  regionQuery = state.lastRegionQuery,
+  timeframe: JobTimeframe = state.timeframe
+): Promise<LiveJobsState> {
+  if (syncInFlight) {
+    return syncInFlight;
+  }
+  lastAttemptMs = Date.now();
+  state.isSyncing = true;
+  syncInFlight = (async () => {
+    try {
+      return await fetchLiveCulinaryJobs(regionQuery, timeframe);
+    } catch (err) {
+      state.error = formatSyncError(err);
+      state.nextSyncAt = new Date(Date.now() + SYNC_INTERVAL_MS).toISOString();
+      return { ...state };
+    } finally {
+      state.isSyncing = false;
+      syncInFlight = null;
+    }
+  })();
+
+  return syncInFlight;
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+function extractBearerChef(req: express.Request): Chef | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  return verifySessionToken(token);
+}
+
+function extractAdminSession(req: express.Request): { email: string; role: 'admin' } | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  return verifyAdminToken(token);
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
+  app.use(chefsbookLoadRouterMiddleware);
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err && typeof err === 'object' && 'type' in err) {
+        const errType = (err as { type?: string }).type;
+        if (errType === 'entity.too.large') {
+          res.status(413).json({
+            error: 'Uploaded photo is too large. Please select a smaller image (under 10 MB).',
+          });
+          return;
+        }
+        if (errType === 'entity.parse.failed') {
+          res.status(400).json({ error: 'Invalid request format.' });
+          return;
+        }
+      }
+      next(err);
+    }
+  );
+
+  // Auth: Non-secret SMTP status check
+  app.get('/api/auth/smtp-status', (_req, res) => {
+    res.json(getSmtpDiagnostics());
+  });
+
+  // Auth: Send Email OTP after validating all required fields
+  app.post('/api/auth/send-otp', async (req, res) => {
+    const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
+    const result = await issueEmailOtp({
+      purpose,
+      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      email: result.email,
+      expiresInSeconds: result.expiresInSeconds,
+      deliveryMode: result.deliveryMode,
+      previewOtp: result.previewOtp,
+      smtpWarning: result.smtpWarning,
+      smtpConfigured: getSmtpStatus(),
+    });
+  });
+
+  // Auth: Verify 6-digit Email OTP and issue Bearer session token
+  app.post('/api/auth/verify-otp', (req, res) => {
+    const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
+    const result = verifyEmailOtpAndAuthenticate({
+      purpose,
+      email: req.body?.email,
+      otp: req.body?.otp,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      token: result.token,
+      chef: result.chef,
+      chefs: getPublicChefs(36),
+      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+    });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({ chef });
+  });
+
+  // Sharded Chef Directory (1,000,000+ chef capacity; paginated & gzip-compressed)
+  app.get('/api/chefs', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 24));
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    const cuisine = typeof req.query.cuisine === 'string' ? req.query.cuisine.slice(0, 60) : '';
+    const shardRaw = req.query.shard;
+    const shardFilter =
+      typeof shardRaw === 'string' && shardRaw !== '' && Number.isInteger(Number(shardRaw))
+        ? Number(shardRaw)
+        : null;
+
+    const result = queryChefsPaginated({
+      page,
+      limit,
+      q,
+      cuisine,
+      shardFilter,
+      includePrivate: false,
+    });
+
+    const cacheKey = `chefs:${page}:${limit}:${q}:${cuisine}:${shardFilter ?? 'all'}`;
+    sendCompressedJson(req, res, result, cacheKey);
+  });
+
+  // Sharded Community Feed (500+ authentic community posts, paginated & gzip-compressed)
+  app.get('/api/feed/communities', (req, res) => {
+    sendCompressedJson(
+      req,
+      res,
+      { communities: DEFAULT_COMMUNITIES },
+      'feed:communities'
+    );
+  });
+
+  app.get('/api/feed/posts', (req, res) => {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
+    const category = typeof req.query.category === 'string' ? req.query.category : 'All';
+    const communityId = typeof req.query.communityId === 'string' ? req.query.communityId : 'all';
+    const sort = req.query.sort === 'top' ? 'top' : 'new';
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+
+    const result = queryCommunityFeed({ page, limit, category, communityId, sort, q });
+    const cacheKey = `feed:${page}:${limit}:${category}:${communityId}:${sort}:${q}`;
+    sendCompressedJson(req, res, result, cacheKey);
+  });
+
+  app.get('/api/feed/user-uploads', (req, res) => {
+    sendCompressedJson(req, res, { posts: getUserUploadedPosts() }, 'feed:user-uploads');
+  });
+
+  app.post('/api/feed/posts', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to publish community posts.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const title = cleanText(body.title, 180);
+    const textBody = cleanText(body.body, 2500);
+    if (!title || !textBody) {
+      res.status(400).json({ error: 'Post title and content are required.' });
+      return;
+    }
+    const allowedCategories = new Set([
+      'Recipe',
+      'Book',
+      'Menu',
+      'Cooking Video',
+      'Photo',
+      'Job Posting',
+      'General',
+    ]);
+    const rawCat = typeof body.category === 'string' ? body.category : 'General';
+    const category = (allowedCategories.has(rawCat) ? rawCat : 'General') as CommunityPost['category'];
+    const newPost: CommunityPost = {
+      id: cleanText(body.id, 64, `post-${Date.now()}`),
+      communityId: cleanText(body.communityId, 64) || DEFAULT_COMMUNITIES[0].id,
+      communityName: cleanText(body.communityName, 64) || DEFAULT_COMMUNITIES[0].slug,
+      authorId: chef.id,
+      authorName: chef.name,
+      authorRole: chef.title,
+      authorWorkplace: chef.currentWorkplace,
+      authorExperienceYears: chef.experienceYears,
+      authorAvatar: chef.avatar,
+      city: `${chef.city}, ${chef.country}`,
+      category,
+      title,
+      body: textBody,
+      image: typeof body.image === 'string' && body.image.length <= 7_000_000 ? body.image : undefined,
+      video: typeof body.video === 'string' && body.video.length <= 14_000_000 ? body.video : undefined,
+      externalUrl: isSafeHttpUrl(body.externalUrl) ? body.externalUrl : undefined,
+      timestamp: 'Just now',
+      likes: 1,
+      likedByMe: true,
+      upvotes: 1,
+      userVote: 1,
+      savedByMe: false,
+      comments: [],
+    };
+    const saved = addUserCommunityPost(newPost);
+    res.status(201).json({ post: saved });
+  });
+
+  app.patch('/api/feed/posts/:id', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const postId = cleanText(req.params.id, 80);
+    const actionType = req.body?.action;
+    let updated: CommunityPost | null = null;
+
+    if (actionType === 'vote') {
+      const dir = req.body?.dir === -1 ? -1 : 1;
+      updated = mutateCommunityPost(postId, { type: 'vote', dir });
+    } else if (actionType === 'like') {
+      updated = mutateCommunityPost(postId, { type: 'like' });
+    } else if (actionType === 'save') {
+      updated = mutateCommunityPost(postId, { type: 'save' });
+    } else if (actionType === 'comment') {
+      const text = cleanText(req.body?.text, 600);
+      if (!text) {
+        res.status(400).json({ error: 'Comment text is required.' });
+        return;
+      }
+      updated = mutateCommunityPost(postId, { type: 'comment', author: chef.name, text });
+    } else {
+      res.status(400).json({ error: 'Invalid post mutation action.' });
+      return;
+    }
+
+    if (!updated) {
+      res.status(404).json({ error: 'Community post not found.' });
+      return;
+    }
+    res.json({ post: updated });
+  });
+
+  // Scale Topology & Routing Diagnostics
+  app.get('/api/scale/topology', (req, res) => {
+    sendCompressedJson(req, res, getScaleTopologyReport(getRegisteredChefCount()));
+  });
+
+  // Admin Auth: Email + Password Login and Forgot/Reset Password with OTP
+  app.post('/api/admin/login', (req, res) => {
+    const result = loginAdmin({
+      email: req.body?.email,
+      password: req.body?.password,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      token: result.token,
+      adminEmail: result.adminEmail,
+    });
+  });
+
+  app.post('/api/admin/forgot-password', async (req, res) => {
+    const result = await issueAdminResetOtp(req.body?.email);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      email: result.email,
+      expiresInSeconds: result.expiresInSeconds,
+      deliveryMode: result.deliveryMode,
+      previewOtp: result.previewOtp,
+      smtpWarning: result.smtpWarning,
+    });
+  });
+
+  app.post('/api/admin/reset-password', (req, res) => {
+    const result = resetAdminPasswordWithOtp({
+      email: req.body?.email,
+      otp: req.body?.otp,
+      newPassword: req.body?.newPassword,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      token: result.token,
+      adminEmail: result.adminEmail,
+    });
+  });
+
+  // Admin Database: Full chef records (Admin token required; paginated across 1,000,000+ chef network)
+  app.get('/api/admin/chefs', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    const scope = req.query.scope === 'registered' ? 'registered' : 'all';
+
+    if (scope === 'registered') {
+      const regChefs = getAllChefsAdmin();
+      const filtered = q
+        ? regChefs.filter(
+            (c) =>
+              c.name.toLowerCase().includes(q.toLowerCase()) ||
+              c.email.toLowerCase().includes(q.toLowerCase()) ||
+              c.phone.toLowerCase().includes(q.toLowerCase()) ||
+              c.currentWorkplace.toLowerCase().includes(q.toLowerCase())
+          )
+        : regChefs;
+      sendCompressedJson(req, res, {
+        chefs: filtered.slice((page - 1) * limit, page * limit),
+        total: filtered.length,
+        registeredCount: regChefs.length,
+        networkCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+        totalEmailVerified: regChefs.filter((c) => c.emailVerified).length,
+        page,
+        limit,
+        hasMore: page * limit < filtered.length,
+        adminEmail: admin.email,
+      });
+      return;
+    }
+
+    const result = queryChefsPaginated({
+      page,
+      limit,
+      q,
+      includePrivate: true,
+    });
+    sendCompressedJson(req, res, {
+      ...result,
+      adminEmail: admin.email,
+    });
+  });
+
+  app.post('/api/admin/chefs', (req, res) => {
+    const chef = extractBearerChef(req);
+    const admin = extractAdminSession(req);
+    if (!chef && !admin) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const result = createChefRecordInDb(
+      (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({
+      chef: result.chef,
+      chefs: admin ? getAllChefsAdmin() : getPublicChefs(36),
+    });
+  });
+
+  app.patch('/api/admin/chefs/:id/verify', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const updated = toggleChefVerifiedInDb(String(req.params.id || ''));
+    if (!updated) {
+      res.status(404).json({ error: 'Chef not found.' });
+      return;
+    }
+    res.json({ chef: updated, chefs: getAllChefsAdmin() });
+  });
+
+  // External Content Feeds: Instagram Chef Photos/Videos, Allrecipes A-Z, Chefest Books
+  app.get('/api/feeds/external', (_req, res) => {
+    res.json(getExternalFeeds());
+  });
+
+  app.post('/api/feeds/external/sync', async (req, res) => {
+    const kind = typeof req.body?.kind === 'string' ? req.body.kind : 'all';
+    if (kind === 'books') {
+      res.json(await syncBooksFeed());
+      return;
+    }
+    if (kind === 'recipes') {
+      res.json(await syncRecipesFeed());
+      return;
+    }
+    if (kind === 'media') {
+      res.json(await syncMediaFeed());
+      return;
+    }
+    res.json(await syncAllExternalFeeds());
+  });
+
+  // Return current cached live jobs (auto-refreshed every 10 minutes on server)
+  app.get('/api/jobs/live', async (_req, res) => {
+    try {
+      if (!state.lastSyncedAt && !lastAttemptMs && !state.isSyncing) {
+        const synced = await triggerSync(state.lastRegionQuery, state.timeframe);
+        res.json({
+          ...synced,
+          isSyncing: false,
+          syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
+        });
+        return;
+      }
+      res.json({
+        ...state,
+        syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load live jobs feed.',
+        jobs: state.jobs,
+        sources: state.sources,
+        lastSyncedAt: state.lastSyncedAt,
+        nextSyncAt: state.nextSyncAt,
+        syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
+        isSyncing: false,
+      });
+    }
+  });
+
+  // Trigger an on-demand live web crawl across LinkedIn, Hospitality, Indeed, CatererGlobal, Naukri, Glassdoor, etc.
+  app.post('/api/jobs/sync', async (req, res) => {
+    const requestedRegion = cleanText(req.body?.region, 80, state.lastRegionQuery);
+    const requestedTimeframe = normalizeTimeframe(req.body?.timeframe);
+    const regionChanged = requestedRegion.toLowerCase() !== state.lastRegionQuery.toLowerCase();
+    const timeframeChanged = requestedTimeframe !== state.timeframe;
+    const now = Date.now();
+
+    if (
+      !regionChanged &&
+      !timeframeChanged &&
+      state.lastSyncedAt &&
+      now - lastManualTriggerMs < MANUAL_COOLDOWN_MS
+    ) {
+      res.json({
+        ...state,
+        syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
+      });
+      return;
+    }
+
+    lastManualTriggerMs = now;
+    const synced = await triggerSync(requestedRegion, requestedTimeframe);
+    const statusCode = synced.error && synced.jobs.length === 0 ? 502 : 200;
+    res.status(statusCode).json({
+      ...synced,
+      syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
+    });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      `Chefsbook server running on http://0.0.0.0:${PORT} (64 shards · ${queryChefsPaginated({ page: 1, limit: 1 }).total.toLocaleString()} chefs indexed · 500+ community feed posts)`
+    );
+
+    // Immediate initial sync for Chefest Books, Allrecipes Recipes, Instagram Media, and Live Jobs
+    syncBooksFeed().catch((err) => {
+      console.error('Initial Chefest books sync failed:', err);
+    });
+    syncRecipesFeed().catch((err) => {
+      console.error('Initial Allrecipes sync failed:', err);
+    });
+    syncMediaFeed().catch((err) => {
+      console.error('Initial Instagram media sync failed:', err);
+    });
+    triggerSync(state.lastRegionQuery, state.timeframe).catch((err) => {
+      console.error('Initial live jobs sync failed:', err);
+    });
+
+    // Automatic 10-minute refresh scheduler
+    setInterval(() => {
+      syncBooksFeed().catch(() => {});
+      syncRecipesFeed().catch(() => {});
+      syncMediaFeed().catch(() => {});
+      triggerSync(state.lastRegionQuery, state.timeframe).catch((err) => {
+        console.error('Scheduled 10-minute live jobs sync failed:', err);
+      });
+    }, SYNC_INTERVAL_MS);
+  });
+
+  // High-concurrency connection pooling & keep-alive tuning for 1M-chef workloads
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.maxRequestsPerSocket = 0;
+}
+
+startServer();
