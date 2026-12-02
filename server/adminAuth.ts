@@ -1,21 +1,14 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { isValidEmail, normalizeEmail, sendTransactionalOtpEmail } from './chefStore.ts';
+import {
+  getSharedServerSecret,
+  resolveDataFilePath,
+  safeWriteJsonAtomicSync,
+} from './storagePaths.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const DATA_DIR = path.resolve(__dirname, '..', 'data');
-const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
-
-if (!ADMIN_AUTH_FILE.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Invalid admin auth storage path.');
-}
-
-const ADMIN_SESSION_SECRET =
-  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const ADMIN_AUTH_FILE = resolveDataFilePath('admin-auth.json');
+const ADMIN_SESSION_SECRET = getSharedServerSecret();
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 15 * 1000;
@@ -62,12 +55,9 @@ function buildInitialAdminRecord(): AdminRecord {
 }
 
 function ensureAdminRecord(): AdminRecord {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
   if (!fs.existsSync(ADMIN_AUTH_FILE)) {
     const initial = buildInitialAdminRecord();
-    fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(initial, null, 2), 'utf8');
+    safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, initial);
     return initial;
   }
   try {
@@ -95,7 +85,7 @@ function ensureAdminRecord(): AdminRecord {
     // Re-seed if corrupted
   }
   const initial = buildInitialAdminRecord();
-  fs.writeFileSync(ADMIN_AUTH_FILE, JSON.stringify(initial, null, 2), 'utf8');
+  safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, initial);
   return initial;
 }
 
@@ -103,15 +93,7 @@ let adminRecord: AdminRecord = ensureAdminRecord();
 
 function saveAdminRecord(next: AdminRecord) {
   adminRecord = next;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = path.resolve(DATA_DIR, `admin-auth.${Date.now()}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temporary admin auth path.');
-  }
-  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), 'utf8');
-  fs.renameSync(tmpFile, ADMIN_AUTH_FILE);
+  safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, next);
 }
 
 export function createAdminToken(email: string): string {

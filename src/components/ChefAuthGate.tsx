@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   ImagePlus,
   KeyRound,
   Mail,
@@ -14,7 +17,11 @@ import { ASSETS, INITIAL_CHEFS } from '../data/seedData';
 import { compressChefImageFile } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
-import { signInChefWithGoogle } from '../firebase';
+import {
+  fetchFirebaseAuthorizedDomains,
+  FIREBASE_AUTHORIZED_DOMAINS_URL,
+  signInChefWithGoogle,
+} from '../firebase';
 
 interface ChefAuthGateProps {
   onAuthenticated: (payload: {
@@ -93,6 +100,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   // Step state ('form' -> 'otp')
   const [step, setStep] = useState<'form' | 'otp'>('form');
   const [otpInput, setOtpInput] = useState('');
+  const [otpChallengeToken, setOtpChallengeToken] = useState<string>('');
   const [verifiedTargetEmail, setVerifiedTargetEmail] = useState('');
   const [previewOtpNotice, setPreviewOtpNotice] = useState<string | null>(null);
   const [smtpWarning, setSmtpWarning] = useState<string | null>(null);
@@ -102,6 +110,10 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const [domainAlreadyAuthorizedInFirebase, setDomainAlreadyAuthorizedInFirebase] = useState(false);
+  const [authorizedAltDomains, setAuthorizedAltDomains] = useState<string[]>([]);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Shared 30-day session persistence preference
   const [rememberFor30Days, setRememberFor30Days] = useState(true);
@@ -136,9 +148,12 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     setMode(nextMode);
     setStep('form');
     setOtpInput('');
+    setOtpChallengeToken('');
     setPreviewOtpNotice(null);
     setSmtpWarning(null);
     setErrorMsg('');
+    setUnauthorizedDomainHost(null);
+    setDomainAlreadyAuthorizedInFirebase(false);
   };
 
   const handlePhotoUpload = async (file: File | undefined) => {
@@ -155,9 +170,22 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     }
   };
 
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomainHost) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomainHost);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setGoogleSubmitting(true);
     setErrorMsg('');
+    setUnauthorizedDomainHost(null);
+    setDomainAlreadyAuthorizedInFirebase(false);
     try {
       const { idToken, chef: firebaseChef } = await signInChefWithGoogle(rememberFor30Days);
       try {
@@ -207,7 +235,37 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
         });
       }
     } catch (err) {
-      setErrorMsg(formatGoogleAuthError(err));
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: string }).code)
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'this deployment domain';
+        setUnauthorizedDomainHost(host);
+        const info = await fetchFirebaseAuthorizedDomains();
+        if (info.authorizedDomains.length > 0 && info.isCurrentHostAuthorized) {
+          setDomainAlreadyAuthorizedInFirebase(true);
+          setErrorMsg(
+            `Domain "${host}" is already listed in Firebase Authorized Domains. Your browser cached an earlier Firebase Auth check—click "Reload & Retry" below to refresh the session.`
+          );
+        } else {
+          setDomainAlreadyAuthorizedInFirebase(false);
+          setErrorMsg(
+            `Domain "${host}" is not yet in Firebase Authorized Domains for Google Sign-In.`
+          );
+        }
+        const altHosts = info.authorizedDomains.filter(
+          (d) =>
+            d !== host &&
+            !d.endsWith('.firebaseapp.com') &&
+            !d.endsWith('.web.app') &&
+            (d.includes('chefsbook') || d.includes('vercel.app'))
+        );
+        setAuthorizedAltDomains(altHosts.slice(0, 3));
+      } else {
+        setErrorMsg(formatGoogleAuthError(err));
+      }
     } finally {
       setGoogleSubmitting(false);
     }
@@ -311,6 +369,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
           ? loginEmail.trim()
           : email.trim()
       );
+      setOtpChallengeToken(typeof data.otpToken === 'string' ? data.otpToken : '');
       setDeliveryMode(data.deliveryMode === 'smtp' ? 'smtp' : 'preview');
       setPreviewOtpNotice(typeof data.previewOtp === 'string' ? data.previewOtp : null);
       setSmtpWarning(typeof data.smtpWarning === 'string' ? data.smtpWarning : null);
@@ -348,6 +407,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
           purpose: mode,
           email: verifiedTargetEmail,
           otp: cleanedOtp,
+          otpToken: otpChallengeToken || undefined,
           rememberMe: rememberFor30Days,
         }),
       });
@@ -670,8 +730,70 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   {rememberMeControl}
 
                   {errorMsg && (
-                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                      {errorMsg}
+                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
+                      <p className="font-medium">{errorMsg}</p>
+                      {unauthorizedDomainHost && (
+                        <div className="pt-2 border-t border-rose-200/80 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <code className="px-2 py-1 rounded bg-white border border-rose-200 font-mono text-[11px] text-slate-900">
+                              {unauthorizedDomainHost}
+                            </code>
+                            {domainAlreadyAuthorizedInFirebase ? (
+                              <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Reload &amp; Retry
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={handleCopyDomain}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
+                                >
+                                  {copiedDomain ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-700" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      Copy domain
+                                    </>
+                                  )}
+                                </button>
+                                <a
+                                  href={FIREBASE_AUTHORIZED_DOMAINS_URL}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
+                                >
+                                  Add in Firebase Console
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </>
+                            )}
+                          </div>
+                          {authorizedAltDomains.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
+                              <span>Or open your already-authorized URL:</span>
+                              {authorizedAltDomains.map((dom) => (
+                                <a
+                                  key={dom}
+                                  href={`https://${dom}`}
+                                  className="font-semibold text-[#C85814] underline hover:text-slate-900"
+                                >
+                                  {dom}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -844,8 +966,70 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   {rememberMeControl}
 
                   {errorMsg && (
-                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                      {errorMsg}
+                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
+                      <p className="font-medium">{errorMsg}</p>
+                      {unauthorizedDomainHost && (
+                        <div className="pt-2 border-t border-rose-200/80 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <code className="px-2 py-1 rounded bg-white border border-rose-200 font-mono text-[11px] text-slate-900">
+                              {unauthorizedDomainHost}
+                            </code>
+                            {domainAlreadyAuthorizedInFirebase ? (
+                              <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Reload &amp; Retry
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={handleCopyDomain}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
+                                >
+                                  {copiedDomain ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-700" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      Copy domain
+                                    </>
+                                  )}
+                                </button>
+                                <a
+                                  href={FIREBASE_AUTHORIZED_DOMAINS_URL}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
+                                >
+                                  Add in Firebase Console
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </>
+                            )}
+                          </div>
+                          {authorizedAltDomains.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
+                              <span>Or open your already-authorized URL:</span>
+                              {authorizedAltDomains.map((dom) => (
+                                <a
+                                  key={dom}
+                                  href={`https://${dom}`}
+                                  className="font-semibold text-[#C85814] underline hover:text-slate-900"
+                                >
+                                  {dom}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 

@@ -25,8 +25,48 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTHORIZED_DOMAINS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function fetchFirebaseAuthorizedDomains(): Promise<{
+  authorizedDomains: string[];
+  currentHost: string;
+  isCurrentHostAuthorized: boolean;
+}> {
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`,
+      { cache: 'no-store', signal: AbortSignal.timeout(6000) }
+    );
+    if (!res.ok) {
+      return { authorizedDomains: [], currentHost, isCurrentHostAuthorized: true };
+    }
+    const data = (await res.json()) as { authorizedDomains?: unknown };
+    const list = Array.isArray(data.authorizedDomains)
+      ? data.authorizedDomains.filter((d): d is string => typeof d === 'string')
+      : [];
+    const normalized = list.map((d) => d.toLowerCase());
+    const isAuthorized =
+      !currentHost ||
+      normalized.some(
+        (d) => d === currentHost || currentHost.endsWith(`.${d}`)
+      );
+    return {
+      authorizedDomains: list,
+      currentHost,
+      isCurrentHostAuthorized: isAuthorized,
+    };
+  } catch {
+    return { authorizedDomains: [], currentHost, isCurrentHostAuthorized: true };
+  }
+}
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const REMEMBER_UNTIL_STORAGE_KEY = 'chefsbook_remember_until_ms';
@@ -252,6 +292,12 @@ export async function syncChefProfileToFirestore(
     }
   }
 
+  const tokenResult = await user.getIdTokenResult();
+  const tokenEmail =
+    typeof tokenResult.claims.email === 'string' && tokenResult.claims.email
+      ? tokenResult.claims.email
+      : user.email;
+
   let privateSnap;
   try {
     privateSnap = await getDoc(privateRef);
@@ -263,7 +309,7 @@ export async function syncChefProfileToFirestore(
   if (!privateSnap.exists()) {
     const newPrivateDoc = {
       uid: user.uid,
-      email: user.email,
+      email: tokenEmail,
       phone: '',
       authProvider: 'google',
       emailVerified: true,

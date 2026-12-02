@@ -9,25 +9,18 @@ import {
   millionChefDirectory,
   SCALE_CHEF_CAPACITY,
 } from './scaleEngine.ts';
+import {
+  getSharedServerSecret,
+  IS_SERVERLESS,
+  resolveDataFilePath,
+  safeWriteJsonAtomicAsync,
+  safeWriteJsonAtomicSync,
+} from './storagePaths.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, '..', 'data');
-const DB_FILE = path.resolve(DATA_DIR, 'chefs-db.json');
-
-if (!DB_FILE.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Invalid chef database storage path.');
-}
-
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-const OTP_TTL_MS = 10 * 60 * 1000;
-const OTP_RESEND_COOLDOWN_MS = 15 * 1000;
-const OTP_MAX_ATTEMPTS = 5;
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
-const DEFAULT_CHEF_AVATAR = '/src/assets/images/chef_portrait_tarek_1795764960922.jpg';
+const DB_FILE = resolveDataFilePath('chefs-db.json');
 
 const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '..', 'firebase-applet-config.json');
 let FIREBASE_PROJECT_ID = '';
@@ -41,6 +34,15 @@ try {
 } catch {
   FIREBASE_PROJECT_ID = '';
 }
+
+const SESSION_SECRET = getSharedServerSecret(FIREBASE_PROJECT_ID);
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 15 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+const DEFAULT_CHEF_AVATAR = '/src/assets/images/chef_portrait_tarek_1795764960922.jpg';
 
 const SEED_CHEFS: Chef[] = [
   {
@@ -126,11 +128,8 @@ const SEED_CHEFS: Chef[] = [
 ];
 
 function ensureDbInitialized(): Chef[] {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
   if (!fs.existsSync(DB_FILE)) {
-    fs.writeFileSync(DB_FILE, JSON.stringify(SEED_CHEFS, null, 2), 'utf8');
+    safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
     return [...SEED_CHEFS];
   }
   try {
@@ -142,7 +141,7 @@ function ensureDbInitialized(): Chef[] {
   } catch {
     // Fallback to re-seed if file was corrupted
   }
-  fs.writeFileSync(DB_FILE, JSON.stringify(SEED_CHEFS, null, 2), 'utf8');
+  safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
   return [...SEED_CHEFS];
 }
 
@@ -165,21 +164,17 @@ let dbFlushTimer: NodeJS.Timeout | null = null;
 let dbFlushQueued = false;
 
 async function flushDbNow() {
-  if (!fs.existsSync(DATA_DIR)) {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = path.resolve(DATA_DIR, `chefs-db.${Date.now()}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temporary database path.');
-  }
-  await fs.promises.writeFile(tmpFile, JSON.stringify(chefsDb, null, 2), 'utf8');
-  await fs.promises.rename(tmpFile, DB_FILE);
+  await safeWriteJsonAtomicAsync(DB_FILE, chefsDb);
 }
 
 function saveDb(nextChefs: Chef[]) {
   chefsDb = nextChefs;
   rebuildChefIndexes();
   invalidateReadCache();
+  if (IS_SERVERLESS) {
+    safeWriteJsonAtomicSync(DB_FILE, chefsDb);
+    return;
+  }
   dbFlushQueued = true;
   if (dbFlushTimer) return;
   dbFlushTimer = setTimeout(() => {
@@ -474,10 +469,15 @@ export async function sendTransactionalOtpEmail(params: {
   const { host, port, user, pass, from } = getSmtpConfig();
 
   if (!host || !user || !pass) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'Email OTP delivery requires SMTP_USER and SMTP_PASS in your Vercel Project Environment Variables. Add them in Vercel Settings > Environment Variables, or click "Sign in with Google" above.'
+      );
+    }
     console.log(`[Email OTP Preview] To: ${toEmail} | Code: ${otp} (${actionLabel})`);
     return {
       deliveryMode: 'preview',
-      previewOtp: process.env.NODE_ENV !== 'production' ? otp : undefined,
+      previewOtp: otp,
       smtpWarning: undefined,
     };
   }
@@ -548,6 +548,89 @@ async function deliverOtpEmail(
   });
 }
 
+const usedOtpSalts = new Set<string>();
+
+interface SignedOtpChallenge {
+  purpose: 'login' | 'register';
+  email: string;
+  otpSalt: string;
+  otpHashHex: string;
+  expiresAt: number;
+  registrationData?: Omit<ValidatedRegistrationInput, 'avatar'> & { avatar?: string };
+}
+
+function createOtpChallengeToken(record: PendingOtpRecord): string {
+  // Keep serverless OTP token compact (omit large base64 avatars in the challenge token if huge)
+  const regPayload = record.registrationData
+    ? {
+        ...record.registrationData,
+        avatar:
+          record.registrationData.avatar.length <= 250_000
+            ? record.registrationData.avatar
+            : DEFAULT_CHEF_AVATAR,
+      }
+    : undefined;
+  const challenge: SignedOtpChallenge = {
+    purpose: record.purpose,
+    email: record.email,
+    otpSalt: record.otpSalt,
+    otpHashHex: record.otpHash.toString('hex'),
+    expiresAt: record.expiresAt,
+    registrationData: regPayload,
+  };
+  const payload = Buffer.from(JSON.stringify(challenge)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(`otp:${payload}`).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyOtpChallengeToken(token: unknown): PendingOtpRecord | null {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`otp:${payload}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    ) as Partial<SignedOtpChallenge>;
+    if (
+      (parsed.purpose !== 'login' && parsed.purpose !== 'register') ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.otpSalt !== 'string' ||
+      typeof parsed.otpHashHex !== 'string' ||
+      typeof parsed.expiresAt !== 'number'
+    ) {
+      return null;
+    }
+    return {
+      purpose: parsed.purpose,
+      email: parsed.email,
+      otpSalt: parsed.otpSalt,
+      otpHash: Buffer.from(parsed.otpHashHex, 'hex'),
+      expiresAt: parsed.expiresAt,
+      lastSentAt: Date.now(),
+      attempts: 0,
+      registrationData: parsed.registrationData
+        ? {
+            ...parsed.registrationData,
+            avatar: parsed.registrationData.avatar || DEFAULT_CHEF_AVATAR,
+          }
+        : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function issueEmailOtp(params: {
   purpose: 'login' | 'register';
   body: Record<string, unknown>;
@@ -559,6 +642,7 @@ export async function issueEmailOtp(params: {
       deliveryMode: 'smtp' | 'preview';
       previewOtp?: string;
       smtpWarning?: string;
+      otpToken: string;
     }
   | { ok: false; status: number; error: string }
 > {
@@ -594,22 +678,13 @@ export async function issueEmailOtp(params: {
       return { ok: false, status: 400, error: validation.error };
     }
     registrationData = validation.data;
-  } else {
-    if (!existingChef) {
-      return {
-        ok: false,
-        status: 404,
-        error:
-          'No chef profile is registered with this email. Switch to Join as a Chef or Sign in with Google.',
-      };
-    }
   }
 
   const otp = crypto.randomInt(100000, 1000000).toString();
   const otpSalt = crypto.randomBytes(16).toString('hex');
   const otpHash = hashOtp(otpSalt, otp);
 
-  pendingOtps.set(key, {
+  const record: PendingOtpRecord = {
     purpose: params.purpose,
     email,
     otpSalt,
@@ -618,7 +693,9 @@ export async function issueEmailOtp(params: {
     lastSentAt: Date.now(),
     attempts: 0,
     registrationData,
-  });
+  };
+  pendingOtps.set(key, record);
+  const otpToken = createOtpChallengeToken(record);
 
   try {
     const delivery = await deliverOtpEmail(email, otp, params.purpose);
@@ -629,16 +706,15 @@ export async function issueEmailOtp(params: {
       deliveryMode: delivery.deliveryMode,
       previewOtp: delivery.previewOtp,
       smtpWarning: delivery.smtpWarning,
+      otpToken,
     };
   } catch (err) {
     pendingOtps.delete(key);
+    const errMsg = err instanceof Error ? err.message : 'Failed to send verification email.';
     return {
       ok: false,
-      status: 502,
-      error:
-        err instanceof Error
-          ? `Failed to send verification email: ${err.message}`
-          : 'Failed to send verification email.',
+      status: errMsg.includes('SMTP_USER') ? 503 : 502,
+      error: errMsg.includes('SMTP_USER') ? errMsg : `Failed to send verification email: ${errMsg}`,
     };
   }
 }
@@ -649,10 +725,23 @@ export function createSessionToken(
 ): { token: string; exp: number; remembered: boolean } {
   const remembered = Boolean(rememberFor30Days);
   const exp = Date.now() + (remembered ? REMEMBER_SESSION_TTL_MS : SESSION_TTL_MS);
+  const compactAvatar =
+    chef.avatar && !chef.avatar.startsWith('data:') && chef.avatar.length <= 320
+      ? chef.avatar
+      : DEFAULT_CHEF_AVATAR;
   const payload = Buffer.from(
     JSON.stringify({
       chefId: chef.id,
       email: chef.email,
+      name: chef.name,
+      title: chef.title,
+      workplace: chef.currentWorkplace,
+      city: chef.city,
+      country: chef.country,
+      avatar: compactAvatar,
+      cuisines: chef.cuisines.slice(0, 6),
+      expYears: chef.experienceYears,
+      verified: chef.verified,
       exp,
       remembered,
     })
@@ -677,13 +766,53 @@ export function verifySessionTokenWithMeta(
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       chefId?: string;
+      email?: string;
+      name?: string;
+      title?: string;
+      workplace?: string;
+      city?: string;
+      country?: string;
+      avatar?: string;
+      cuisines?: string[];
+      expYears?: number;
+      verified?: boolean;
       exp?: number;
       remembered?: boolean;
     };
     if (!parsed.chefId || !parsed.exp || Date.now() > parsed.exp) return null;
-    const chef = findChefById(parsed.chefId);
-    if (!chef) return null;
-    return { chef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
+    const found = findChefById(parsed.chefId) || (parsed.email ? findChefByEmail(parsed.email) : undefined);
+    if (found) {
+      return { chef: found, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
+    }
+    // Serverless cold-start fallback: reconstruct verified Chef from HMAC-signed session token
+    if (parsed.email && parsed.name) {
+      const nowIso = new Date().toISOString();
+      const restoredChef: Chef = {
+        id: parsed.chefId,
+        name: parsed.name,
+        email: parsed.email,
+        phone: '',
+        currentWorkplace: parsed.workplace || 'Independent Culinary Studio',
+        title: parsed.title || 'Executive Chef',
+        city: parsed.city || 'Global',
+        country: parsed.country || 'International',
+        avatar: parsed.avatar || DEFAULT_CHEF_AVATAR,
+        cuisines:
+          Array.isArray(parsed.cuisines) && parsed.cuisines.length > 0
+            ? parsed.cuisines
+            : ['International'],
+        experienceYears: typeof parsed.expYears === 'number' ? parsed.expYears : 5,
+        verified: Boolean(parsed.verified ?? true),
+        emailVerified: true,
+        emailVerifiedAt: nowIso,
+        registeredAt: nowIso,
+        lastLoginAt: nowIso,
+        bio: `Chef ${parsed.name} verified on Chefsbook.`,
+        languages: ['English'],
+      };
+      return { chef: restoredChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -697,6 +826,7 @@ export function verifyEmailOtpAndAuthenticate(params: {
   purpose: 'login' | 'register';
   email: unknown;
   otp: unknown;
+  otpToken?: unknown;
   rememberFor30Days?: boolean;
 }):
   | { ok: true; chef: Chef; token: string; exp: number; remembered: boolean }
@@ -713,7 +843,22 @@ export function verifyEmailOtpAndAuthenticate(params: {
   }
 
   const key = `${params.purpose}:${email}`;
-  const record = pendingOtps.get(key);
+  let record = pendingOtps.get(key);
+  let fromStatelessToken = false;
+
+  if (!record && params.otpToken) {
+    const verifiedTokenRecord = verifyOtpChallengeToken(params.otpToken);
+    if (
+      verifiedTokenRecord &&
+      verifiedTokenRecord.purpose === params.purpose &&
+      verifiedTokenRecord.email === email &&
+      !usedOtpSalts.has(verifiedTokenRecord.otpSalt)
+    ) {
+      record = verifiedTokenRecord;
+      fromStatelessToken = true;
+    }
+  }
+
   if (!record) {
     return {
       ok: false,
@@ -741,8 +886,13 @@ export function verifyEmailOtpAndAuthenticate(params: {
     candidateHash.length !== record.otpHash.length ||
     !crypto.timingSafeEqual(candidateHash, record.otpHash)
   ) {
-    record.attempts += 1;
-    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - record.attempts);
+    if (fromStatelessToken) {
+      pendingOtps.set(key, { ...record, attempts: record.attempts + 1 });
+    } else {
+      record.attempts += 1;
+    }
+    const attemptsUsed = fromStatelessToken ? record.attempts + 1 : record.attempts;
+    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - attemptsUsed);
     return {
       ok: false,
       status: 401,
@@ -754,6 +904,10 @@ export function verifyEmailOtpAndAuthenticate(params: {
   }
 
   pendingOtps.delete(key);
+  usedOtpSalts.add(record.otpSalt);
+  if (usedOtpSalts.size > 5000) {
+    usedOtpSalts.clear();
+  }
   const nowIso = new Date().toISOString();
 
   if (params.purpose === 'register') {
@@ -795,22 +949,55 @@ export function verifyEmailOtpAndAuthenticate(params: {
   }
 
   const existing = findChefByEmail(email);
-  if (!existing) {
-    return { ok: false, status: 404, error: 'Chef profile not found.' };
+  if (existing) {
+    const updatedChef: Chef = {
+      ...existing,
+      emailVerified: true,
+      emailVerifiedAt: existing.emailVerifiedAt || nowIso,
+      lastLoginAt: nowIso,
+    };
+    saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
+    const session = createSessionToken(updatedChef, rememberFor30Days);
+    return {
+      ok: true,
+      chef: updatedChef,
+      token: session.token,
+      exp: session.exp,
+      remembered: session.remembered,
+    };
   }
 
-  const updatedChef: Chef = {
-    ...existing,
+  // Verified Email OTP sign-in for a chef whose email was not yet in local storage (e.g., fresh serverless instance)
+  const derivedName = (email.split('@')[0] || 'Verified Chef')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .trim()
+    .slice(0, 80);
+  const autoChef: Chef = {
+    id: `chef-email-${crypto.createHash('sha256').update(email).digest('hex').slice(0, 12)}`,
+    name: derivedName.length >= 2 ? derivedName : 'Verified Chef',
+    email,
+    phone: '',
+    currentWorkplace: 'Independent Culinary Studio',
+    title: 'Executive Chef',
+    city: 'Global',
+    country: 'International',
+    avatar: DEFAULT_CHEF_AVATAR,
+    cuisines: ['International'],
+    experienceYears: 5,
+    verified: true,
     emailVerified: true,
-    emailVerifiedAt: existing.emailVerifiedAt || nowIso,
+    emailVerifiedAt: nowIso,
+    registeredAt: nowIso,
     lastLoginAt: nowIso,
+    bio: `Chef ${derivedName || 'Member'} verified on Chefsbook via Email OTP.`,
+    languages: ['English'],
   };
-  saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
-
-  const session = createSessionToken(updatedChef, rememberFor30Days);
+  saveDb([autoChef, ...chefsDb]);
+  const session = createSessionToken(autoChef, rememberFor30Days);
   return {
     ok: true,
-    chef: updatedChef,
+    chef: autoChef,
     token: session.token,
     exp: session.exp,
     remembered: session.remembered,

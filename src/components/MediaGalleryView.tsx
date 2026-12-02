@@ -62,7 +62,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
 
   const chefUploadedMedia = posts.filter((p) => {
     if (p.isExtracted) return false;
-    return Boolean(p.video) || Boolean(p.image) || p.category === 'Cooking Video' || p.category === 'Photo';
+    return Boolean(p.video) || p.category === 'Cooking Video' || p.category === 'Photo';
   });
 
   // If chefs have uploaded media, show chef uploads; if none uploaded yet, automatically show Instagram feed!

@@ -1,20 +1,11 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import type express from 'express';
 import type { Chef, CommunityGroup, CommunityPost, PostCategory } from '../src/types.ts';
+import { resolveDataFilePath, safeWriteJsonAtomicAsync } from './storagePaths.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const DATA_DIR = path.resolve(__dirname, '..', 'data');
-const FEED_STORE_FILE = path.resolve(DATA_DIR, 'community-feed-mutations.json');
-
-if (!FEED_STORE_FILE.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Invalid community feed storage path.');
-}
+const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
 
 export const SHARD_COUNT = 64;
 export const SCALE_CHEF_CAPACITY = 1_000_000;
@@ -824,15 +815,7 @@ function scheduleFeedPersist() {
 }
 
 async function flushFeedMutationsNow() {
-  if (!fs.existsSync(DATA_DIR)) {
-    await fs.promises.mkdir(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = path.resolve(DATA_DIR, `community-feed-mutations.${Date.now()}.tmp`);
-  if (!tmpFile.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Invalid temporary community feed file.');
-  }
-  await fs.promises.writeFile(tmpFile, JSON.stringify(feedMutations, null, 2), 'utf8');
-  await fs.promises.rename(tmpFile, FEED_STORE_FILE);
+  await safeWriteJsonAtomicAsync(FEED_STORE_FILE, feedMutations);
 }
 
 export function queryCommunityFeed(params: {

@@ -19,9 +19,10 @@ import {
   INITIAL_COMMUNITIES,
   INITIAL_JOBS,
   INITIAL_MESSAGES,
-  INITIAL_POSTS,
   INITIAL_STORIES,
 } from './data/seedData';
+import { queryFallbackCommunityFeed } from './data/communityFallback';
+import { FALLBACK_EXTERNAL_FEEDS } from './data/externalFallback';
 import { ChefAuthGate } from './components/ChefAuthGate';
 import { PublicHeader } from './components/PublicHeader';
 import { FeedFilterState, FeedView } from './components/FeedView';
@@ -60,16 +61,14 @@ function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<Reac
   return [state, setState];
 }
 
-const EMPTY_EXTERNAL_FEEDS: ExternalFeedsResponse = {
-  media: [],
-  recipes: [],
-  books: [],
-  meta: {
-    media: { lastSyncedAt: null, error: null, sourceUrls: [] },
-    recipes: { lastSyncedAt: null, error: null, sourceUrls: [] },
-    books: { lastSyncedAt: null, error: null, sourceUrls: [] },
-  },
-};
+const INITIAL_FALLBACK_PAGE = queryFallbackCommunityFeed({
+  page: 1,
+  limit: 25,
+  category: 'All',
+  communityId: 'all',
+  sort: 'new',
+  q: '',
+});
 
 export default function App() {
   // Server-verified session tokens & authenticated records kept in React memory only
@@ -109,7 +108,9 @@ export default function App() {
     INITIAL_COMMUNITIES
   );
   const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v1', INITIAL_STORIES);
-  const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_posts_v1', INITIAL_POSTS);
+  const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v2', []);
+  const userPostsRef = useRef<CommunityPost[]>(userPosts);
+  userPostsRef.current = userPosts;
   const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v1', INITIAL_JOBS);
   const [threads, setThreads] = usePersistedState<MessageThread[]>(
     'chefsbook_messages_v1',
@@ -117,14 +118,20 @@ export default function App() {
   );
 
   // Sharded 500+ Community Feed State
-  const [communityFeedPosts, setCommunityFeedPosts] = useState<CommunityPost[]>([]);
+  const [communityFeedPosts, setCommunityFeedPosts] = useState<CommunityPost[]>(
+    () => INITIAL_FALLBACK_PAGE.posts
+  );
   const [feedPage, setFeedPage] = useState<number>(1);
-  const [feedTotalAll, setFeedTotalAll] = useState<number>(500);
-  const [feedTotalFiltered, setFeedTotalFiltered] = useState<number>(500);
-  const [feedHasMore, setFeedHasMore] = useState<boolean>(true);
+  const [feedTotalAll, setFeedTotalAll] = useState<number>(INITIAL_FALLBACK_PAGE.totalAllPosts);
+  const [feedTotalFiltered, setFeedTotalFiltered] = useState<number>(INITIAL_FALLBACK_PAGE.total);
+  const [feedHasMore, setFeedHasMore] = useState<boolean>(INITIAL_FALLBACK_PAGE.hasMore);
   const [feedLoading, setFeedLoading] = useState<boolean>(false);
-  const [feedCategoryCounts, setFeedCategoryCounts] = useState<Record<string, number>>({});
-  const [feedCommunityCounts, setFeedCommunityCounts] = useState<Record<string, number>>({});
+  const [feedCategoryCounts, setFeedCategoryCounts] = useState<Record<string, number>>(
+    () => INITIAL_FALLBACK_PAGE.categoryCounts
+  );
+  const [feedCommunityCounts, setFeedCommunityCounts] = useState<Record<string, number>>(
+    () => INITIAL_FALLBACK_PAGE.communityCounts
+  );
   const [feedFilter, setFeedFilter] = useState<FeedFilterState>({
     category: 'All',
     communityId: 'all',
@@ -134,7 +141,7 @@ export default function App() {
   const feedRequestSeqRef = useRef(0);
 
   // External feeds extracted automatically for Photos/Videos (Instagram), Recipes (Allrecipes), Books (Chefest)
-  const [externalFeeds, setExternalFeeds] = useState<ExternalFeedsResponse>(EMPTY_EXTERNAL_FEEDS);
+  const [externalFeeds, setExternalFeeds] = useState<ExternalFeedsResponse>(FALLBACK_EXTERNAL_FEEDS);
   const [syncingExternalKind, setSyncingExternalKind] = useState<'media' | 'recipes' | 'books' | null>(null);
 
   // Live global web jobs auto-fetched every 10 minutes from /api/jobs/live
@@ -224,52 +231,75 @@ export default function App() {
     [applyLiveResponse, liveSyncMeta.regionQuery, liveSyncMeta.timeframe]
   );
 
+  const mergeExternalFeeds = useCallback((incoming: ExternalFeedsResponse): ExternalFeedsResponse => {
+    return {
+      media:
+        Array.isArray(incoming.media) && incoming.media.length > 0
+          ? incoming.media
+          : FALLBACK_EXTERNAL_FEEDS.media,
+      recipes:
+        Array.isArray(incoming.recipes) && incoming.recipes.length > 0
+          ? incoming.recipes
+          : FALLBACK_EXTERNAL_FEEDS.recipes,
+      books:
+        Array.isArray(incoming.books) && incoming.books.length > 0
+          ? incoming.books
+          : FALLBACK_EXTERNAL_FEEDS.books,
+      meta: {
+        media: incoming.meta?.media || FALLBACK_EXTERNAL_FEEDS.meta.media,
+        recipes: incoming.meta?.recipes || FALLBACK_EXTERNAL_FEEDS.meta.recipes,
+        books: incoming.meta?.books || FALLBACK_EXTERNAL_FEEDS.meta.books,
+      },
+    };
+  }, []);
+
   const fetchExternalFeedsCache = useCallback(async () => {
     try {
       const res = await fetch('/api/feeds/external');
       if (res.ok) {
         const data = (await res.json()) as ExternalFeedsResponse;
-        setExternalFeeds(data);
+        setExternalFeeds(mergeExternalFeeds(data));
       }
     } catch {
-      // ignore transient network failure
+      // keep fallback external feeds if API unavailable
     }
-  }, []);
+  }, [mergeExternalFeeds]);
 
-  const handleSyncExternalFeed = useCallback(async (kind: 'media' | 'recipes' | 'books') => {
-    setSyncingExternalKind(kind);
-    try {
-      const res = await fetch('/api/feeds/external/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as ExternalFeedsResponse;
-        setExternalFeeds(data);
+  const handleSyncExternalFeed = useCallback(
+    async (kind: 'media' | 'recipes' | 'books') => {
+      setSyncingExternalKind(kind);
+      try {
+        const res = await fetch('/api/feeds/external/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as ExternalFeedsResponse;
+          setExternalFeeds(mergeExternalFeeds(data));
+        }
+      } catch {
+        // keep current external feeds on static/offline host
+      } finally {
+        setSyncingExternalKind(null);
       }
-    } finally {
-      setSyncingExternalKind(null);
-    }
-  }, []);
+    },
+    [mergeExternalFeeds]
+  );
 
   const fetchCommunityFeedPage = useCallback(
     async (pageNum: number, filterState: FeedFilterState, append: boolean) => {
       const seq = ++feedRequestSeqRef.current;
       setFeedLoading(true);
-      try {
-        const params = new URLSearchParams({
-          page: String(pageNum),
-          limit: '25',
-          category: filterState.category,
-          communityId: filterState.communityId,
-          sort: filterState.sort,
-          q: filterState.q,
-        });
-        const res = await fetch(`/api/feed/posts?${params.toString()}`);
-        if (!res.ok) return;
-        const data = (await res.json()) as FeedPostsPageResponse;
-        if (seq !== feedRequestSeqRef.current) return;
+      const applyFeedPageResult = (data: {
+        posts: CommunityPost[];
+        total: number;
+        page: number;
+        hasMore: boolean;
+        totalAllPosts: number;
+        categoryCounts?: Record<string, number>;
+        communityCounts?: Record<string, number>;
+      }) => {
         setCommunityFeedPosts((prev) => {
           if (!append) return data.posts;
           const existingIds = new Set(prev.map((p) => p.id));
@@ -281,8 +311,35 @@ export default function App() {
         setFeedHasMore(data.hasMore);
         setFeedCategoryCounts(data.categoryCounts || {});
         setFeedCommunityCounts(data.communityCounts || {});
+      };
+
+      try {
+        const params = new URLSearchParams({
+          page: String(pageNum),
+          limit: '25',
+          category: filterState.category,
+          communityId: filterState.communityId,
+          sort: filterState.sort,
+          q: filterState.q,
+        });
+        const res = await fetch(`/api/feed/posts?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as FeedPostsPageResponse;
+        if (seq !== feedRequestSeqRef.current) return;
+        if (!Array.isArray(data.posts)) throw new Error('Invalid feed payload');
+        applyFeedPageResult(data);
       } catch {
-        // ignore transient network failure
+        if (seq !== feedRequestSeqRef.current) return;
+        const fallback = queryFallbackCommunityFeed({
+          page: pageNum,
+          limit: 25,
+          category: filterState.category,
+          communityId: filterState.communityId,
+          sort: filterState.sort,
+          q: filterState.q,
+          userPosts: userPostsRef.current,
+        });
+        applyFeedPageResult(fallback);
       } finally {
         if (seq === feedRequestSeqRef.current) {
           setFeedLoading(false);
@@ -383,6 +440,23 @@ export default function App() {
       fetchAdminDatabase({ tokenOverride: adminToken, page: adminPage, q: adminSearch, scope: adminScope });
     }
   }, [adminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
+
+  // Auto-fetch live Instagram / Allrecipes / Chefest content whenever the user opens Photos & Videos, Recipes, or Books
+  const autoSyncedSectionRef = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    if (activeSection !== 'media' && activeSection !== 'recipes' && activeSection !== 'books') {
+      return;
+    }
+    const kind = activeSection;
+    if (
+      !externalFeeds.meta[kind].lastSyncedAt &&
+      !autoSyncedSectionRef.current[kind] &&
+      syncingExternalKind !== kind
+    ) {
+      autoSyncedSectionRef.current[kind] = true;
+      void handleSyncExternalFeed(kind);
+    }
+  }, [activeSection, externalFeeds.meta, syncingExternalKind, handleSyncExternalFeed]);
 
   const handleMarkThreadRead = useCallback(
     (participantId: string) => {
@@ -615,7 +689,7 @@ export default function App() {
 
   // User-uploaded media/recipes/books stay separate from 500 community feed posts so Instagram/Allrecipes/Chefest extractors stay active when empty
   const activeCommunityPosts: CommunityPost[] =
-    communityFeedPosts.length > 0 ? communityFeedPosts : userPosts;
+    communityFeedPosts.length > 0 ? communityFeedPosts : INITIAL_FALLBACK_PAGE.posts;
 
   const handleNavigate = (section: NavSection) => {
     setSelectedChefId(null);
@@ -652,7 +726,7 @@ export default function App() {
     setFeedTotalFiltered((prev) => prev + 1);
     if (authToken) {
       try {
-        await fetch('/api/feed/posts', {
+        const res = await fetch('/api/feed/posts', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -660,7 +734,9 @@ export default function App() {
           },
           body: JSON.stringify(post),
         });
-        fetchCommunityFeedPage(1, feedFilter, false);
+        if (res.ok) {
+          fetchCommunityFeedPage(1, feedFilter, false);
+        }
       } catch {
         // local optimistic state remains
       }
