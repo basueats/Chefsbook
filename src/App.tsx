@@ -30,6 +30,13 @@ import { CategoryHubView } from './components/CategoryHubView';
 import { JobsView } from './components/JobsView';
 import { ChefsView } from './components/ChefsView';
 import { WhatsAppChatView } from './components/WhatsAppChatView';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  isRememberWindowActive,
+  loadChefProfileFromFirestore,
+  signOutFirebaseChef,
+} from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
@@ -68,6 +75,7 @@ export default function App() {
   // Server-verified session tokens & authenticated records kept in React memory only
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentChef, setCurrentChef] = useState<Chef | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
 
@@ -429,26 +437,130 @@ export default function App() {
   ];
   const displayJobs: CulinaryJob[] = combinedJobs.length > 0 ? combinedJobs : jobs;
 
-  const handleAuthenticated = (payload: {
-    token: string;
-    chef: Chef;
-    chefs: Chef[];
-    totalChefsCapacity?: number;
-  }) => {
-    setAuthToken(payload.token);
-    setCurrentChef(payload.chef);
-    setChefs(payload.chefs);
-    if (typeof payload.totalChefsCapacity === 'number') {
-      setTotalChefsCount(payload.totalChefsCapacity);
-    }
-    setChefsHasMore(true);
-    setActiveSection('feed');
-    setSelectedChefId(null);
-    fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  const handleAuthenticated = useCallback(
+    (payload: {
+      token: string;
+      chef: Chef;
+      chefs: Chef[];
+      totalChefsCapacity?: number;
+    }) => {
+      setAuthToken(payload.token);
+      setCurrentChef(payload.chef);
+      if (payload.chefs.length > 0) {
+        setChefs(payload.chefs);
+      }
+      if (typeof payload.totalChefsCapacity === 'number') {
+        setTotalChefsCount(payload.totalChefsCapacity);
+      }
+      setChefsHasMore(true);
+      setActiveSection('feed');
+      setSelectedChefId(null);
+      setRestoringSession(false);
+      fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [fetchChefsDirectory]
+  );
 
-  const handleLogout = () => {
+  const handleAuthenticatedRef = useRef(handleAuthenticated);
+  handleAuthenticatedRef.current = handleAuthenticated;
+
+  // Restore 30-day Remember Me cookie session or persisted Firebase Google Auth session once on startup
+  useEffect(() => {
+    let cancelled = false;
+    let restoredFromCookie = false;
+
+    const restoreCookieSession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', { credentials: 'include' });
+        if (!res.ok) return false;
+        const text = await res.text();
+        const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        if (!cancelled && data.authenticated === true && data.token && data.chef) {
+          restoredFromCookie = true;
+          handleAuthenticatedRef.current({
+            token: data.token as string,
+            chef: data.chef as Chef,
+            chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
+            totalChefsCapacity:
+              typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+          });
+          return true;
+        }
+      } catch {
+        // ignore if server session API unavailable
+      }
+      return false;
+    };
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (cancelled || restoredFromCookie) return;
+      if (!fbUser || !fbUser.emailVerified) {
+        await restoreCookieSession();
+        if (!cancelled) setRestoringSession(false);
+        return;
+      }
+
+      // Enforce 30-day Remember Me window on restored Firebase local sessions
+      if (!isRememberWindowActive()) {
+        const cookieOk = await restoreCookieSession();
+        if (!cookieOk && !cancelled) {
+          setRestoringSession(false);
+        }
+        return;
+      }
+
+      try {
+        const idToken = await fbUser.getIdToken();
+        try {
+          const res = await fetch('/api/auth/google', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'Chefsbook-Client',
+            },
+            body: JSON.stringify({ idToken, rememberMe: true }),
+          });
+          const text = await res.text();
+          const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+          if (!cancelled && res.ok && data.token && data.chef) {
+            handleAuthenticatedRef.current({
+              token: data.token as string,
+              chef: data.chef as Chef,
+              chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
+              totalChefsCapacity:
+                typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+            });
+            return;
+          }
+        } catch {
+          // fall through to Firestore profile restoration
+        }
+
+        const profile = await loadChefProfileFromFirestore(fbUser);
+        if (!cancelled && profile) {
+          handleAuthenticatedRef.current({
+            token: idToken,
+            chef: profile,
+            chefs: [profile, ...INITIAL_CHEFS.filter((c) => c.email !== profile.email)],
+          });
+          return;
+        }
+      } catch {
+        // ignore and show login gate
+      } finally {
+        if (!cancelled) setRestoringSession(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleLogout = async () => {
     setAuthToken(null);
     setCurrentChef(null);
     setAdminToken(null);
@@ -456,6 +568,16 @@ export default function App() {
     setAdminChefs([]);
     setSelectedChefId(null);
     setActiveSection('feed');
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'Chefsbook-Client' },
+      });
+    } catch {
+      // ignore if static hosting
+    }
+    await signOutFirebaseChef();
   };
 
   const handleAdminAuthenticated = (payload: { token: string; adminEmail: string }) => {
@@ -469,6 +591,17 @@ export default function App() {
     setAdminEmail(null);
     setAdminChefs([]);
   };
+
+  if (restoringSession && (!currentChef || !authToken)) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <p className="font-editorial text-2xl font-semibold text-slate-900">Chefsbook</p>
+          <p className="text-xs text-slate-500">Restoring your verified chef session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!currentChef || !authToken) {
     return <ChefAuthGate onAuthenticated={handleAuthenticated} />;

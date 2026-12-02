@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'basueats@gmail.com' ||
+        request.auth.token.email == 'supritamone@gmail.com'
+      );
+    }
+
+    // Validation Blueprint: ChefPublicProfile (no private email/phone PII)
+    function isValidChefPublic(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'title', 'currentWorkplace', 'city', 'country',
+          'avatar', 'cuisines', 'experienceYears', 'verified', 'bio',
+          'languages', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'title', 'currentWorkplace', 'city', 'country',
+          'avatar', 'cuisines', 'experienceYears', 'verified', 'bio',
+          'languages', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.currentWorkplace is string && data.currentWorkplace.size() >= 2 && data.currentWorkplace.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 500 &&
+        data.cuisines is list && data.cuisines.size() >= 1 && data.cuisines.size() <= 12 &&
+        data.cuisines[0] is string && data.cuisines[0].size() <= 60 &&
+        data.experienceYears is number && data.experienceYears >= 1 && data.experienceYears <= 60 &&
+        data.verified is bool &&
+        data.bio is string && data.bio.size() <= 500 &&
+        data.languages is list && data.languages.size() >= 1 && data.languages.size() <= 10 &&
+        data.languages[0] is string && data.languages[0].size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ChefPrivateContact (strictly isolated PII)
+    function isValidChefPrivate(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'phone', 'authProvider', 'emailVerified',
+          'rememberDays', 'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'phone', 'authProvider', 'emailVerified',
+          'rememberDays', 'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.authProvider in ['google', 'email_otp'] &&
+        data.emailVerified is bool &&
+        data.rememberDays in [1, 30] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.lastLoginAt is timestamp;
+    }
+
+    // Collection 1: Public Chef Profiles (zero PII)
+    match /chefsPublic/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidChefPublic(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        uid == request.auth.uid &&
+        incoming().verified == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidChefPublic(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isOwner(uid) &&
+            incoming().verified == existing().verified &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'title', 'currentWorkplace', 'city', 'country',
+              'avatar', 'cuisines', 'experienceYears', 'bio', 'languages', 'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Collection 2: Private Chef PII (strictly owner or verified admin only)
+    match /chefsPrivate/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidChefPrivate(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().emailVerified == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastLoginAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidChefPrivate(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().lastLoginAt == request.time && (
+          (
+            isOwner(uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'phone', 'rememberDays', 'updatedAt', 'lastLoginAt'
+            ])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Collection 3: Trusted Admin Role Registry (client writes permanently blocked)
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}

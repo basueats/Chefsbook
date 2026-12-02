@@ -10,10 +10,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Chef } from '../types';
-import { ASSETS } from '../data/seedData';
+import { ASSETS, INITIAL_CHEFS } from '../data/seedData';
 import { compressChefImageFile } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
+import { signInChefWithGoogle } from '../firebase';
 
 interface ChefAuthGateProps {
   onAuthenticated: (payload: {
@@ -24,18 +25,70 @@ interface ChefAuthGateProps {
   }) => void;
 }
 
-async function parseJsonSafely(res: Response): Promise<Record<string, unknown>> {
+async function parseJsonSafely(res: Response): Promise<{ data: Record<string, unknown>; isJson: boolean }> {
   const raw = await res.text();
-  if (!raw) return {};
+  if (!raw) return { data: {}, isJson: false };
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    return { data: JSON.parse(raw) as Record<string, unknown>, isJson: true };
   } catch {
-    return { error: `Server error (HTTP ${res.status}). Please try again.` };
+    if (res.status === 404) {
+      return {
+        data: {
+          error:
+            'The Email OTP API is unavailable on this static host (HTTP 404). Please use "Sign in with Google" above to sign in immediately.',
+        },
+        isJson: false,
+      };
+    }
+    return {
+      data: { error: `Server error (HTTP ${res.status}). Please try again.` },
+      isJson: false,
+    };
   }
 }
 
+function formatGoogleAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
+  const msg = err instanceof Error ? err.message : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google Sign-In popup was closed before completing authentication. Please try again.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google Sign-In popup. Please allow popups for this site and click Sign in with Google again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not yet added to Firebase Authorized Domains. Add your deployment domain in Firebase Console > Authentication > Settings > Authorized domains.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google Sign-In. Please check your connection and try again.';
+  }
+  return msg || 'Could not complete Google Sign-In. Please try again.';
+}
+
+const GoogleLogoIcon: React.FC = () => (
+  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+    />
+  </svg>
+);
+
 export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) => {
-  const [mode, setMode] = useState<'register' | 'login'>('register');
+  const [mode, setMode] = useState<'register' | 'login'>('login');
 
   // Step state ('form' -> 'otp')
   const [step, setStep] = useState<'form' | 'otp'>('form');
@@ -46,12 +99,15 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'preview'>('preview');
   const [cooldownSec, setCooldownSec] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Login fields (must match registered Email + Phone before OTP is issued)
+  // Shared 30-day session persistence preference
+  const [rememberFor30Days, setRememberFor30Days] = useState(true);
+
+  // Login field (Email ID + OTP ONLY — no phone number required)
   const [loginEmail, setLoginEmail] = useState('');
-  const [loginPhone, setLoginPhone] = useState('');
 
   // Registration fields (strictly validated on client + server before OTP is issued)
   const [fullName, setFullName] = useState('');
@@ -99,15 +155,69 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setGoogleSubmitting(true);
+    setErrorMsg('');
+    try {
+      const { idToken, chef: firebaseChef } = await signInChefWithGoogle(rememberFor30Days);
+      try {
+        const res = await fetch('/api/auth/google', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'Chefsbook-Client',
+          },
+          body: JSON.stringify({
+            idToken,
+            rememberMe: rememberFor30Days,
+          }),
+        });
+        const { data, isJson } = await parseJsonSafely(res);
+        if (res.ok && data.token && data.chef) {
+          onAuthenticated({
+            token: data.token as string,
+            chef: data.chef as Chef,
+            chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
+            totalChefsCapacity:
+              typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+          });
+          return;
+        }
+        // If deployed on a static host where /api/* returns non-JSON 404, continue seamlessly with verified Firebase session
+        if (!isJson && res.status === 404) {
+          onAuthenticated({
+            token: idToken,
+            chef: firebaseChef,
+            chefs: [firebaseChef, ...INITIAL_CHEFS.filter((c) => c.email !== firebaseChef.email)],
+          });
+          return;
+        }
+        setErrorMsg(
+          typeof data.error === 'string'
+            ? data.error
+            : 'Google Sign-In verification failed on the server. Please try again.'
+        );
+      } catch {
+        // Offline / static host fallback using verified Firebase Authentication & Firestore profile
+        onAuthenticated({
+          token: idToken,
+          chef: firebaseChef,
+          chefs: [firebaseChef, ...INITIAL_CHEFS.filter((c) => c.email !== firebaseChef.email)],
+        });
+      }
+    } catch (err) {
+      setErrorMsg(formatGoogleAuthError(err));
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
   const validateClientFields = (): string | null => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
     if (mode === 'login') {
       if (!emailRegex.test(loginEmail.trim().toLowerCase())) {
         return 'Please enter a valid registered email address.';
-      }
-      const digits = loginPhone.replace(/\D/g, '');
-      if (digits.length < 7 || digits.length > 15) {
-        return 'Please enter your registered phone number (7 to 15 digits).';
       }
       return null;
     }
@@ -160,7 +270,6 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
           ? {
               purpose: 'login',
               email: loginEmail.trim(),
-              phone: loginPhone.trim(),
             }
           : {
               purpose: 'register',
@@ -178,10 +287,14 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
       const res = await fetch('/api/auth/send-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Chefsbook-Client',
+        },
         body: JSON.stringify(payload),
       });
-      const data = await parseJsonSafely(res);
+      const { data } = await parseJsonSafely(res);
       if (!res.ok) {
         setErrorMsg(
           typeof data.error === 'string'
@@ -191,7 +304,13 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
         return;
       }
 
-      setVerifiedTargetEmail(typeof data.email === 'string' ? data.email : email.trim());
+      setVerifiedTargetEmail(
+        typeof data.email === 'string'
+          ? data.email
+          : mode === 'login'
+          ? loginEmail.trim()
+          : email.trim()
+      );
       setDeliveryMode(data.deliveryMode === 'smtp' ? 'smtp' : 'preview');
       setPreviewOtpNotice(typeof data.previewOtp === 'string' ? data.previewOtp : null);
       setSmtpWarning(typeof data.smtpWarning === 'string' ? data.smtpWarning : null);
@@ -200,7 +319,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
       setCooldownSec(15);
     } catch {
       setErrorMsg(
-        'Unable to reach the verification server right now. Please refresh the page and try again.'
+        'Unable to reach the Email OTP server right now. You can use "Sign in with Google" above or try again.'
       );
     } finally {
       setSubmitting(false);
@@ -220,14 +339,19 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     try {
       const res = await fetch('/api/auth/verify-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Chefsbook-Client',
+        },
         body: JSON.stringify({
           purpose: mode,
           email: verifiedTargetEmail,
           otp: cleanedOtp,
+          rememberMe: rememberFor30Days,
         }),
       });
-      const data = await parseJsonSafely(res);
+      const { data } = await parseJsonSafely(res);
       if (!res.ok) {
         setErrorMsg(
           typeof data.error === 'string' ? data.error : 'Invalid or expired OTP code.'
@@ -252,8 +376,21 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   const prefillDemoAccount = () => {
     switchMode('login');
     setLoginEmail('tarek.mansour@chefs-egypt.com');
-    setLoginPhone('+20 100 482 9130');
   };
+
+  const rememberMeControl = (
+    <label className="flex items-center gap-2.5 select-none cursor-pointer">
+      <input
+        type="checkbox"
+        checked={rememberFor30Days}
+        onChange={(e) => setRememberFor30Days(e.target.checked)}
+        className="w-4 h-4 rounded border-slate-300 text-[#E86F24] focus:ring-[#E86F24] cursor-pointer"
+      />
+      <span className="text-xs font-medium text-slate-700">
+        Remember me for 30 days on this device
+      </span>
+    </label>
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -274,15 +411,15 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
           <div className="lg:col-span-6 space-y-7">
             <div className="space-y-4">
               <p className="text-sm font-medium text-[#C85814]">
-                Chefs-Only Verification · Email OTP Required
+                Chefs-Only Verification · Google Sign-In &amp; Email OTP
               </p>
               <h1 className="font-editorial text-4xl sm:text-5xl font-semibold text-slate-900 leading-[1.12] max-w-xl">
                 Where verified chefs connect, share, and advance.
               </h1>
               <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                Every chef verifies their email address with a one-time passcode and submits full
-                workplace credentials plus a portrait photo before accessing the global feed,
-                recipes, books, dish gallery, live jobs, and private chat.
+                Sign in instantly with your verified Google account or with your Email ID and a
+                6-digit OTP to access the global chef feed, recipes, books, dish gallery, live
+                jobs, and private chat.
               </p>
             </div>
 
@@ -320,23 +457,23 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                 <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
-                <span>How Chef Verification Works</span>
+                <span>Fast &amp; Secure Chef Access</span>
               </div>
               <ul className="space-y-2 text-xs text-slate-600">
-                <li>1. Enter accurate chef details, select your cuisine tabs, and upload a mandatory chef photo.</li>
-                <li>2. Receive a 6-digit OTP verification code to your email address.</li>
-                <li>3. Once verified, your details are saved in the Admin Chef Database and your feed unlocks.</li>
+                <li>1. Sign in directly with your Google Email ID using Firebase Google Authenticator.</li>
+                <li>2. Or sign in with your registered Email ID and a 6-digit OTP — no phone number needed.</li>
+                <li>3. Enable &ldquo;Remember me for 30 days&rdquo; to stay signed in securely on this device.</li>
               </ul>
               <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Testing sign-in with an existing account?
+                  Testing Email OTP with an existing chef account?
                 </span>
                 <button
                   type="button"
                   onClick={prefillDemoAccount}
                   className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
                 >
-                  Fill Sample Chef Email &amp; Phone &rarr;
+                  Fill Sample Chef Email &rarr;
                 </button>
               </div>
             </div>
@@ -365,6 +502,35 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   Chef Sign In
                 </button>
               </div>
+
+              {/* Firebase Google Authenticator Sign-In (available on both tabs before OTP step) */}
+              {step === 'form' && (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    disabled={googleSubmitting || submitting}
+                    onClick={handleGoogleSignIn}
+                    className="w-full py-2.5 px-4 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <GoogleLogoIcon />
+                    <span>
+                      {googleSubmitting
+                        ? 'Connecting to Google...'
+                        : mode === 'login'
+                        ? 'Sign in with Google'
+                        : 'Continue with Google'}
+                    </span>
+                  </button>
+
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-1 border-t border-slate-200" />
+                    <span className="px-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
+                      or continue with Email OTP
+                    </span>
+                    <div className="flex-1 border-t border-slate-200" />
+                  </div>
+                </div>
+              )}
 
               {step === 'otp' ? (
                 <form onSubmit={handleVerifyOtp} className="space-y-4">
@@ -439,6 +605,8 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </div>
                   </label>
 
+                  {rememberMeControl}
+
                   {errorMsg && (
                     <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
                       {errorMsg}
@@ -477,8 +645,8 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                       Chef Sign In (Email OTP)
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Enter both your registered email and phone number accurately to receive an
-                      email verification OTP.
+                      Enter your registered email address to receive a 6-digit OTP. No phone number
+                      is required.
                     </p>
                   </div>
 
@@ -499,22 +667,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </div>
                   </label>
 
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-700">
-                      Registered Phone Number *
-                    </span>
-                    <div className="relative">
-                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="tel"
-                        required
-                        value={loginPhone}
-                        onChange={(e) => setLoginPhone(e.target.value)}
-                        placeholder="+20 100 482 9130"
-                        className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
-                      />
-                    </div>
-                  </label>
+                  {rememberMeControl}
 
                   {errorMsg && (
                     <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
@@ -524,7 +677,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
                   <button
                     type="submit"
-                    disabled={submitting}
+                    disabled={submitting || googleSubmitting}
                     className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
                   >
                     {submitting ? 'Sending Verification OTP...' : 'Send Email OTP to Sign In'}
@@ -688,6 +841,8 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </div>
                   </div>
 
+                  {rememberMeControl}
+
                   {errorMsg && (
                     <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
                       {errorMsg}
@@ -696,7 +851,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
                   <button
                     type="submit"
-                    disabled={submitting || photoProcessing}
+                    disabled={submitting || googleSubmitting || photoProcessing}
                     className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
                   >
                     {submitting

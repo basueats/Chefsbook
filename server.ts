@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from './src/types.ts';
 import {
+  authenticateWithFirebaseGoogle,
   createChefRecordInDb,
   getAllChefsAdmin,
   getPublicChefs,
@@ -13,9 +14,11 @@ import {
   getSmtpStatus,
   issueEmailOtp,
   queryChefsPaginated,
+  REMEMBER_SESSION_MAX_AGE_SEC,
   toggleChefVerifiedInDb,
   verifyEmailOtpAndAuthenticate,
   verifySessionToken,
+  verifySessionTokenWithMeta,
 } from './server/chefStore.ts';
 import {
   issueAdminResetOtp,
@@ -546,6 +549,61 @@ async function triggerSync(
   return syncInFlight;
 }
 
+const SESSION_COOKIE_NAME = 'chefsbook_session';
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(res: express.Response, token: string, rememberFor30Days: boolean) {
+  if (!rememberFor30Days) {
+    clearSessionCookie(res);
+    return;
+  }
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${REMEMBER_SESSION_MAX_AGE_SEC}`
+  );
+}
+
+function clearSessionCookie(res: express.Response) {
+  res.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+  );
+}
+
+function hasTrustedOriginOrHeader(req: express.Request): boolean {
+  if (req.headers['x-requested-with'] === 'Chefsbook-Client') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  if (typeof origin === 'string' && host) {
+    try {
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  return !origin;
+}
+
 function extractBearerToken(req: express.Request): string | null {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
@@ -555,8 +613,14 @@ function extractBearerToken(req: express.Request): string | null {
 
 function extractBearerChef(req: express.Request): Chef | null {
   const token = extractBearerToken(req);
-  if (!token) return null;
-  return verifySessionToken(token);
+  if (token) {
+    return verifySessionToken(token);
+  }
+  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
+  if (cookieToken && (req.method === 'GET' || hasTrustedOriginOrHeader(req))) {
+    return verifySessionToken(cookieToken);
+  }
+  return null;
 }
 
 function extractAdminSession(req: express.Request): { email: string; role: 'admin' } | null {
@@ -620,24 +684,82 @@ async function startServer() {
     });
   });
 
-  // Auth: Verify 6-digit Email OTP and issue Bearer session token
+  // Auth: Verify 6-digit Email OTP and issue Bearer session token (+ optional 30-day HttpOnly cookie)
   app.post('/api/auth/verify-otp', (req, res) => {
     const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
+    const rememberMe = Boolean(req.body?.rememberMe);
     const result = verifyEmailOtpAndAuthenticate({
       purpose,
       email: req.body?.email,
       otp: req.body?.otp,
+      rememberFor30Days: rememberMe,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    setSessionCookie(res, result.token, result.remembered);
     res.json({
       token: result.token,
       chef: result.chef,
       chefs: getPublicChefs(36),
       totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+      rememberedUntil: result.remembered ? result.exp : null,
     });
+  });
+
+  // Auth: Verify Firebase Google Sign-In ID token (RS256 against Google x509 certs)
+  app.post('/api/auth/google', async (req, res) => {
+    const rememberMe = Boolean(req.body?.rememberMe);
+    const result = await authenticateWithFirebaseGoogle({
+      idToken: req.body?.idToken,
+      rememberFor30Days: rememberMe,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token, result.remembered);
+    res.json({
+      token: result.token,
+      chef: result.chef,
+      chefs: getPublicChefs(36),
+      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+      rememberedUntil: result.remembered ? result.exp : null,
+    });
+  });
+
+  // Auth: Restore 30-day Remember Me HttpOnly cookie session
+  app.get('/api/auth/session', (req, res) => {
+    const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
+    if (!cookieToken) {
+      res.json({ authenticated: false });
+      return;
+    }
+    const meta = verifySessionTokenWithMeta(cookieToken);
+    if (!meta) {
+      clearSessionCookie(res);
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      token: cookieToken,
+      chef: meta.chef,
+      chefs: getPublicChefs(36),
+      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+      rememberedUntil: meta.remembered ? meta.exp : null,
+    });
+  });
+
+  // Auth: Clear 30-day Remember Me cookie on sign out
+  app.post('/api/auth/logout', (req, res) => {
+    if (!hasTrustedOriginOrHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    clearSessionCookie(res);
+    res.json({ ok: true });
   });
 
   app.get('/api/auth/me', (req, res) => {
@@ -1009,6 +1131,11 @@ async function startServer() {
       ...synced,
       syncIntervalSeconds: SYNC_INTERVAL_MS / 1000,
     });
+  });
+
+  // Guarantee JSON 404 responses for any unmatched /api/* route
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {
