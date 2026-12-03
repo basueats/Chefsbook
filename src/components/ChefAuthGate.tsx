@@ -368,19 +368,26 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </div>
                   ) : (
                     previewOtpNotice && (
-                      <div className="p-3.5 rounded-lg bg-orange-50 border border-orange-200 space-y-1.5">
-                        <p className="text-xs font-semibold text-slate-900">
-                          {smtpWarning
-                            ? 'SMTP Fallback Preview Code'
-                            : 'Email Preview Code (SMTP not configured)'}
-                        </p>
+                      <div className="p-3.5 rounded-lg bg-orange-50 border border-orange-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-slate-900">
+                            Instant Verification Code
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setOtpInput(previewOtpNotice)}
+                            className="px-2.5 py-1.5 min-h-[32px] text-[11px] font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-md cursor-pointer shrink-0"
+                          >
+                            Fill Code
+                          </button>
+                        </div>
                         {smtpWarning && (
-                          <p className="text-[11px] text-amber-900">{smtpWarning}</p>
+                          <p className="text-[11px] text-amber-900 leading-relaxed">{smtpWarning}</p>
                         )}
-                        <p className="text-xs text-slate-600">
-                          Your verification code for{' '}
+                        <p className="text-xs text-slate-700">
+                          Your 6-digit verification code for{' '}
                           <span className="font-medium break-all">{verifiedTargetEmail}</span> is:{' '}
-                          <span className="font-mono text-sm font-bold text-[#C85814] tracking-widest">
+                          <span className="font-mono text-base font-bold text-[#C85814] tracking-widest">
                             {previewOtpNotice}
                           </span>
                         </p>

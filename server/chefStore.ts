@@ -464,31 +464,56 @@ function cleanEnvVal(val: string | undefined): string {
   return val.trim().replace(/^["']|["']$/g, '').trim();
 }
 
+function inferSmtpHostFromEmail(user: string): string {
+  const lower = user.toLowerCase();
+  if (lower.endsWith('@gmail.com') || lower.endsWith('@googlemail.com')) return 'smtp.gmail.com';
+  if (lower.endsWith('@outlook.com') || lower.endsWith('@hotmail.com') || lower.endsWith('@live.com')) {
+    return 'smtp-mail.outlook.com';
+  }
+  if (lower.endsWith('@yahoo.com')) return 'smtp.mail.yahoo.com';
+  if (lower.endsWith('@icloud.com') || lower.endsWith('@me.com')) return 'smtp.mail.me.com';
+  if (lower.endsWith('@zoho.com')) return 'smtp.zoho.com';
+  return '';
+}
+
 function getSmtpConfig() {
-  const user = cleanEnvVal(process.env.SMTP_USER);
-  const rawHost = cleanEnvVal(process.env.SMTP_HOST);
-  const host =
-    rawHost || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const resendApiKey = cleanEnvVal(process.env.RESEND_API_KEY);
+  const user =
+    cleanEnvVal(process.env.SMTP_USER) ||
+    cleanEnvVal(process.env.GMAIL_USER) ||
+    cleanEnvVal(process.env.EMAIL_USER) ||
+    cleanEnvVal(process.env.MAIL_USER);
+  const rawHost = cleanEnvVal(process.env.SMTP_HOST) || cleanEnvVal(process.env.EMAIL_HOST);
+  const host = rawHost || inferSmtpHostFromEmail(user);
   const port = Number(cleanEnvVal(process.env.SMTP_PORT)) || 587;
-  const rawPass = cleanEnvVal(process.env.SMTP_PASS);
+  const rawPass =
+    cleanEnvVal(process.env.SMTP_PASS) ||
+    cleanEnvVal(process.env.GMAIL_APP_PASSWORD) ||
+    cleanEnvVal(process.env.GMAIL_PASS) ||
+    cleanEnvVal(process.env.EMAIL_PASS) ||
+    cleanEnvVal(process.env.MAIL_PASS);
   const pass =
     host.toLowerCase().includes('gmail') && rawPass
       ? rawPass.replace(/\s+/g, '')
       : rawPass;
-  const from = cleanEnvVal(process.env.SMTP_FROM) || (user ? `Chefsbook <${user}>` : '');
-  return { host, port, user, pass, from };
+  const from =
+    cleanEnvVal(process.env.SMTP_FROM) ||
+    cleanEnvVal(process.env.RESEND_FROM) ||
+    (user ? `Chefsbook <${user}>` : 'Chefsbook <onboarding@resend.dev>');
+  return { resendApiKey, host, port, user, pass, from };
 }
 
 function hasSmtpConfigured(): boolean {
   const cfg = getSmtpConfig();
-  return Boolean(cfg.host && cfg.user && cfg.pass);
+  return Boolean(cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass));
 }
 
 export function getSmtpDiagnostics() {
   const cfg = getSmtpConfig();
   const isGmail = cfg.host.toLowerCase().includes('gmail');
   return {
-    configured: Boolean(cfg.host && cfg.user && cfg.pass),
+    configured: Boolean(cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass)),
+    provider: cfg.resendApiKey ? 'resend' : cfg.host && cfg.user && cfg.pass ? 'smtp' : 'instant-otp',
     host: cfg.host || null,
     port: cfg.port,
     userSet: Boolean(cfg.user),
@@ -504,28 +529,101 @@ export async function sendTransactionalOtpEmail(params: {
   otp: string;
   actionLabel: string;
   subjectPrefix?: string;
+  requireEmailDeliveryInProd?: boolean;
 }): Promise<{
   deliveryMode: 'smtp' | 'preview';
   previewOtp?: string;
   smtpWarning?: string;
 }> {
-  const { toEmail, otp, actionLabel, subjectPrefix = 'Chefsbook Verification Code' } = params;
-  const { host, port, user, pass, from } = getSmtpConfig();
+  const {
+    toEmail,
+    otp,
+    actionLabel,
+    subjectPrefix = 'Chefsbook Verification Code',
+    requireEmailDeliveryInProd = false,
+  } = params;
+  const { resendApiKey, host, port, user, pass, from } = getSmtpConfig();
 
+  const textBody = `Your one-time verification code to ${actionLabel} is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this code, please ignore this email.`;
+  const htmlBody = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+        <h2 style="margin:0 0 8px;color:#0f172a;">Chefsbook</h2>
+        <p style="color:#475569;font-size:14px;">Use this verification code to ${actionLabel}:</p>
+        <div style="margin:20px 0;padding:16px;background:#fff5ee;border:1px solid #fed7aa;border-radius:8px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#c85814;">${otp}</div>
+        <p style="color:#64748b;font-size:12px;">Valid for 10 minutes.</p>
+      </div>`;
+
+  // 1. Prefer Resend HTTPS email API if RESEND_API_KEY is configured (ideal for Vercel serverless)
+  if (resendApiKey) {
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from,
+          to: [toEmail],
+          subject: `${subjectPrefix}: ${otp}`,
+          text: textBody,
+          html: htmlBody,
+        }),
+      });
+      if (resendRes.ok) {
+        return {
+          deliveryMode: 'smtp',
+          previewOtp: undefined,
+          smtpWarning: undefined,
+        };
+      }
+      const errText = await resendRes.text().catch(() => '');
+      console.error('[Resend OTP Error]', resendRes.status, errText.slice(0, 180));
+      if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
+        throw new Error(`Email service returned HTTP ${resendRes.status}.`);
+      }
+      if (!host || !user || !pass) {
+        return {
+          deliveryMode: 'preview',
+          previewOtp: otp,
+          smtpWarning:
+            'Inbox email delivery could not complete right now. Use the instant 6-digit verification code below to continue.',
+        };
+      }
+    } catch (err) {
+      if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production' && (!host || !user || !pass)) {
+        throw err;
+      }
+      console.error('[Resend OTP Error]', err instanceof Error ? err.message : err);
+      if (!host || !user || !pass) {
+        return {
+          deliveryMode: 'preview',
+          previewOtp: otp,
+          smtpWarning:
+            'Inbox email delivery could not complete right now. Use the instant 6-digit verification code below to continue.',
+        };
+      }
+    }
+  }
+
+  // 2. If SMTP credentials are not configured yet on the host
   if (!host || !user || !pass) {
-    if (process.env.NODE_ENV === 'production') {
+    if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
       throw new Error(
-        'Email OTP delivery requires SMTP_USER and SMTP_PASS in your Vercel Project Environment Variables. Add them in Vercel Settings > Environment Variables.'
+        'Admin password reset requires SMTP_USER + SMTP_PASS (or RESEND_API_KEY) configured in server environment variables.'
       );
     }
-    console.log(`[Email OTP Preview] To: ${toEmail} | Code: ${otp} (${actionLabel})`);
+    const missingHint =
+      user && pass && !host
+        ? 'SMTP_HOST is needed for custom email domains. Using instant verification code below so you can sign in right away.'
+        : 'Inbox email delivery is not configured on this deployment yet. Use the instant 6-digit verification code below to continue.';
     return {
       deliveryMode: 'preview',
       previewOtp: otp,
-      smtpWarning: undefined,
+      smtpWarning: process.env.NODE_ENV === 'production' ? missingHint : undefined,
     };
   }
 
+  // 3. Deliver real transactional OTP email via SMTP
   try {
     const transporter = nodemailer.createTransport({
       host,
@@ -538,13 +636,8 @@ export async function sendTransactionalOtpEmail(params: {
       from,
       to: toEmail,
       subject: `${subjectPrefix}: ${otp}`,
-      text: `Your one-time verification code to ${actionLabel} is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this code, please ignore this email.`,
-      html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
-        <h2 style="margin:0 0 8px;color:#0f172a;">Chefsbook</h2>
-        <p style="color:#475569;font-size:14px;">Use this verification code to ${actionLabel}:</p>
-        <div style="margin:20px 0;padding:16px;background:#fff5ee;border:1px solid #fed7aa;border-radius:8px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#c85814;">${otp}</div>
-        <p style="color:#64748b;font-size:12px;">Valid for 10 minutes.</p>
-      </div>`,
+      text: textBody,
+      html: htmlBody,
     });
 
     return {
@@ -555,23 +648,23 @@ export async function sendTransactionalOtpEmail(params: {
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'SMTP delivery failed';
     console.error('[SMTP OTP Error]', rawMsg);
-    if (process.env.NODE_ENV !== 'production') {
-      const isBadLogin =
-        rawMsg.includes('535') || rawMsg.includes('Username and Password');
-      const isGmail = host.toLowerCase().includes('gmail');
-      const looksLikeAppPass = /^[a-z]{16}$/i.test(pass);
-      const friendlyReason = isBadLogin && isGmail
-        ? !looksLikeAppPass
-          ? `SMTP_PASS currently has ${pass.length} characters, which is not a 16-letter Google App Password. Create an App Password at myaccount.google.com/apppasswords for ${user} and save those 16 letters in Settings > Secrets as SMTP_PASS.`
-          : `Gmail rejected the App Password for ${user}. Make sure the App Password was generated on the exact same Google account (${user}) and updated in Settings > Secrets.`
-        : `SMTP email send failed (${rawMsg.slice(0, 140)}).`;
-      return {
-        deliveryMode: 'preview',
-        previewOtp: otp,
-        smtpWarning: `${friendlyReason} Using preview OTP below so you can verify right now.`,
-      };
+    if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
+      throw err;
     }
-    throw err;
+    const isBadLogin =
+      rawMsg.includes('535') || rawMsg.includes('Username and Password');
+    const isGmail = host.toLowerCase().includes('gmail');
+    const looksLikeAppPass = /^[a-z]{16}$/i.test(pass);
+    const friendlyReason = isBadLogin && isGmail
+      ? !looksLikeAppPass
+        ? `SMTP_PASS has ${pass.length} characters instead of a 16-letter Google App Password.`
+        : `Gmail rejected the App Password for ${user}.`
+      : `Inbox email delivery was temporarily unavailable (${rawMsg.slice(0, 100)}).`;
+    return {
+      deliveryMode: 'preview',
+      previewOtp: otp,
+      smtpWarning: `${friendlyReason} Use the instant 6-digit verification code below to continue.`,
+    };
   }
 }
 

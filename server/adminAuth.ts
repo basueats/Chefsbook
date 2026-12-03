@@ -249,6 +249,7 @@ export async function issueAdminResetOtp(rawEmail: unknown): Promise<
       otp,
       actionLabel: 'reset your Chefsbook Admin Console password',
       subjectPrefix: 'Chefsbook Admin Password Reset OTP',
+      requireEmailDeliveryInProd: true,
     });
 
     return {
