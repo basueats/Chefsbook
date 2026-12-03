@@ -82,6 +82,7 @@ interface FeedViewProps {
   onAddComment: (postId: string, author: string, text: string) => void;
   onCreateCommunity: (group: CommunityGroup) => void;
   onToggleJoinCommunity: (groupId: string) => void;
+  openCreateGroupSignal?: number;
 }
 
 const SEGREGATION_TABS: { id: 'All' | 'Saved' | PostCategory; label: string }[] = [
@@ -125,6 +126,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onAddComment,
   onCreateCommunity,
   onToggleJoinCommunity,
+  openCreateGroupSignal,
 }) => {
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
@@ -173,6 +175,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [groupCat, setGroupCat] = useState('Recipes & Technique');
   const [groupDesc, setGroupDesc] = useState('');
   const [groupCover, setGroupCover] = useState('');
+
+  useEffect(() => {
+    if (openCreateGroupSignal && openCreateGroupSignal > 0) {
+      setShowCreateGroup(true);
+    }
+  }, [openCreateGroupSignal]);
 
   const firstName = currentChef.name.split(' ')[0] || currentChef.name;
 
@@ -322,10 +330,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const filteredPosts = posts;
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN: Facebook-Style Chef Navigation & Communities */}
-        <aside className="lg:col-span-3 space-y-5 lg:sticky lg:top-20">
+    <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+        {/* LEFT COLUMN: Desktop Sidebar (on mobile & tablet these two cards live in the side hamburger drawer) */}
+        <aside className="hidden lg:block lg:col-span-3 space-y-5 lg:sticky lg:top-20">
           {/* Logged-in Chef Shortcut */}
           <div className="bg-white border border-slate-200 rounded-xl p-2 space-y-0.5">
             <button
@@ -507,11 +515,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
           </div>
         </aside>
 
-        {/* CENTER COLUMN: Compact Facebook Composer + Stories Strip + Auto-Segregated Feed */}
-        <section className="lg:col-span-6 space-y-5">
-          {/* 1. Compact Facebook-style "What's on your mind?" Composer Bar */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center gap-3">
+        {/* CENTER COLUMN: Compact Composer + Stories Strip + Auto-Segregated Feed */}
+        <section className="lg:col-span-6 space-y-4 sm:space-y-5 min-w-0">
+          {/* 1. Compact "What's on your mind?" Composer Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 space-y-3">
+            <div className="flex items-center gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => onSelectChef(currentChef)}
@@ -526,36 +534,45 @@ export const FeedView: React.FC<FeedViewProps> = ({
               <button
                 type="button"
                 onClick={() => openComposerWithPreset('Auto')}
-                className="flex-1 text-left px-4 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200/80 text-sm text-slate-600 transition-colors cursor-pointer truncate"
+                className="flex-1 min-w-0 min-h-[42px] text-left px-3.5 sm:px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200/80 text-xs sm:text-sm text-slate-600 transition-colors cursor-pointer truncate"
               >
                 What&apos;s on your mind, Chef {firstName}? Share a recipe, book, photo, video, or job...
               </button>
             </div>
 
-            <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-2">
+            <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => openComposerWithPreset('Cooking Video')}
-                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="min-w-0 min-h-[44px] flex items-center justify-center gap-1.5 sm:gap-2 py-2 px-1.5 sm:px-2.5 rounded-lg hover:bg-slate-100 text-[11px] sm:text-xs font-semibold text-slate-700 cursor-pointer overflow-hidden"
               >
                 <Video className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>Cooking Video</span>
+                <span className="truncate">
+                  <span className="sm:hidden">Video</span>
+                  <span className="hidden sm:inline">Cooking Video</span>
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => openComposerWithPreset('Photo')}
-                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="min-w-0 min-h-[44px] flex items-center justify-center gap-1.5 sm:gap-2 py-2 px-1.5 sm:px-2.5 rounded-lg hover:bg-slate-100 text-[11px] sm:text-xs font-semibold text-slate-700 cursor-pointer overflow-hidden"
               >
                 <ImagePlus className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Photo / Dish</span>
+                <span className="truncate">
+                  <span className="sm:hidden">Photo</span>
+                  <span className="hidden sm:inline">Photo / Dish</span>
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => openComposerWithPreset('Auto')}
-                className="flex items-center justify-center gap-2 py-2 px-2 rounded-lg hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="min-w-0 min-h-[44px] flex items-center justify-center gap-1.5 sm:gap-2 py-2 px-1.5 sm:px-2.5 rounded-lg hover:bg-slate-100 text-[11px] sm:text-xs font-semibold text-slate-700 cursor-pointer overflow-hidden"
               >
                 <Clapperboard className="w-4 h-4 text-[#E86F24] shrink-0" />
-                <span>Recipe / Book / Job</span>
+                <span className="truncate">
+                  <span className="sm:hidden">Recipe / Job</span>
+                  <span className="hidden sm:inline">Recipe / Book / Job</span>
+                </span>
               </button>
             </div>
           </div>
@@ -626,12 +643,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 value={feedFilter.q}
                 onChange={(e) => onChangeFeedFilter({ q: e.target.value })}
                 placeholder={`Search across ${totalAllPosts.toLocaleString()} community chef posts, recipes, menus, or cities...`}
-                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
+                className="w-full pl-8 pr-3 py-2 text-sm sm:text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible">
                 {SEGREGATION_TABS.map((tab) => {
                   const count = categoryCounts[tab.id] ?? 0;
                   const active = activeSegTab === tab.id;
@@ -640,7 +657,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => onChangeFeedFilter({ category: tab.id })}
-                      className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
+                      className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
                         active
                           ? 'bg-slate-900 text-white'
                           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -652,11 +669,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 })}
               </div>
 
-              <div className="flex items-center gap-1 text-xs">
+              <div className="flex items-center gap-1 text-xs shrink-0">
                 <button
                   type="button"
                   onClick={() => onChangeFeedFilter({ sort: 'new' })}
-                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                  className={`min-h-[34px] px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
                     sortOrder === 'new' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
                   }`}
                 >
@@ -665,7 +682,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeFeedFilter({ sort: 'top' })}
-                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                  className={`min-h-[34px] px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
                     sortOrder === 'top' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
                   }`}
                 >
@@ -946,8 +963,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
           </div>
         </section>
 
-        {/* RIGHT COLUMN: Live Global Jobs + Chef Contacts (WhatsApp) */}
-        <aside className="lg:col-span-3 space-y-5 lg:sticky lg:top-20">
+        {/* RIGHT COLUMN: Live Global Jobs + Chef Contacts (2-col on tablet, right rail on desktop) */}
+        <aside className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-1 gap-5 lg:sticky lg:top-20">
           {/* Live Global Jobs (10-min auto-refresh) */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
             <div className="flex items-start justify-between gap-2">

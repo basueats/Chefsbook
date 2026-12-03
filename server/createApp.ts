@@ -3,7 +3,6 @@ import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from '../src/types.ts';
 import {
-  authenticateWithFirebaseGoogle,
   createChefRecordInDb,
   getAllChefsAdmin,
   getPublicChefs,
@@ -701,24 +700,11 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Auth: Verify Firebase Google Sign-In ID token (RS256 against Google x509 certs)
-  app.post('/api/auth/google', async (req, res) => {
-    const rememberMe = Boolean(req.body?.rememberMe);
-    const result = await authenticateWithFirebaseGoogle({
-      idToken: req.body?.idToken,
-      rememberFor30Days: rememberMe,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-    setSessionCookie(res, result.token, result.remembered);
-    res.json({
-      token: result.token,
-      chef: result.chef,
-      chefs: getPublicChefs(36),
-      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
-      rememberedUntil: result.remembered ? result.exp : null,
+  // Google Sign-In disabled — Email ID + full form + Email OTP authentication only
+  app.post('/api/auth/google', (_req, res) => {
+    res.status(403).json({
+      error:
+        'Google Sign-In is disabled. Please complete the full chef registration form and sign in with Email OTP.',
     });
   });
 

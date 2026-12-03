@@ -3,7 +3,7 @@ import { ASSETS } from './seedData';
 
 const CITIES = [
   'Dubai, UAE',
-  'Cairo, Egypt',
+  'Lyon, France',
   'London, UK',
   'Riyadh, Saudi Arabia',
   'Paris, France',
@@ -17,7 +17,7 @@ const CITIES = [
 ];
 
 const CHEF_NAMES = [
-  'Tarek Mansour',
+  'Julian Moreau',
   'Nadia Al-Sabah',
   'Marco Bellini',
   'Hana Takahashi',
@@ -28,7 +28,7 @@ const CHEF_NAMES = [
   'Priya Nair',
   'Mateo Fernandez',
   'Sofia Alvarez',
-  'Tariq Haddad',
+  'Rami Haddad',
 ];
 
 const CHEF_ROLES = [
@@ -50,7 +50,7 @@ const WORKPLACES = [
 ];
 
 const AVATARS = [
-  ASSETS.chefTarek,
+  ASSETS.chefJulian,
   ASSETS.chefNadia,
   ASSETS.chefMarco,
   ASSETS.chefHana,

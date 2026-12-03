@@ -590,7 +590,7 @@ const INSTAGRAM_SHOWCASE_ACCOUNTS = [
   {
     handle: '@chefsgreatestplates',
     url: 'https://www.instagram.com/chefsgreatestplates/',
-    avatar: '/src/assets/images/chef_portrait_tarek_1795764960922.jpg',
+    avatar: '/src/assets/images/chef_portrait_julian_1795764960922.jpg',
     samples: [
       {
         title: 'Tasting Course Quenelle & Sauce Glaze Reel — @chefsgreatestplates',

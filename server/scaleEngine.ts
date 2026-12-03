@@ -25,15 +25,15 @@ export function computeShardId(key: string): number {
 // ============================================================================
 
 const FIRST_NAMES = [
-  'Tarek', 'Nadia', 'Marco', 'Hana', 'Supritam', 'Julien', 'Elena', 'Kenji', 'Amira', 'Lorenzo',
-  'Priya', 'Mateo', 'Sofia', 'Tariq', 'Claire', 'Yuki', 'Amina', 'Soren', 'Mei', 'Gabriel',
+  'Julian', 'Nadia', 'Marco', 'Hana', 'Supritam', 'Julien', 'Elena', 'Kenji', 'Amira', 'Lorenzo',
+  'Priya', 'Mateo', 'Sofia', 'Rami', 'Claire', 'Yuki', 'Amina', 'Soren', 'Mei', 'Gabriel',
   'Rohan', 'Camille', 'Hassan', 'Chiara', 'Diego', 'Fatima', 'Luca', 'Ananya', 'Noah', 'Leila',
   'Arjun', 'Beatrice', 'Karim', 'Haruka', 'Victor', 'Zainab', 'Matteo', 'Isabelle', 'Omar', 'Nina',
   'Rafael', 'Aisha', 'Henrik', 'lin', 'Sebastian', 'Yasmin', 'Dario', 'Kavya', 'Samir', 'Valerie',
 ];
 
 const LAST_NAMES = [
-  'Mansour', 'Al-Sabah', 'Bellini', 'Takahashi', 'Basu', 'Moreau', 'Rossi', 'Watanabe', 'Farouk', 'Conti',
+  'Delacroix', 'Al-Sabah', 'Bellini', 'Takahashi', 'Basu', 'Moreau', 'Rossi', 'Watanabe', 'Farouk', 'Conti',
   'Nair', 'Fernandez', 'Alvarez', 'Haddad', 'Laurent', 'Sato', 'Khoury', 'Lindqvist', 'Tanaka', 'Costa',
   'Sharma', 'Dubois', 'Nasser', 'Esposito', 'Morales', 'Zayed', 'Romano', 'Kulkarni', 'Mercier', 'Darwish',
   'Mehta', 'Fontana', 'Barakat', 'Kobayashi', 'Silva', 'Bensaid', 'Galli', 'Kapoor', 'Rizk', 'Vargas',
@@ -42,7 +42,7 @@ const LAST_NAMES = [
 
 const CITIES: { city: string; country: string }[] = [
   { city: 'Dubai', country: 'UAE' },
-  { city: 'Cairo', country: 'Egypt' },
+  { city: 'Lyon', country: 'France' },
   { city: 'London', country: 'UK' },
   { city: 'Riyadh', country: 'Saudi Arabia' },
   { city: 'Paris', country: 'France' },
@@ -104,7 +104,7 @@ const CHEF_TITLES = [
 const CUISINE_CLUSTERS: string[][] = [
   ['Sustainability', 'International', 'Farm-to-Table'],
   ['Continental', 'French Fine Dining', 'Pastry & Patisserie'],
-  ['International', 'Egyptian & Levantine', 'Mediterranean'],
+  ['International', 'Levantine & Middle Eastern', 'Mediterranean'],
   ['Italian', 'Continental', 'Handmade Pasta'],
   ['Pan-Asian', 'Modern Kaiseki', 'Seafood & Raw Bar'],
   ['Indian Regional', 'International', 'Tandoor & Open Fire'],
@@ -115,7 +115,7 @@ const CUISINE_CLUSTERS: string[][] = [
 ];
 
 const AVATAR_POOL = [
-  '/src/assets/images/chef_portrait_tarek_1795764960922.jpg',
+  '/src/assets/images/chef_portrait_julian_1795764960922.jpg',
   '/src/assets/images/chef_portrait_nadia_1795764962718.jpg',
   '/src/assets/images/chef_portrait_marco_1795764962602.jpg',
   '/src/assets/images/chef_portrait_hana_1795764964337.jpg',
@@ -424,7 +424,7 @@ export const DEFAULT_COMMUNITIES: CommunityGroup[] = [
     description:
       'Share tested kitchen ratios, fermentation logs, brines, pastry hydration formulas, and plated recipes.',
     category: 'Recipes & Technique',
-    creatorName: 'Tarek Mansour',
+    creatorName: 'Julian Moreau',
     memberCount: 184200,
     joined: true,
     coverImage: DISH_MEDIA_POOL[3],
@@ -496,7 +496,7 @@ export const DEFAULT_COMMUNITIES: CommunityGroup[] = [
     description:
       'Provisioning in remote ports, diplomatic dining etiquette, family wellness menus, and multi-dietary planning.',
     category: 'Private Dining',
-    creatorName: 'Tarek Mansour',
+    creatorName: 'Julian Moreau',
     memberCount: 68900,
     joined: false,
     coverImage: DISH_MEDIA_POOL[1],

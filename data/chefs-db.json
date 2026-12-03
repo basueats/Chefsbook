@@ -1,0 +1,136 @@
+[
+  {
+    "id": "chef-g-fEi3kGkiBOcvIIwvyOU5IzJM",
+    "name": "Basu Eats",
+    "email": "basueats@gmail.com",
+    "phone": "",
+    "currentWorkplace": "Independent Culinary Studio",
+    "title": "Executive Chef",
+    "city": "Global",
+    "country": "International",
+    "avatar": "/src/assets/images/chef_portrait_julian_1795764960922.jpg",
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 5,
+    "verified": true,
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-12-02T22:59:14.551Z",
+    "registeredAt": "2026-12-02T22:59:14.551Z",
+    "lastLoginAt": "2026-12-02T23:16:42.106Z",
+    "bio": "Chef Basu Eats verified on Chefsbook via Email OTP.",
+    "languages": [
+      "English"
+    ]
+  },
+  {
+    "id": "chef-julian-moreau",
+    "name": "Julian Moreau",
+    "email": "julian.moreau@atelier-lyon.fr",
+    "phone": "+33 6 48 29 13 04",
+    "currentWorkplace": "Maison Moreau Dining Collective (Executive Chef)",
+    "title": "Executive Private Chef & Wood-Fire Specialist",
+    "city": "Lyon",
+    "country": "France",
+    "avatar": "/src/assets/images/chef_portrait_julian_1795764960922.jpg",
+    "cuisines": [
+      "French Fine Dining",
+      "Mediterranean",
+      "Wood-Fire Grill"
+    ],
+    "experienceYears": 14,
+    "verified": true,
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-11-20T09:00:00.000Z",
+    "registeredAt": "2026-11-20T09:00:00.000Z",
+    "lastLoginAt": "2026-11-27T18:00:00.000Z",
+    "bio": "Trained across Lyon, Marseille, and Geneva, Chef Julian crafts seasonal tasting menus and shares fermentation, wood-fire, and kitchen operations insights with chefs worldwide.",
+    "languages": [
+      "French",
+      "English"
+    ]
+  },
+  {
+    "id": "chef-nadia-alsabah",
+    "name": "Nadia Al-Sabah",
+    "email": "nadia@alsabah-patisserie.ae",
+    "phone": "+971 50 742 8810",
+    "currentWorkplace": "Al-Sabah Patisserie Lab, DIFC Dubai",
+    "title": "Artisanal Pastry Chef & Levantine Dessert Architect",
+    "city": "Dubai",
+    "country": "UAE",
+    "avatar": "/src/assets/images/chef_portrait_nadia_1795764962718.jpg",
+    "cuisines": [
+      "Pastry & Patisserie",
+      "Levantine & Middle Eastern",
+      "French Fine Dining"
+    ],
+    "experienceYears": 11,
+    "verified": true,
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-11-21T10:30:00.000Z",
+    "registeredAt": "2026-11-21T10:30:00.000Z",
+    "lastLoginAt": "2026-11-27T17:15:00.000Z",
+    "bio": "Parisian-trained pastry director fusing classical French viennoiserie and plated desserts with Damascus rose, Iranian pistachio, and cardamom.",
+    "languages": [
+      "Arabic",
+      "English",
+      "French"
+    ]
+  },
+  {
+    "id": "chef-marco-bellini",
+    "name": "Marco Bellini",
+    "email": "marco.bellini@atelier-pasta.uk",
+    "phone": "+44 7700 900 412",
+    "currentWorkplace": "Bellini Pasta Studio, Mayfair London",
+    "title": "Master Pastaia & Coastal Italian Chef",
+    "city": "London",
+    "country": "UK",
+    "avatar": "/src/assets/images/chef_portrait_marco_1795764962602.jpg",
+    "cuisines": [
+      "Italian",
+      "Coastal Seafood",
+      "Handmade Pasta"
+    ],
+    "experienceYears": 16,
+    "verified": true,
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-11-22T12:00:00.000Z",
+    "registeredAt": "2026-11-22T12:00:00.000Z",
+    "lastLoginAt": "2026-11-26T20:10:00.000Z",
+    "bio": "Former Bologna trattoria head chef specializing in 40-yolk hand-rolled tagliolini, aged Parmigiano sauces, and coastal Mediterranean crudo.",
+    "languages": [
+      "Italian",
+      "English"
+    ]
+  },
+  {
+    "id": "chef-hana-takahashi",
+    "name": "Hana Takahashi",
+    "email": "hana.t@kuro-kitchen.sa",
+    "phone": "+966 55 319 4402",
+    "currentWorkplace": "Kuro Kaiseki & Grill, Riyadh",
+    "title": "Contemporary Japanese & Pan-Asian Executive Chef",
+    "city": "Riyadh",
+    "country": "Saudi Arabia",
+    "avatar": "/src/assets/images/chef_portrait_hana_1795764964337.jpg",
+    "cuisines": [
+      "Pan-Asian",
+      "Modern Kaiseki",
+      "Robata Grill"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": true,
+    "emailVerifiedAt": "2026-11-23T08:45:00.000Z",
+    "registeredAt": "2026-11-23T08:45:00.000Z",
+    "lastLoginAt": "2026-11-27T14:20:00.000Z",
+    "bio": "Kyoto-born culinary director combining dashi precision and binchotan grill mastery with regional Red Sea seafood and seasonal botanicals.",
+    "languages": [
+      "Japanese",
+      "English",
+      "Arabic"
+    ]
+  }
+]

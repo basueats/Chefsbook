@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  Check,
   CheckCircle2,
-  Copy,
-  ExternalLink,
   ImagePlus,
   KeyRound,
   Mail,
@@ -13,15 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Chef } from '../types';
-import { ASSETS, INITIAL_CHEFS } from '../data/seedData';
+import { ASSETS } from '../data/seedData';
 import { compressChefImageFile } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
-import {
-  fetchFirebaseAuthorizedDomains,
-  FIREBASE_AUTHORIZED_DOMAINS_URL,
-  signInChefWithGoogle,
-} from '../firebase';
 
 interface ChefAuthGateProps {
   onAuthenticated: (payload: {
@@ -42,7 +34,7 @@ async function parseJsonSafely(res: Response): Promise<{ data: Record<string, un
       return {
         data: {
           error:
-            'The Email OTP API is unavailable on this static host (HTTP 404). Please use "Sign in with Google" above to sign in immediately.',
+            'The Email OTP server endpoint returned HTTP 404. Please ensure the backend API is running and try again.',
         },
         isJson: false,
       };
@@ -54,48 +46,9 @@ async function parseJsonSafely(res: Response): Promise<{ data: Record<string, un
   }
 }
 
-function formatGoogleAuthError(err: unknown): string {
-  const code =
-    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
-  const msg = err instanceof Error ? err.message : '';
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Google Sign-In popup was closed before completing authentication. Please try again.';
-  }
-  if (code === 'auth/popup-blocked') {
-    return 'Your browser blocked the Google Sign-In popup. Please allow popups for this site and click Sign in with Google again.';
-  }
-  if (code === 'auth/unauthorized-domain') {
-    return 'This domain is not yet added to Firebase Authorized Domains. Add your deployment domain in Firebase Console > Authentication > Settings > Authorized domains.';
-  }
-  if (code === 'auth/network-request-failed') {
-    return 'Network error while connecting to Google Sign-In. Please check your connection and try again.';
-  }
-  return msg || 'Could not complete Google Sign-In. Please try again.';
-}
-
-const GoogleLogoIcon: React.FC = () => (
-  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-    <path
-      fill="#4285F4"
-      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
-    />
-    <path
-      fill="#34A853"
-      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
-    />
-    <path
-      fill="#FBBC05"
-      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
-    />
-    <path
-      fill="#EA4335"
-      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
-    />
-  </svg>
-);
-
 export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) => {
-  const [mode, setMode] = useState<'register' | 'login'>('login');
+  // Default to full Chef Registration form so every new member completes their profile and verifies with Email OTP
+  const [mode, setMode] = useState<'register' | 'login'>('register');
 
   // Step state ('form' -> 'otp')
   const [step, setStep] = useState<'form' | 'otp'>('form');
@@ -107,21 +60,16 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'preview'>('preview');
   const [cooldownSec, setCooldownSec] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
-  const [domainAlreadyAuthorizedInFirebase, setDomainAlreadyAuthorizedInFirebase] = useState(false);
-  const [authorizedAltDomains, setAuthorizedAltDomains] = useState<string[]>([]);
-  const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Shared 30-day session persistence preference
   const [rememberFor30Days, setRememberFor30Days] = useState(true);
 
-  // Login field (Email ID + OTP ONLY — no phone number required)
+  // Returning chef sign-in (Email ID + Email OTP only)
   const [loginEmail, setLoginEmail] = useState('');
 
-  // Registration fields (strictly validated on client + server before OTP is issued)
+  // Full registration form fields (strictly validated on client + server before Email OTP is issued)
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -152,8 +100,6 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     setPreviewOtpNotice(null);
     setSmtpWarning(null);
     setErrorMsg('');
-    setUnauthorizedDomainHost(null);
-    setDomainAlreadyAuthorizedInFirebase(false);
   };
 
   const handlePhotoUpload = async (file: File | undefined) => {
@@ -170,112 +116,11 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     }
   };
 
-  const handleCopyDomain = async () => {
-    if (!unauthorizedDomainHost) return;
-    try {
-      await navigator.clipboard.writeText(unauthorizedDomainHost);
-      setCopiedDomain(true);
-      window.setTimeout(() => setCopiedDomain(false), 2000);
-    } catch {
-      // ignore clipboard restrictions
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setGoogleSubmitting(true);
-    setErrorMsg('');
-    setUnauthorizedDomainHost(null);
-    setDomainAlreadyAuthorizedInFirebase(false);
-    try {
-      const { idToken, chef: firebaseChef } = await signInChefWithGoogle(rememberFor30Days);
-      try {
-        const res = await fetch('/api/auth/google', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'Chefsbook-Client',
-          },
-          body: JSON.stringify({
-            idToken,
-            rememberMe: rememberFor30Days,
-          }),
-        });
-        const { data, isJson } = await parseJsonSafely(res);
-        if (res.ok && data.token && data.chef) {
-          onAuthenticated({
-            token: data.token as string,
-            chef: data.chef as Chef,
-            chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
-            totalChefsCapacity:
-              typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
-          });
-          return;
-        }
-        // If deployed on a static host where /api/* returns non-JSON 404, continue seamlessly with verified Firebase session
-        if (!isJson && res.status === 404) {
-          onAuthenticated({
-            token: idToken,
-            chef: firebaseChef,
-            chefs: [firebaseChef, ...INITIAL_CHEFS.filter((c) => c.email !== firebaseChef.email)],
-          });
-          return;
-        }
-        setErrorMsg(
-          typeof data.error === 'string'
-            ? data.error
-            : 'Google Sign-In verification failed on the server. Please try again.'
-        );
-      } catch {
-        // Offline / static host fallback using verified Firebase Authentication & Firestore profile
-        onAuthenticated({
-          token: idToken,
-          chef: firebaseChef,
-          chefs: [firebaseChef, ...INITIAL_CHEFS.filter((c) => c.email !== firebaseChef.email)],
-        });
-      }
-    } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: string }).code)
-          : '';
-      if (code === 'auth/unauthorized-domain') {
-        const host =
-          typeof window !== 'undefined' ? window.location.hostname : 'this deployment domain';
-        setUnauthorizedDomainHost(host);
-        const info = await fetchFirebaseAuthorizedDomains();
-        if (info.authorizedDomains.length > 0 && info.isCurrentHostAuthorized) {
-          setDomainAlreadyAuthorizedInFirebase(true);
-          setErrorMsg(
-            `Domain "${host}" is already listed in Firebase Authorized Domains. Your browser cached an earlier Firebase Auth check—click "Reload & Retry" below to refresh the session.`
-          );
-        } else {
-          setDomainAlreadyAuthorizedInFirebase(false);
-          setErrorMsg(
-            `Domain "${host}" is not yet in Firebase Authorized Domains for Google Sign-In.`
-          );
-        }
-        const altHosts = info.authorizedDomains.filter(
-          (d) =>
-            d !== host &&
-            !d.endsWith('.firebaseapp.com') &&
-            !d.endsWith('.web.app') &&
-            (d.includes('chefsbook') || d.includes('vercel.app'))
-        );
-        setAuthorizedAltDomains(altHosts.slice(0, 3));
-      } else {
-        setErrorMsg(formatGoogleAuthError(err));
-      }
-    } finally {
-      setGoogleSubmitting(false);
-    }
-  };
-
   const validateClientFields = (): string | null => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
     if (mode === 'login') {
       if (!emailRegex.test(loginEmail.trim().toLowerCase())) {
-        return 'Please enter a valid registered email address.';
+        return 'Please enter your registered email address.';
       }
       return null;
     }
@@ -377,9 +222,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
       setOtpInput('');
       setCooldownSec(15);
     } catch {
-      setErrorMsg(
-        'Unable to reach the Email OTP server right now. You can use "Sign in with Google" above or try again.'
-      );
+      setErrorMsg('Unable to reach the Email OTP server right now. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -435,11 +278,11 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
   const prefillDemoAccount = () => {
     switchMode('login');
-    setLoginEmail('tarek.mansour@chefs-egypt.com');
+    setLoginEmail('nadia@alsabah-patisserie.ae');
   };
 
   const rememberMeControl = (
-    <label className="flex items-center gap-2.5 select-none cursor-pointer">
+    <label className="flex items-center gap-2.5 select-none cursor-pointer min-h-[36px]">
       <input
         type="checkbox"
         checked={rememberFor30Days}
@@ -453,100 +296,28 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
           <span className="font-editorial text-xl font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             Chefsbook
           </span>
-          <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0">
-            Verified Chefs-Only Global Network
+          <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap truncate">
+            Verified Chefs-Only Network
           </span>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-14">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* Left Showcase */}
-          <div className="lg:col-span-6 space-y-7">
-            <div className="space-y-4">
-              <p className="text-sm font-medium text-[#C85814]">
-                Chefs-Only Verification · Google Sign-In &amp; Email OTP
-              </p>
-              <h1 className="font-editorial text-4xl sm:text-5xl font-semibold text-slate-900 leading-[1.12] max-w-xl">
-                Where verified chefs connect, share, and advance.
-              </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                Sign in instantly with your verified Google account or with your Email ID and a
-                6-digit OTP to access the global chef feed, recipes, books, dish gallery, live
-                jobs, and private chat.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishFeast}
-                  alt="Wood-fire chef plating"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishPastry}
-                  alt="Artisanal patisserie showcase"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishPasta}
-                  alt="Handmade pasta preparation"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.heroDining}
-                  alt="Tasting menu table service"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
-                <span>Fast &amp; Secure Chef Access</span>
-              </div>
-              <ul className="space-y-2 text-xs text-slate-600">
-                <li>1. Sign in directly with your Google Email ID using Firebase Google Authenticator.</li>
-                <li>2. Or sign in with your registered Email ID and a 6-digit OTP — no phone number needed.</li>
-                <li>3. Enable &ldquo;Remember me for 30 days&rdquo; to stay signed in securely on this device.</li>
-              </ul>
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500">
-                  Testing Email OTP with an existing chef account?
-                </span>
-                <button
-                  type="button"
-                  onClick={prefillDemoAccount}
-                  className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
-                >
-                  Fill Sample Chef Email &rarr;
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right Verification & Login Card */}
-          <div className="lg:col-span-6">
-            <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 lg:py-14">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+          {/* Right Verification & Registration Card — appears first on mobile/tablet so chefs see the form immediately */}
+          <div className="order-1 lg:order-2 lg:col-span-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-5">
               <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
                 <button
                   type="button"
                   onClick={() => switchMode('register')}
-                  className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] py-2 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                   }`}
                 >
@@ -555,42 +326,13 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[40px] py-2 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                   }`}
                 >
-                  Chef Sign In
+                  Chef Sign In (OTP)
                 </button>
               </div>
-
-              {/* Firebase Google Authenticator Sign-In (available on both tabs before OTP step) */}
-              {step === 'form' && (
-                <div className="space-y-3">
-                  <button
-                    type="button"
-                    disabled={googleSubmitting || submitting}
-                    onClick={handleGoogleSignIn}
-                    className="w-full py-2.5 px-4 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <GoogleLogoIcon />
-                    <span>
-                      {googleSubmitting
-                        ? 'Connecting to Google...'
-                        : mode === 'login'
-                        ? 'Sign in with Google'
-                        : 'Continue with Google'}
-                    </span>
-                  </button>
-
-                  <div className="relative flex items-center py-1">
-                    <div className="flex-1 border-t border-slate-200" />
-                    <span className="px-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
-                      or continue with Email OTP
-                    </span>
-                    <div className="flex-1 border-t border-slate-200" />
-                  </div>
-                </div>
-              )}
 
               {step === 'otp' ? (
                 <form onSubmit={handleVerifyOtp} className="space-y-4">
@@ -600,7 +342,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                       setStep('form');
                       setErrorMsg('');
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer min-h-[36px]"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     Edit details / change email
@@ -612,7 +354,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </h2>
                     <p className="text-xs text-slate-600">
                       Enter the 6-digit verification code sent to{' '}
-                      <span className="font-semibold text-slate-900">{verifiedTargetEmail}</span>.
+                      <span className="font-semibold text-slate-900 break-all">{verifiedTargetEmail}</span>.
                     </p>
                   </div>
 
@@ -630,14 +372,14 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                         <p className="text-xs font-semibold text-slate-900">
                           {smtpWarning
                             ? 'SMTP Fallback Preview Code'
-                            : 'Email Preview Code (SMTP not configured in Secrets)'}
+                            : 'Email Preview Code (SMTP not configured)'}
                         </p>
                         {smtpWarning && (
                           <p className="text-[11px] text-amber-900">{smtpWarning}</p>
                         )}
                         <p className="text-xs text-slate-600">
                           Your verification code for{' '}
-                          <span className="font-medium">{verifiedTargetEmail}</span> is:{' '}
+                          <span className="font-medium break-all">{verifiedTargetEmail}</span> is:{' '}
                           <span className="font-mono text-sm font-bold text-[#C85814] tracking-widest">
                             {previewOtpNotice}
                           </span>
@@ -676,7 +418,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
                   >
                     {submitting
                       ? 'Verifying...'
@@ -705,8 +447,9 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                       Chef Sign In (Email OTP)
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Enter your registered email address to receive a 6-digit OTP. No phone number
-                      is required.
+                      Already completed registration? Enter your registered Email ID to receive a
+                      6-digit verification OTP. New chefs must complete the full Join as a Chef form
+                      first.
                     </p>
                   </div>
 
@@ -721,7 +464,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                         required
                         value={loginEmail}
                         onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="e.g. tarek.mansour@chefs-egypt.com"
+                        placeholder="e.g. nadia@alsabah-patisserie.ae"
                         className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
                       />
                     </div>
@@ -730,77 +473,27 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   {rememberMeControl}
 
                   {errorMsg && (
-                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
+                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2">
                       <p className="font-medium">{errorMsg}</p>
-                      {unauthorizedDomainHost && (
-                        <div className="pt-2 border-t border-rose-200/80 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <code className="px-2 py-1 rounded bg-white border border-rose-200 font-mono text-[11px] text-slate-900">
-                              {unauthorizedDomainHost}
-                            </code>
-                            {domainAlreadyAuthorizedInFirebase ? (
-                              <button
-                                type="button"
-                                onClick={() => window.location.reload()}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                Reload &amp; Retry
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={handleCopyDomain}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
-                                >
-                                  {copiedDomain ? (
-                                    <>
-                                      <Check className="w-3 h-3 text-emerald-700" />
-                                      Copied
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3 h-3" />
-                                      Copy domain
-                                    </>
-                                  )}
-                                </button>
-                                <a
-                                  href={FIREBASE_AUTHORIZED_DOMAINS_URL}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
-                                >
-                                  Add in Firebase Console
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              </>
-                            )}
-                          </div>
-                          {authorizedAltDomains.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
-                              <span>Or open your already-authorized URL:</span>
-                              {authorizedAltDomains.map((dom) => (
-                                <a
-                                  key={dom}
-                                  href={`https://${dom}`}
-                                  className="font-semibold text-[#C85814] underline hover:text-slate-900"
-                                >
-                                  {dom}
-                                </a>
-                              ))}
-                            </div>
-                          )}
-                        </div>
+                      {errorMsg.toLowerCase().includes('join as a chef') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmail(loginEmail.trim());
+                            switchMode('register');
+                          }}
+                          className="text-xs font-semibold text-[#C85814] underline hover:text-slate-900 cursor-pointer"
+                        >
+                          Open full Join as a Chef registration form &rarr;
+                        </button>
                       )}
                     </div>
                   )}
 
                   <button
                     type="submit"
-                    disabled={submitting || googleSubmitting}
-                    className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
+                    disabled={submitting}
+                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
                   >
                     {submitting ? 'Sending Verification OTP...' : 'Send Email OTP to Sign In'}
                   </button>
@@ -809,11 +502,11 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                 <form onSubmit={requestEmailOtp} className="space-y-4">
                   <div className="space-y-1">
                     <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                      Create Your Chef Account
+                      Complete Chef Registration
                     </h2>
                     <p className="text-xs text-slate-500">
-                      All details are verified and stored in the Admin Chef Database after email OTP
-                      confirmation.
+                      Fill in your complete culinary profile below and verify with your 6-digit
+                      Email OTP to join Chefsbook.
                     </p>
                   </div>
 
@@ -931,7 +624,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                     </span>
                     <div className="flex flex-wrap items-center gap-3">
                       <label
-                        className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                        className={`inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[42px] text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
                           avatarData
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                             : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
@@ -966,77 +659,15 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   {rememberMeControl}
 
                   {errorMsg && (
-                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2.5">
+                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
                       <p className="font-medium">{errorMsg}</p>
-                      {unauthorizedDomainHost && (
-                        <div className="pt-2 border-t border-rose-200/80 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <code className="px-2 py-1 rounded bg-white border border-rose-200 font-mono text-[11px] text-slate-900">
-                              {unauthorizedDomainHost}
-                            </code>
-                            {domainAlreadyAuthorizedInFirebase ? (
-                              <button
-                                type="button"
-                                onClick={() => window.location.reload()}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                Reload &amp; Retry
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={handleCopyDomain}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-slate-800 cursor-pointer"
-                                >
-                                  {copiedDomain ? (
-                                    <>
-                                      <Check className="w-3 h-3 text-emerald-700" />
-                                      Copied
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3 h-3" />
-                                      Copy domain
-                                    </>
-                                  )}
-                                </button>
-                                <a
-                                  href={FIREBASE_AUTHORIZED_DOMAINS_URL}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold"
-                                >
-                                  Add in Firebase Console
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              </>
-                            )}
-                          </div>
-                          {authorizedAltDomains.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
-                              <span>Or open your already-authorized URL:</span>
-                              {authorizedAltDomains.map((dom) => (
-                                <a
-                                  key={dom}
-                                  href={`https://${dom}`}
-                                  className="font-semibold text-[#C85814] underline hover:text-slate-900"
-                                >
-                                  {dom}
-                                </a>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )}
 
                   <button
                     type="submit"
-                    disabled={submitting || googleSubmitting || photoProcessing}
-                    className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
+                    disabled={submitting || photoProcessing}
+                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
                   >
                     {submitting
                       ? 'Sending Email OTP...'
@@ -1044,6 +675,78 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                   </button>
                 </form>
               )}
+            </div>
+          </div>
+
+          {/* Left Showcase */}
+          <div className="order-2 lg:order-1 lg:col-span-6 space-y-6 sm:space-y-7">
+            <div className="space-y-3 sm:space-y-4">
+              <p className="text-sm font-medium text-[#C85814]">
+                Chefs-Only Verification · Email ID &amp; 6-Digit OTP
+              </p>
+              <h1 className="font-editorial text-3xl sm:text-5xl font-semibold text-slate-900 leading-[1.12] max-w-xl">
+                Where verified chefs connect, share, and advance.
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
+                Complete your full chef profile and verify your Email ID with a 6-digit one-time
+                passcode to access the global chef feed, recipes, culinary books, plating gallery,
+                live jobs, and private chat.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <ResilientImage
+                  src={ASSETS.dishFeast}
+                  alt="Wood-fire chef plating"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <ResilientImage
+                  src={ASSETS.dishPastry}
+                  alt="Artisanal patisserie showcase"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <ResilientImage
+                  src={ASSETS.dishPasta}
+                  alt="Handmade pasta preparation"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                <ResilientImage
+                  src={ASSETS.heroDining}
+                  alt="Tasting menu table service"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
+                <span>Verified Email OTP Access Only</span>
+              </div>
+              <ul className="space-y-2 text-xs text-slate-600">
+                <li>1. New chefs complete the full culinary registration form and upload a portrait photo.</li>
+                <li>2. Verify your Email ID with the 6-digit OTP sent directly to your email address.</li>
+                <li>3. Returning chefs sign in anytime using their registered Email ID + 6-digit OTP and stay signed in for 30 days.</li>
+              </ul>
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Returning member? Test Email OTP sign-in:
+                </span>
+                <button
+                  type="button"
+                  onClick={prefillDemoAccount}
+                  className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
+                >
+                  Fill Sample Chef Email &rarr;
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -31,13 +31,7 @@ import { CategoryHubView } from './components/CategoryHubView';
 import { JobsView } from './components/JobsView';
 import { ChefsView } from './components/ChefsView';
 import { WhatsAppChatView } from './components/WhatsAppChatView';
-import { onAuthStateChanged } from 'firebase/auth';
-import {
-  auth,
-  isRememberWindowActive,
-  loadChefProfileFromFirestore,
-  signOutFirebaseChef,
-} from './firebase';
+import { signOutFirebaseChef } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
@@ -102,18 +96,19 @@ export default function App() {
   const [selectedChefId, setSelectedChefId] = useState<string | null>(null);
   const [chatChefId, setChatChefId] = useState<string | null>(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
+  const [createGroupSignal, setCreateGroupSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
-    'chefsbook_communities_v2',
+    'chefsbook_communities_v3',
     INITIAL_COMMUNITIES
   );
-  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v1', INITIAL_STORIES);
+  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v2', INITIAL_STORIES);
   const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v2', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
-  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v1', INITIAL_JOBS);
+  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v2', INITIAL_JOBS);
   const [threads, setThreads] = usePersistedState<MessageThread[]>(
-    'chefsbook_messages_v1',
+    'chefsbook_messages_v2',
     INITIAL_MESSAGES
   );
 
@@ -424,15 +419,35 @@ export default function App() {
     [adminToken, adminPage, adminSearch, adminScope]
   );
 
+  const lastAutoSyncRef = useRef<number>(0);
   useEffect(() => {
-    fetchLiveJobsCache();
-    fetchExternalFeedsCache();
-    fetchCommunityFeedPage(1, feedFilter, false);
+    const syncAll = () => {
+      lastAutoSyncRef.current = Date.now();
+      fetchLiveJobsCache();
+      fetchExternalFeedsCache();
+      fetchCommunityFeedPage(1, feedFilter, false);
+    };
+    syncAll();
+
     const intervalId = window.setInterval(() => {
       fetchLiveJobsCache();
       fetchExternalFeedsCache();
     }, 10 * 60 * 1000);
-    return () => window.clearInterval(intervalId);
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastAutoSyncRef.current > 120_000) {
+        syncAll();
+      }
+    };
+    const handleOnlineSync = () => syncAll();
+
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('online', handleOnlineSync);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('online', handleOnlineSync);
+    };
   }, [fetchLiveJobsCache, fetchExternalFeedsCache]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -539,66 +554,17 @@ export default function App() {
   const handleAuthenticatedRef = useRef(handleAuthenticated);
   handleAuthenticatedRef.current = handleAuthenticated;
 
-  // Restore 30-day Remember Me cookie session or persisted Firebase Google Auth session once on startup
+  // Restore 30-day Remember Me Email OTP cookie session once on startup (no Google Auth)
   useEffect(() => {
     let cancelled = false;
-    let restoredFromCookie = false;
 
     const restoreCookieSession = async () => {
       try {
         const res = await fetch('/api/auth/session', { credentials: 'include' });
-        if (!res.ok) return false;
-        const text = await res.text();
-        const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-        if (!cancelled && data.authenticated === true && data.token && data.chef) {
-          restoredFromCookie = true;
-          handleAuthenticatedRef.current({
-            token: data.token as string,
-            chef: data.chef as Chef,
-            chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
-            totalChefsCapacity:
-              typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
-          });
-          return true;
-        }
-      } catch {
-        // ignore if server session API unavailable
-      }
-      return false;
-    };
-
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (cancelled || restoredFromCookie) return;
-      if (!fbUser || !fbUser.emailVerified) {
-        await restoreCookieSession();
-        if (!cancelled) setRestoringSession(false);
-        return;
-      }
-
-      // Enforce 30-day Remember Me window on restored Firebase local sessions
-      if (!isRememberWindowActive()) {
-        const cookieOk = await restoreCookieSession();
-        if (!cookieOk && !cancelled) {
-          setRestoringSession(false);
-        }
-        return;
-      }
-
-      try {
-        const idToken = await fbUser.getIdToken();
-        try {
-          const res = await fetch('/api/auth/google', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'Chefsbook-Client',
-            },
-            body: JSON.stringify({ idToken, rememberMe: true }),
-          });
+        if (res.ok) {
           const text = await res.text();
           const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-          if (!cancelled && res.ok && data.token && data.chef) {
+          if (!cancelled && data.authenticated === true && data.token && data.chef) {
             handleAuthenticatedRef.current({
               token: data.token as string,
               chef: data.chef as Chef,
@@ -608,29 +574,18 @@ export default function App() {
             });
             return;
           }
-        } catch {
-          // fall through to Firestore profile restoration
-        }
-
-        const profile = await loadChefProfileFromFirestore(fbUser);
-        if (!cancelled && profile) {
-          handleAuthenticatedRef.current({
-            token: idToken,
-            chef: profile,
-            chefs: [profile, ...INITIAL_CHEFS.filter((c) => c.email !== profile.email)],
-          });
-          return;
         }
       } catch {
-        // ignore and show login gate
+        // ignore if server session API unavailable
       } finally {
         if (!cancelled) setRestoringSession(false);
       }
-    });
+    };
+
+    void restoreCookieSession();
 
     return () => {
       cancelled = true;
-      unsubscribe();
     };
   }, []);
 
@@ -940,7 +895,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
       <PublicHeader
         currentChef={currentChef}
         activeSection={activeSection}
@@ -948,6 +903,23 @@ export default function App() {
         onViewMyProfile={() => handleSelectChefProfile(currentChef)}
         onLogout={handleLogout}
         unreadMessagesCount={unreadMessagesCount}
+        communities={communities}
+        communityCounts={feedCommunityCounts}
+        totalAllPosts={feedTotalAll}
+        selectedCommunityId={feedFilter.communityId}
+        onSelectFeedCategory={(category) => {
+          handleNavigate('feed');
+          handleChangeFeedFilter({ category });
+        }}
+        onSelectCommunity={(communityId) => {
+          handleNavigate('feed');
+          handleChangeFeedFilter({ communityId });
+        }}
+        onToggleJoinCommunity={handleToggleJoinCommunity}
+        onOpenCreateCommunity={() => {
+          handleNavigate('feed');
+          setCreateGroupSignal((prev) => prev + 1);
+        }}
       />
 
       <div className="flex-1">
@@ -982,6 +954,7 @@ export default function App() {
             onAddComment={handleAddComment}
             onCreateCommunity={handleCreateCommunity}
             onToggleJoinCommunity={handleToggleJoinCommunity}
+            openCreateGroupSignal={createGroupSignal}
           />
         )}
 

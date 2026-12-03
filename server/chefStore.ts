@@ -42,28 +42,28 @@ const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
-const DEFAULT_CHEF_AVATAR = '/src/assets/images/chef_portrait_tarek_1795764960922.jpg';
+const DEFAULT_CHEF_AVATAR = '/src/assets/images/chef_portrait_julian_1795764960922.jpg';
 
 const SEED_CHEFS: Chef[] = [
   {
-    id: 'chef-tarek-mansour',
-    name: 'Tarek Mansour',
-    email: 'tarek.mansour@chefs-egypt.com',
-    phone: '+20 100 482 9130',
-    currentWorkplace: 'Zamalek Private Dining Collective (Executive Chef)',
-    title: 'Executive Private Chef & Levantine Fire Specialist',
-    city: 'Cairo',
-    country: 'Egypt',
-    avatar: '/src/assets/images/chef_portrait_tarek_1795764960922.jpg',
-    cuisines: ['Egyptian & Levantine', 'Mediterranean', 'Wood-Fire Grill'],
+    id: 'chef-julian-moreau',
+    name: 'Julian Moreau',
+    email: 'julian.moreau@atelier-lyon.fr',
+    phone: '+33 6 48 29 13 04',
+    currentWorkplace: 'Maison Moreau Dining Collective (Executive Chef)',
+    title: 'Executive Private Chef & Wood-Fire Specialist',
+    city: 'Lyon',
+    country: 'France',
+    avatar: '/src/assets/images/chef_portrait_julian_1795764960922.jpg',
+    cuisines: ['French Fine Dining', 'Mediterranean', 'Wood-Fire Grill'],
     experienceYears: 14,
     verified: true,
     emailVerified: true,
     emailVerifiedAt: '2026-11-20T09:00:00.000Z',
     registeredAt: '2026-11-20T09:00:00.000Z',
     lastLoginAt: '2026-11-27T18:00:00.000Z',
-    bio: 'Trained across Cairo, Beirut, and Marseille, Chef Tarek crafts multi-course heritage menus and shares fermentation, wood-fire, and kitchen operations insights with chefs worldwide.',
-    languages: ['Arabic', 'English', 'French'],
+    bio: 'Trained across Lyon, Marseille, and Geneva, Chef Julian crafts seasonal tasting menus and shares fermentation, wood-fire, and kitchen operations insights with chefs worldwide.',
+    languages: ['French', 'English'],
   },
   {
     id: 'chef-nadia-alsabah',
@@ -75,7 +75,7 @@ const SEED_CHEFS: Chef[] = [
     city: 'Dubai',
     country: 'UAE',
     avatar: '/src/assets/images/chef_portrait_nadia_1795764962718.jpg',
-    cuisines: ['Pastry & Patisserie', 'Egyptian & Levantine', 'French Fine Dining'],
+    cuisines: ['Pastry & Patisserie', 'Levantine & Middle Eastern', 'French Fine Dining'],
     experienceYears: 11,
     verified: true,
     emailVerified: true,
@@ -127,6 +127,45 @@ const SEED_CHEFS: Chef[] = [
   },
 ];
 
+function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean } {
+  let changed = false;
+  const blockedRegex = /tarek|tariq|mansour|mansoor|egypt|cairo/i;
+  const cleaned: Chef[] = [];
+  for (const chef of list) {
+    const idOrNameBlocked =
+      blockedRegex.test(chef.id || '') ||
+      blockedRegex.test(chef.name || '') ||
+      blockedRegex.test(chef.email || '') ||
+      blockedRegex.test(chef.city || '') ||
+      blockedRegex.test(chef.country || '');
+    if (idOrNameBlocked) {
+      changed = true;
+      continue;
+    }
+    const nextCuisines = Array.isArray(chef.cuisines)
+      ? chef.cuisines.map((c) => {
+          if (/egypt/i.test(c)) {
+            changed = true;
+            return 'Levantine & Middle Eastern';
+          }
+          return c;
+        })
+      : ['International'];
+    let nextAvatar = chef.avatar;
+    if (nextAvatar && /tarek/i.test(nextAvatar)) {
+      changed = true;
+      nextAvatar = DEFAULT_CHEF_AVATAR;
+    }
+    let nextBio = chef.bio || '';
+    if (/google sign-in/i.test(nextBio)) {
+      changed = true;
+      nextBio = nextBio.replace(/via Google Sign-In/gi, 'via Email OTP');
+    }
+    cleaned.push({ ...chef, cuisines: nextCuisines, avatar: nextAvatar, bio: nextBio });
+  }
+  return { cleaned, changed };
+}
+
 function ensureDbInitialized(): Chef[] {
   if (!fs.existsSync(DB_FILE)) {
     safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
@@ -136,7 +175,12 @@ function ensureDbInitialized(): Chef[] {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as Chef[];
+      const { cleaned, changed } = sanitizeLoadedChefs(parsed as Chef[]);
+      const finalList = cleaned.length > 0 ? cleaned : [...SEED_CHEFS];
+      if (changed || cleaned.length === 0) {
+        safeWriteJsonAtomicSync(DB_FILE, finalList);
+      }
+      return finalList;
     }
   } catch {
     // Fallback to re-seed if file was corrupted
@@ -471,7 +515,7 @@ export async function sendTransactionalOtpEmail(params: {
   if (!host || !user || !pass) {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(
-        'Email OTP delivery requires SMTP_USER and SMTP_PASS in your Vercel Project Environment Variables. Add them in Vercel Settings > Environment Variables, or click "Sign in with Google" above.'
+        'Email OTP delivery requires SMTP_USER and SMTP_PASS in your Vercel Project Environment Variables. Add them in Vercel Settings > Environment Variables.'
       );
     }
     console.log(`[Email OTP Preview] To: ${toEmail} | Code: ${otp} (${actionLabel})`);
@@ -670,7 +714,7 @@ export async function issueEmailOtp(params: {
       return {
         ok: false,
         status: 409,
-        error: 'An account with this email already exists. Please switch to Chef Sign In.',
+        error: 'An account with this email already exists. Please switch to Chef Sign In (OTP).',
       };
     }
     const validation = validateRegistrationPayload(params.body);
@@ -678,6 +722,13 @@ export async function issueEmailOtp(params: {
       return { ok: false, status: 400, error: validation.error };
     }
     registrationData = validation.data;
+  } else if (!existingChef) {
+    return {
+      ok: false,
+      status: 404,
+      error:
+        'No registered chef account found for this email. Please complete the full Join as a Chef registration form first.',
+    };
   }
 
   const otp = crypto.randomInt(100000, 1000000).toString();
@@ -967,236 +1018,11 @@ export function verifyEmailOtpAndAuthenticate(params: {
     };
   }
 
-  // Verified Email OTP sign-in for a chef whose email was not yet in local storage (e.g., fresh serverless instance)
-  const derivedName = (email.split('@')[0] || 'Verified Chef')
-    .replace(/[._-]+/g, ' ')
-    .replace(/\b\w/g, (ch) => ch.toUpperCase())
-    .trim()
-    .slice(0, 80);
-  const autoChef: Chef = {
-    id: `chef-email-${crypto.createHash('sha256').update(email).digest('hex').slice(0, 12)}`,
-    name: derivedName.length >= 2 ? derivedName : 'Verified Chef',
-    email,
-    phone: '',
-    currentWorkplace: 'Independent Culinary Studio',
-    title: 'Executive Chef',
-    city: 'Global',
-    country: 'International',
-    avatar: DEFAULT_CHEF_AVATAR,
-    cuisines: ['International'],
-    experienceYears: 5,
-    verified: true,
-    emailVerified: true,
-    emailVerifiedAt: nowIso,
-    registeredAt: nowIso,
-    lastLoginAt: nowIso,
-    bio: `Chef ${derivedName || 'Member'} verified on Chefsbook via Email OTP.`,
-    languages: ['English'],
-  };
-  saveDb([autoChef, ...chefsDb]);
-  const session = createSessionToken(autoChef, rememberFor30Days);
   return {
-    ok: true,
-    chef: autoChef,
-    token: session.token,
-    exp: session.exp,
-    remembered: session.remembered,
-  };
-}
-
-// Cryptographic RS256 verification of Firebase Google ID tokens using Google's official public x509 certificates
-const FIREBASE_CERT_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-let cachedFirebaseCerts: Record<string, string> = {};
-let cachedFirebaseCertsExpiryMs = 0;
-
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (Date.now() < cachedFirebaseCertsExpiryMs && Object.keys(cachedFirebaseCerts).length > 0) {
-    return cachedFirebaseCerts;
-  }
-  const res = await fetch(FIREBASE_CERT_URL, {
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Firebase signing certificates (HTTP ${res.status}).`);
-  }
-  const certs = (await res.json()) as Record<string, string>;
-  const cacheControl = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Math.min(86400, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
-  cachedFirebaseCerts = certs;
-  cachedFirebaseCertsExpiryMs = Date.now() + maxAgeSec * 1000;
-  return certs;
-}
-
-interface VerifiedFirebaseTokenClaims {
-  uid: string;
-  email: string;
-  name: string;
-  picture: string | null;
-}
-
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseTokenClaims | null> {
-  if (!FIREBASE_PROJECT_ID) return null;
-  const parts = idToken.split('.');
-  if (parts.length !== 3) return null;
-  const [encodedHeader, encodedPayload, encodedSig] = parts;
-  if (!encodedHeader || !encodedPayload || !encodedSig) return null;
-
-  let header: { alg?: string; kid?: string };
-  let payload: {
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-    picture?: string;
-  };
-  try {
-    header = JSON.parse(Buffer.from(encodedHeader, 'base64url').toString('utf8'));
-    payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
-
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
-    return null;
-  }
-
-  let certs = await getFirebasePublicCerts();
-  let certPem = certs[header.kid];
-  if (!certPem) {
-    cachedFirebaseCertsExpiryMs = 0;
-    certs = await getFirebasePublicCerts();
-    certPem = certs[header.kid];
-  }
-  if (!certPem) return null;
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${encodedHeader}.${encodedPayload}`);
-  verifier.end();
-  const signatureValid = verifier.verify(certPem, Buffer.from(encodedSig, 'base64url'));
-  if (!signatureValid) return null;
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
-  if (
-    payload.aud !== FIREBASE_PROJECT_ID ||
-    payload.iss !== expectedIssuer ||
-    typeof payload.sub !== 'string' ||
-    payload.sub.length < 1 ||
-    payload.sub.length > 128 ||
-    typeof payload.exp !== 'number' ||
-    payload.exp <= nowSec ||
-    typeof payload.iat !== 'number' ||
-    payload.iat > nowSec + 300 ||
-    payload.email_verified !== true
-  ) {
-    return null;
-  }
-
-  const email = normalizeEmail(payload.email);
-  if (!isValidEmail(email)) return null;
-
-  const rawName = typeof payload.name === 'string' ? payload.name.replace(/\s+/g, ' ').trim() : '';
-  const fallbackName = email.split('@')[0]?.replace(/[._-]+/g, ' ').trim() || 'Verified Chef';
-  const name = (rawName.length >= 2 ? rawName : fallbackName).slice(0, 80);
-
-  return {
-    uid: payload.sub,
-    email,
-    name,
-    picture: sanitizeAvatarUrl(payload.picture),
-  };
-}
-
-export async function authenticateWithFirebaseGoogle(params: {
-  idToken: unknown;
-  rememberFor30Days?: boolean;
-}): Promise<
-  | { ok: true; chef: Chef; token: string; exp: number; remembered: boolean }
-  | { ok: false; status: number; error: string }
-> {
-  const idToken = typeof params.idToken === 'string' ? params.idToken.trim() : '';
-  if (!idToken || idToken.length > 12_000) {
-    return { ok: false, status: 400, error: 'Missing Google authentication token.' };
-  }
-
-  let claims: VerifiedFirebaseTokenClaims | null = null;
-  try {
-    claims = await verifyFirebaseIdToken(idToken);
-  } catch (err) {
-    console.error('[Firebase Google Auth] Certificate check failed:', err);
-    return {
-      ok: false,
-      status: 502,
-      error: 'Unable to verify Google Sign-In credentials right now. Please try again.',
-    };
-  }
-
-  if (!claims) {
-    return {
-      ok: false,
-      status: 401,
-      error: 'Invalid or expired Google Sign-In token. Please sign in with Google again.',
-    };
-  }
-
-  const rememberFor30Days = Boolean(params.rememberFor30Days);
-  const nowIso = new Date().toISOString();
-  const existing = findChefByEmail(claims.email);
-
-  if (existing) {
-    const updatedChef: Chef = {
-      ...existing,
-      avatar: existing.avatar || claims.picture || DEFAULT_CHEF_AVATAR,
-      emailVerified: true,
-      emailVerifiedAt: existing.emailVerifiedAt || nowIso,
-      lastLoginAt: nowIso,
-    };
-    saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
-    const session = createSessionToken(updatedChef, rememberFor30Days);
-    return {
-      ok: true,
-      chef: updatedChef,
-      token: session.token,
-      exp: session.exp,
-      remembered: session.remembered,
-    };
-  }
-
-  const newChef: Chef = {
-    id: `chef-g-${claims.uid.slice(0, 24)}`,
-    name: claims.name,
-    email: claims.email,
-    phone: '',
-    currentWorkplace: 'Independent Culinary Studio',
-    title: 'Executive Chef',
-    city: 'Global',
-    country: 'International',
-    avatar: claims.picture || DEFAULT_CHEF_AVATAR,
-    cuisines: ['International'],
-    experienceYears: 5,
-    verified: true,
-    emailVerified: true,
-    emailVerifiedAt: nowIso,
-    registeredAt: nowIso,
-    lastLoginAt: nowIso,
-    bio: `Chef ${claims.name} verified on Chefsbook via Google Sign-In.`,
-    languages: ['English'],
-  };
-
-  saveDb([newChef, ...chefsDb]);
-  const session = createSessionToken(newChef, rememberFor30Days);
-  return {
-    ok: true,
-    chef: newChef,
-    token: session.token,
-    exp: session.exp,
-    remembered: session.remembered,
+    ok: false,
+    status: 404,
+    error:
+      'No registered chef profile found for this email. Please complete the full Join as a Chef registration form first.',
   };
 }
 
