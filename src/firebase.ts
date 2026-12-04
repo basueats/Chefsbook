@@ -269,6 +269,50 @@ export function saveChefProfileToFirestore(chef: Chef): Promise<void> {
   return next;
 }
 
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['basueats@gmail.com', 'supritamone@gmail.com']);
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return BOOTSTRAPPED_ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
+
+function mapFirestorePublicChef(
+  uid: string,
+  pub: Record<string, unknown> | undefined,
+  priv?: Record<string, unknown> | undefined
+): Chef {
+  const createdAtRaw = pub?.createdAt ?? priv?.createdAt;
+  const lastLoginRaw = priv?.lastLoginAt ?? pub?.updatedAt;
+  const createdAtIso =
+    createdAtRaw instanceof Timestamp ? createdAtRaw.toDate().toISOString() : undefined;
+  const lastLoginIso =
+    lastLoginRaw instanceof Timestamp ? lastLoginRaw.toDate().toISOString() : undefined;
+  const email = typeof priv?.email === 'string' ? priv.email.trim().toLowerCase() : '';
+  const phone = typeof priv?.phone === 'string' ? priv.phone.trim() : '';
+  const fallbackName = email ? email.split('@')[0] : 'Chef';
+
+  return {
+    id: `chef-g-${uid.slice(0, 24)}`,
+    name: String(pub?.name || fallbackName || 'Chef'),
+    email,
+    phone,
+    currentWorkplace: String(pub?.currentWorkplace || 'Independent Kitchen'),
+    title: String(pub?.title || 'Chef'),
+    city: String(pub?.city || 'Global'),
+    country: String(pub?.country || 'International'),
+    avatar: String(pub?.avatar || REAL_CHEF_PHOTOS.chefJulian),
+    cuisines: Array.isArray(pub?.cuisines) ? pub.cuisines.map(String) : ['International'],
+    experienceYears: Number(pub?.experienceYears) || 5,
+    verified: Boolean(pub?.verified),
+    emailVerified: Boolean(priv?.emailVerified ?? true),
+    profileCompleted: true,
+    registeredAt: createdAtIso,
+    lastLoginAt: lastLoginIso,
+    bio: String(pub?.bio || ''),
+    languages: Array.isArray(pub?.languages) ? pub.languages.map(String) : ['English'],
+  };
+}
+
 // Fetch all real chefs persisted in Cloud Firestore (zero fake accounts).
 export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
   if (!auth.currentUser) return [];
@@ -278,33 +322,61 @@ export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
     const snap = await getDocs(q);
     const results: Chef[] = [];
     snap.forEach((docSnap) => {
-      const d = docSnap.data();
-      const createdAtIso =
-        d.createdAt instanceof Timestamp ? d.createdAt.toDate().toISOString() : undefined;
-      results.push({
-        id: `chef-g-${docSnap.id.slice(0, 24)}`,
-        name: String(d.name || 'Chef'),
-        email: '',
-        phone: '',
-        currentWorkplace: String(d.currentWorkplace || 'Independent Kitchen'),
-        title: String(d.title || 'Chef'),
-        city: String(d.city || 'Global'),
-        country: String(d.country || 'International'),
-        avatar: String(d.avatar || REAL_CHEF_PHOTOS.chefJulian),
-        cuisines: Array.isArray(d.cuisines) ? d.cuisines.map(String) : ['International'],
-        experienceYears: Number(d.experienceYears) || 5,
-        verified: Boolean(d.verified),
-        emailVerified: true,
-        profileCompleted: true,
-        registeredAt: createdAtIso,
-        bio: String(d.bio || ''),
-        languages: Array.isArray(d.languages) ? d.languages.map(String) : ['English'],
-      });
+      results.push(mapFirestorePublicChef(docSnap.id, docSnap.data() as Record<string, unknown>));
     });
     return results;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+// Admin-only full cloud recovery: lists chefsPrivate (allowed by firestore.rules for bootstrapped admins)
+// and joins each with chefsPublic/{uid}, restoring ALL saved real chefs including legacy profiles missing isPublic.
+export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !isBootstrappedAdminEmail(user.email)) {
+    return [];
+  }
+
+  const byId = new Map<string, Chef>();
+  try {
+    const privSnap = await getDocs(query(collection(db, 'chefsPrivate'), limit(200)));
+    const entries = privSnap.docs.map((d) => ({
+      uid: d.id,
+      priv: d.data() as Record<string, unknown>,
+    }));
+
+    const joined = await Promise.all(
+      entries.map(async ({ uid, priv }) => {
+        try {
+          const pubSnap = await getDoc(doc(db, 'chefsPublic', uid));
+          const pub = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : undefined;
+          return mapFirestorePublicChef(uid, pub, priv);
+        } catch {
+          return mapFirestorePublicChef(uid, undefined, priv);
+        }
+      })
+    );
+
+    for (const chef of joined) {
+      byId.set(chef.id, chef);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'chefsPrivate');
+  }
+
+  try {
+    const publicChefs = await fetchRealChefsFromFirestore();
+    for (const c of publicChefs) {
+      if (!byId.has(c.id)) {
+        byId.set(c.id, c);
+      }
+    }
+  } catch {
+    // keep private-joined results even if public query fails
+  }
+
+  return Array.from(byId.values());
 }
 
 // Permanently save a real chef's published Feed post to Cloud Firestore so user posts ALWAYS appear first & survive redeploys.

@@ -315,11 +315,6 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     }
   };
 
-  const prefillDemoAccount = () => {
-    switchMode('login');
-    setLoginEmail('nadia@alsabah-patisserie.ae');
-  };
-
   const googleButtonBlock = (
     <div className="space-y-3">
       <button
@@ -532,7 +527,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                         required
                         value={loginEmail}
                         onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="e.g. nadia@alsabah-patisserie.ae"
+                        placeholder="you@example.com"
                         className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
                       />
                     </div>
@@ -805,18 +800,6 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                 <li>2. Or register directly with your Email ID and verify using the 6-digit code sent straight to your inbox.</li>
                 <li>3. Returning chefs enter smoothly with Google or Email OTP and stay signed in for 30 days.</li>
               </ul>
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500">
-                  Already have a registered chef email?
-                </span>
-                <button
-                  type="button"
-                  onClick={prefillDemoAccount}
-                  className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
-                >
-                  Try Sample Chef Email &rarr;
-                </button>
-              </div>
             </div>
           </div>
         </div>

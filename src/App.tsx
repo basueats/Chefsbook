@@ -34,8 +34,10 @@ import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
+  fetchAllChefsForAdminFromFirestore,
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
+  isBootstrappedAdminEmail,
   saveChefProfileToFirestore,
   saveUserPostToFirestore,
   signOutFirebaseChef,
@@ -642,27 +644,45 @@ export default function App() {
       }
 
       try {
-        const cloudChefs = await fetchRealChefsFromFirestore();
+        const fbUser = auth.currentUser;
+        const isAdminCloudUser = Boolean(fbUser?.emailVerified && isBootstrappedAdminEmail(fbUser.email));
+        const cloudChefs = isAdminCloudUser
+          ? await fetchAllChefsForAdminFromFirestore()
+          : await fetchRealChefsFromFirestore();
+
         if (!cancelled && cloudChefs.length > 0) {
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
             for (const c of prev) byKey.set(c.id, c);
             for (const c of cloudChefs) {
-              if (!byKey.has(c.id)) byKey.set(c.id, c);
+              const existing = byKey.get(c.id);
+              if (!existing) {
+                byKey.set(c.id, c);
+              } else {
+                byKey.set(c.id, {
+                  ...existing,
+                  email: existing.email || c.email,
+                  phone: existing.phone || c.phone,
+                });
+              }
             }
             const merged = Array.from(byKey.values());
             setTotalChefsCount((prevCount) => Math.max(prevCount, merged.length));
             return merged;
           });
 
-          fetch('/api/chefs/sync-cloud', {
+          const syncRes = await fetch('/api/chefs/sync-cloud', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${authToken}`,
+              Authorization: `Bearer ${adminToken || authToken}`,
             },
             body: JSON.stringify({ chefs: cloudChefs }),
-          }).catch(() => {});
+          }).catch(() => null);
+
+          if (!cancelled && syncRes?.ok && adminToken) {
+            void fetchAdminDatabase({ tokenOverride: adminToken });
+          }
         }
       } catch {
         // ignore if Firestore unavailable
@@ -709,7 +729,7 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [currentChef, authToken, setUserPosts]);
+  }, [currentChef, authToken, adminToken, fetchAdminDatabase, setUserPosts]);
 
   const handleLogout = async () => {
     setAuthToken(null);

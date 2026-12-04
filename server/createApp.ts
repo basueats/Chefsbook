@@ -980,17 +980,28 @@ export function createApiApp(): express.Express {
   });
 
   // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
+  const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['basueats@gmail.com', 'supritamone@gmail.com']);
   app.post('/api/chefs/sync-cloud', (req, res) => {
     const chef = extractBearerChef(req);
-    if (!chef) {
+    const admin = extractAdminSession(req);
+    if (!chef && !admin) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+    const callerEmail = (chef?.email || admin?.email || '').trim().toLowerCase();
+    const isAdminCaller = Boolean(admin) || BOOTSTRAPPED_ADMIN_EMAILS.has(callerEmail);
     const list = Array.isArray(req.body?.chefs) ? req.body.chefs : [];
     let mergedCount = 0;
-    for (const item of list.slice(0, 100)) {
+    for (const item of list.slice(0, 200)) {
       if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string') {
-        const merged = mergeCloudChefIntoDb(item as Partial<Chef> & { id: string; name: string });
+        const itemEmail = typeof item.email === 'string' ? item.email.trim().toLowerCase() : '';
+        const isSelf = Boolean(
+          chef && (item.id === chef.id || (itemEmail && itemEmail === chef.email.trim().toLowerCase()))
+        );
+        const merged = mergeCloudChefIntoDb(item as Partial<Chef> & { id: string; name: string }, {
+          allowPrivateFields: isAdminCaller || isSelf,
+          allowOverwriteComplete: isAdminCaller || isSelf,
+        });
         if (merged) mergedCount++;
       }
     }

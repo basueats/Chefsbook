@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -25,18 +26,24 @@ const DB_FILE = resolveDataFilePath('chefs-db.json');
 const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '..', 'firebase-applet-config.json');
 let FIREBASE_PROJECT_ID = '';
 let FIREBASE_API_KEY = '';
+let FIREBASE_DATABASE_ID = '(default)';
 try {
   if (fs.existsSync(FIREBASE_CONFIG_FILE)) {
     const parsedCfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
       projectId?: string;
       apiKey?: string;
+      firestoreDatabaseId?: string;
     };
     FIREBASE_PROJECT_ID = typeof parsedCfg.projectId === 'string' ? parsedCfg.projectId.trim() : '';
     FIREBASE_API_KEY = typeof parsedCfg.apiKey === 'string' ? parsedCfg.apiKey.trim() : '';
+    if (typeof parsedCfg.firestoreDatabaseId === 'string' && parsedCfg.firestoreDatabaseId.trim()) {
+      FIREBASE_DATABASE_ID = parsedCfg.firestoreDatabaseId.trim();
+    }
   }
 } catch {
   FIREBASE_PROJECT_ID = '';
   FIREBASE_API_KEY = '';
+  FIREBASE_DATABASE_ID = '(default)';
 }
 if (!FIREBASE_API_KEY && process.env.FIREBASE_WEB_API_KEY) {
   FIREBASE_API_KEY = process.env.FIREBASE_WEB_API_KEY.trim();
@@ -100,17 +107,86 @@ export function isChefProfileComplete(chef: Partial<Chef> | null | undefined): b
   );
 }
 
+const BLOCKED_FAKE_EMAIL_DOMAINS = new Set<string>([
+  'chefs-egypt.com',
+  'alsabah-patisserie.ae',
+  'moreau-bistro.fr',
+  'bellini-milano.it',
+  'takahashi-kaiseki.jp',
+  'chefsbook.com',
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'invalid',
+  'localhost',
+  'mailinator.com',
+  'yopmail.com',
+  'guerrillamail.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'trashmail.com',
+]);
+
+function getEmailDomain(email: string): string {
+  const at = email.lastIndexOf('@');
+  return at > 0 ? email.slice(at + 1).trim().toLowerCase() : '';
+}
+
+export async function verifyDeliverableEmailDomain(
+  email: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const domain = getEmailDomain(email);
+  if (!domain || !domain.includes('.')) {
+    return { ok: false, error: 'Please enter a valid email address with a real domain.' };
+  }
+  if (
+    BLOCKED_FAKE_EMAIL_DOMAINS.has(domain) ||
+    domain.endsWith('.invalid') ||
+    domain.endsWith('.test') ||
+    domain.endsWith('.example') ||
+    domain.endsWith('.local') ||
+    /tarek|tariq|mansour|mansoor/i.test(email)
+  ) {
+    return {
+      ok: false,
+      error: 'Demo, test, or placeholder email addresses are blocked. Please use your real personal or work email.',
+    };
+  }
+  try {
+    const mxRecords = await dns.promises.resolveMx(domain);
+    if (!Array.isArray(mxRecords) || mxRecords.length === 0) {
+      return {
+        ok: false,
+        error: `The email domain "${domain}" cannot receive emails. Please check for typos and enter a real email address.`,
+      };
+    }
+  } catch (err: unknown) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'NXDOMAIN') {
+      return {
+        ok: false,
+        error: `The email domain "${domain}" does not exist or cannot receive mail. Please enter a real email address.`,
+      };
+    }
+    // Transient DNS timeout — allow normal SMTP delivery check to proceed
+  }
+  return { ok: true };
+}
+
 function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean } {
   let changed = false;
   const blockedRegex = /tarek|tariq|mansour|mansoor|egypt|cairo/i;
   const cleaned: Chef[] = [];
   for (const chef of list) {
+    const emailDomain = getEmailDomain(chef.email || '');
     const idOrNameBlocked =
       blockedRegex.test(chef.id || '') ||
       blockedRegex.test(chef.name || '') ||
       blockedRegex.test(chef.email || '') ||
       blockedRegex.test(chef.city || '') ||
-      blockedRegex.test(chef.country || '');
+      blockedRegex.test(chef.country || '') ||
+      (emailDomain !== '' && BLOCKED_FAKE_EMAIL_DOMAINS.has(emailDomain));
     if (
       FAKE_SEED_CHEF_IDS.has(chef.id) ||
       chef.id.startsWith('chef-net-') ||
@@ -294,36 +370,66 @@ export function findChefById(id: string): Chef | undefined {
   return chefsById.get(id);
 }
 
-export function mergeCloudChefIntoDb(incoming: Partial<Chef> & { id: string; name: string }): Chef | null {
+export function mergeCloudChefIntoDb(
+  incoming: Partial<Chef> & { id: string; name: string },
+  options?: { allowPrivateFields?: boolean; allowOverwriteComplete?: boolean }
+): Chef | null {
   const cleanId = String(incoming.id || '').trim();
   const cleanName = String(incoming.name || '').trim();
   if (!cleanId || cleanName.length < 2 || FAKE_SEED_CHEF_IDS.has(cleanId) || cleanId.startsWith('chef-net-')) {
     return null;
   }
-  const normalizedEmail = normalizeEmail(incoming.email);
-  const existing = chefsById.get(cleanId) || (normalizedEmail ? chefsByEmail.get(normalizedEmail) : undefined);
-  const safeAvatar = sanitizeAvatarUrl(incoming.avatar) || existing?.avatar || DEFAULT_CHEF_AVATAR;
+  const allowPrivateFields = Boolean(options?.allowPrivateFields);
+  const allowOverwriteComplete = Boolean(options?.allowOverwriteComplete);
+  const normalizedEmail = allowPrivateFields ? normalizeEmail(incoming.email) : '';
+  const cleanNameLower = cleanName.toLowerCase();
+  const cleanWorkplaceLower =
+    typeof incoming.currentWorkplace === 'string' ? incoming.currentWorkplace.trim().toLowerCase() : '';
+  const cleanCityLower = typeof incoming.city === 'string' ? incoming.city.trim().toLowerCase() : '';
+
+  const existing =
+    chefsById.get(cleanId) ||
+    (normalizedEmail ? chefsByEmail.get(normalizedEmail) : undefined) ||
+    chefsDb.find(
+      (c) =>
+        c.name.trim().toLowerCase() === cleanNameLower &&
+        ((cleanWorkplaceLower && c.currentWorkplace.trim().toLowerCase() === cleanWorkplaceLower) ||
+          (cleanCityLower && c.city.trim().toLowerCase() === cleanCityLower))
+    );
+
+  // Never let an unprivileged cloud sync overwrite an already-complete real chef profile
+  if (existing && isChefProfileComplete(existing) && !allowOverwriteComplete) {
+    return existing;
+  }
+
+  const incomingAvatar = sanitizeAvatarUrl(incoming.avatar);
+  const safeAvatar = incomingAvatar || existing?.avatar || DEFAULT_CHEF_AVATAR;
   const nowIso = new Date().toISOString();
+
+  const incomingPhone =
+    allowPrivateFields && typeof incoming.phone === 'string' && incoming.phone.trim()
+      ? incoming.phone.trim().slice(0, 30)
+      : '';
 
   const merged: Chef = {
     id: existing?.id || cleanId,
-    name: cleanName.slice(0, 80),
+    name: cleanName.slice(0, 80) || existing?.name || 'Chef',
     email: normalizedEmail || existing?.email || '',
-    phone: (typeof incoming.phone === 'string' && incoming.phone.trim()) ? incoming.phone.trim().slice(0, 30) : (existing?.phone || ''),
+    phone: incomingPhone || existing?.phone || '',
     currentWorkplace:
-      (typeof incoming.currentWorkplace === 'string' && incoming.currentWorkplace.trim())
+      typeof incoming.currentWorkplace === 'string' && incoming.currentWorkplace.trim()
         ? incoming.currentWorkplace.trim().slice(0, 120)
         : existing?.currentWorkplace || 'Independent Culinary Studio',
     title:
-      (typeof incoming.title === 'string' && incoming.title.trim())
+      typeof incoming.title === 'string' && incoming.title.trim()
         ? incoming.title.trim().slice(0, 100)
         : existing?.title || 'Chef',
     city:
-      (typeof incoming.city === 'string' && incoming.city.trim())
+      typeof incoming.city === 'string' && incoming.city.trim()
         ? incoming.city.trim().slice(0, 60)
         : existing?.city || 'Global',
     country:
-      (typeof incoming.country === 'string' && incoming.country.trim())
+      typeof incoming.country === 'string' && incoming.country.trim()
         ? incoming.country.trim().slice(0, 60)
         : existing?.country || 'International',
     avatar: safeAvatar,
@@ -337,13 +443,13 @@ export function mergeCloudChefIntoDb(incoming: Partial<Chef> & { id: string; nam
       typeof incoming.experienceYears === 'number' && incoming.experienceYears >= 1 && incoming.experienceYears <= 60
         ? incoming.experienceYears
         : existing?.experienceYears || 5,
-    verified: Boolean(existing?.verified ?? incoming.verified ?? true),
+    verified: Boolean(existing?.verified || incoming.verified),
     emailVerified: Boolean(existing?.emailVerified ?? incoming.emailVerified ?? true),
     profileCompleted: true,
     registeredAt: existing?.registeredAt || incoming.registeredAt || nowIso,
     lastLoginAt: existing?.lastLoginAt || incoming.lastLoginAt || nowIso,
     bio:
-      (typeof incoming.bio === 'string' && incoming.bio.trim())
+      typeof incoming.bio === 'string' && incoming.bio.trim()
         ? incoming.bio.trim().slice(0, 500)
         : existing?.bio || '',
     languages:
@@ -353,7 +459,7 @@ export function mergeCloudChefIntoDb(incoming: Partial<Chef> & { id: string; nam
         ? existing.languages
         : ['English'],
   };
-  merged.profileCompleted = isChefProfileComplete(merged);
+  merged.profileCompleted = existing?.profileCompleted ? true : isChefProfileComplete(merged);
 
   if (existing) {
     saveDb(chefsDb.map((c) => (c.id === existing.id ? merged : c)));
@@ -615,6 +721,12 @@ export async function sendTransactionalOtpEmail(params: {
     actionLabel,
     subjectPrefix = 'Chefsbook Verification Code',
   } = params;
+
+  const domainCheck = await verifyDeliverableEmailDomain(toEmail);
+  if (!domainCheck.ok) {
+    throw new Error(domainCheck.error);
+  }
+
   const { resendApiKey, host, port, user, pass, from } = getSmtpConfig();
 
   const textBody = `Your one-time verification code to ${actionLabel} is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this code, please ignore this email.`;
@@ -818,6 +930,10 @@ export async function issueEmailOtp(params: {
   if (!isValidEmail(email)) {
     return { ok: false, status: 400, error: 'Please enter a valid email address.' };
   }
+  const domainCheck = await verifyDeliverableEmailDomain(email);
+  if (!domainCheck.ok) {
+    return { ok: false, status: 400, error: domainCheck.error };
+  }
 
   const key = `${params.purpose}:${email}`;
   const existingOtp = pendingOtps.get(key);
@@ -998,6 +1114,15 @@ export function verifySessionTokenWithMeta(
         bio: restoredCompleted ? `Chef ${parsed.name} on Chefsbook.` : '',
         languages: ['English'],
       };
+      // Self-heal server DB on cold start so returning chefs never vanish after backend edits/redeploys
+      if (
+        !FAKE_SEED_CHEF_IDS.has(restoredChef.id) &&
+        !restoredChef.id.startsWith('chef-net-') &&
+        !chefsById.has(restoredChef.id) &&
+        !chefsByEmail.has(normalizeEmail(restoredChef.email))
+      ) {
+        saveDb([restoredChef, ...chefsDb]);
+      }
       return { chef: restoredChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
     }
     return null;
@@ -1165,6 +1290,129 @@ export function verifyEmailOtpAndAuthenticate(params: {
   };
 }
 
+interface FirestoreRestValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  arrayValue?: { values?: FirestoreRestValue[] };
+}
+
+interface FirestoreRestDocument {
+  fields?: Record<string, FirestoreRestValue>;
+}
+
+function readFsString(fields: Record<string, FirestoreRestValue> | undefined, key: string): string {
+  const val = fields?.[key];
+  if (!val) return '';
+  if (typeof val.stringValue === 'string') return val.stringValue.trim();
+  if (typeof val.timestampValue === 'string') return val.timestampValue.trim();
+  return '';
+}
+
+function readFsNumber(fields: Record<string, FirestoreRestValue> | undefined, key: string): number {
+  const val = fields?.[key];
+  if (!val) return 0;
+  if (typeof val.doubleValue === 'number' && Number.isFinite(val.doubleValue)) return val.doubleValue;
+  if (typeof val.integerValue === 'string') {
+    const n = Number(val.integerValue);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
+function readFsBool(fields: Record<string, FirestoreRestValue> | undefined, key: string): boolean {
+  return Boolean(fields?.[key]?.booleanValue);
+}
+
+function readFsStringArray(fields: Record<string, FirestoreRestValue> | undefined, key: string): string[] {
+  const vals = fields?.[key]?.arrayValue?.values;
+  if (!Array.isArray(vals)) return [];
+  return vals
+    .map((v) => (typeof v?.stringValue === 'string' ? v.stringValue.trim() : ''))
+    .filter(Boolean);
+}
+
+async function fetchChefProfileFromFirestoreRest(params: {
+  uid: string;
+  idToken: string;
+  email: string;
+  fallbackName: string;
+  fallbackPhoto: string;
+  nowIso: string;
+}): Promise<Chef | null> {
+  if (!FIREBASE_PROJECT_ID || !params.uid) return null;
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents`;
+  const headers = {
+    Authorization: `Bearer ${params.idToken}`,
+    Accept: 'application/json',
+  };
+
+  try {
+    const [pubRes, privRes] = await Promise.all([
+      fetch(`${baseUrl}/chefsPublic/${encodeURIComponent(params.uid)}`, {
+        headers,
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch(`${baseUrl}/chefsPrivate/${encodeURIComponent(params.uid)}`, {
+        headers,
+        signal: AbortSignal.timeout(7000),
+      }),
+    ]);
+
+    const pubDoc = pubRes.ok ? ((await pubRes.json()) as FirestoreRestDocument) : null;
+    const privDoc = privRes.ok ? ((await privRes.json()) as FirestoreRestDocument) : null;
+    const pub = pubDoc?.fields;
+    const priv = privDoc?.fields;
+
+    if (!pub && !priv) return null;
+
+    const restoredName = readFsString(pub, 'name') || params.fallbackName;
+    const restoredEmail = normalizeEmail(readFsString(priv, 'email')) || params.email;
+    const restoredPhone = readFsString(priv, 'phone');
+    const restoredWorkplace = readFsString(pub, 'currentWorkplace');
+    const restoredTitle = readFsString(pub, 'title');
+    const restoredCity = readFsString(pub, 'city');
+    const restoredCountry = readFsString(pub, 'country');
+    const restoredAvatar = sanitizeAvatarUrl(readFsString(pub, 'avatar')) || params.fallbackPhoto || DEFAULT_CHEF_AVATAR;
+    const restoredCuisines = readFsStringArray(pub, 'cuisines');
+    const restoredExp = readFsNumber(pub, 'experienceYears');
+    const restoredBio = readFsString(pub, 'bio');
+    const restoredLanguages = readFsStringArray(pub, 'languages');
+    const restoredCreatedAt = readFsString(pub, 'createdAt') || readFsString(priv, 'createdAt') || params.nowIso;
+
+    const restoredChef: Chef = {
+      id: `chef-g-${params.uid.slice(0, 24)}`,
+      name: restoredName.slice(0, 80),
+      email: restoredEmail,
+      phone: restoredPhone.slice(0, 30),
+      currentWorkplace: restoredWorkplace.slice(0, 120),
+      title: restoredTitle.slice(0, 100),
+      city: restoredCity.slice(0, 60),
+      country: restoredCountry.slice(0, 60),
+      avatar: restoredAvatar,
+      cuisines: restoredCuisines.slice(0, 12),
+      experienceYears: restoredExp >= 1 && restoredExp <= 60 ? Math.round(restoredExp) : 0,
+      verified: readFsBool(pub, 'verified'),
+      emailVerified: true,
+      profileCompleted: false,
+      emailVerifiedAt: restoredCreatedAt,
+      registeredAt: restoredCreatedAt,
+      lastLoginAt: params.nowIso,
+      bio: restoredBio.slice(0, 500),
+      languages: restoredLanguages.length > 0 ? restoredLanguages.slice(0, 10) : ['English'],
+    };
+    restoredChef.profileCompleted = isChefProfileComplete(restoredChef);
+    return restoredChef;
+  } catch (err) {
+    console.warn('[Firestore Profile Restore Warning]', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 export async function authenticateWithFirebaseGoogle(params: {
   idToken: unknown;
   rememberFor30Days?: boolean;
@@ -1232,28 +1480,8 @@ export async function authenticateWithFirebaseGoogle(params: {
 
     const rememberFor30Days = Boolean(params.rememberFor30Days);
     const nowIso = new Date().toISOString();
-    const existing = findChefByEmail(email);
-
-    if (existing) {
-      const completed = isChefProfileComplete(existing);
-      const updatedChef: Chef = {
-        ...existing,
-        emailVerified: true,
-        profileCompleted: completed,
-        emailVerifiedAt: existing.emailVerifiedAt || nowIso,
-        lastLoginAt: nowIso,
-      };
-      saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
-      const session = createSessionToken(updatedChef, rememberFor30Days);
-      return {
-        ok: true,
-        chef: updatedChef,
-        token: session.token,
-        exp: session.exp,
-        remembered: session.remembered,
-        requiresProfileCompletion: !completed,
-      };
-    }
+    const firebaseUid = typeof verifiedUser.localId === 'string' ? verifiedUser.localId.trim() : '';
+    const deterministicId = firebaseUid ? `chef-g-${firebaseUid.slice(0, 24)}` : `chef-g-${Date.now()}`;
 
     const displayName =
       typeof verifiedUser.displayName === 'string' && verifiedUser.displayName.trim().length >= 2
@@ -1261,8 +1489,78 @@ export async function authenticateWithFirebaseGoogle(params: {
         : email.split('@')[0] || 'Chef';
     const safeGooglePhoto = sanitizeAvatarUrl(verifiedUser.photoUrl) || '';
 
+    const existing = findChefByEmail(email) || (firebaseUid ? findChefById(deterministicId) : undefined);
+
+    // Always attempt Cloud Firestore profile recovery if missing locally or incomplete locally
+    let cloudRestored: Chef | null = null;
+    if (firebaseUid && (!existing || !isChefProfileComplete(existing))) {
+      cloudRestored = await fetchChefProfileFromFirestoreRest({
+        uid: firebaseUid,
+        idToken,
+        email,
+        fallbackName: displayName,
+        fallbackPhoto: safeGooglePhoto,
+        nowIso,
+      });
+    }
+
+    if (existing || cloudRestored) {
+      const base = existing || cloudRestored!;
+      const mergedChef: Chef = {
+        id: existing?.id || cloudRestored?.id || deterministicId,
+        name: existing?.name?.trim() || cloudRestored?.name?.trim() || displayName,
+        email,
+        phone: existing?.phone?.trim() || cloudRestored?.phone?.trim() || '',
+        currentWorkplace:
+          existing?.currentWorkplace?.trim() || cloudRestored?.currentWorkplace?.trim() || '',
+        title: existing?.title?.trim() || cloudRestored?.title?.trim() || '',
+        city: existing?.city?.trim() || cloudRestored?.city?.trim() || '',
+        country: existing?.country?.trim() || cloudRestored?.country?.trim() || '',
+        avatar: existing?.avatar?.trim() || cloudRestored?.avatar?.trim() || safeGooglePhoto,
+        cuisines:
+          existing?.cuisines && existing.cuisines.length > 0
+            ? existing.cuisines
+            : cloudRestored?.cuisines || [],
+        experienceYears:
+          (existing?.experienceYears && existing.experienceYears > 0
+            ? existing.experienceYears
+            : cloudRestored?.experienceYears) || 0,
+        verified: Boolean(existing?.verified || cloudRestored?.verified),
+        emailVerified: true,
+        profileCompleted: false,
+        emailVerifiedAt: base.emailVerifiedAt || nowIso,
+        registeredAt: base.registeredAt || nowIso,
+        lastLoginAt: nowIso,
+        bio: existing?.bio?.trim() || cloudRestored?.bio?.trim() || '',
+        languages:
+          existing?.languages?.length
+            ? existing.languages
+            : cloudRestored?.languages?.length
+            ? cloudRestored.languages
+            : ['English'],
+      };
+      const completed = isChefProfileComplete(mergedChef);
+      mergedChef.profileCompleted = completed;
+
+      if (existing) {
+        saveDb(chefsDb.map((c) => (c.id === existing.id ? mergedChef : c)));
+      } else {
+        saveDb([mergedChef, ...chefsDb]);
+      }
+
+      const session = createSessionToken(mergedChef, rememberFor30Days);
+      return {
+        ok: true,
+        chef: mergedChef,
+        token: session.token,
+        exp: session.exp,
+        remembered: session.remembered,
+        requiresProfileCompletion: !completed,
+      };
+    }
+
     const pendingChef: Chef = {
-      id: `chef-g-${Date.now()}`,
+      id: deterministicId,
       name: displayName,
       email,
       phone: '',
