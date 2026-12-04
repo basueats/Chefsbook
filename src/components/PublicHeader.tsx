@@ -9,7 +9,6 @@ import {
   Menu,
   MessageCircle,
   Plus,
-  ShieldCheck,
   User,
   Users,
   X,
@@ -156,19 +155,6 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => go('admin')}
-              className={`hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSection === 'admin'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-white bg-[#E86F24] hover:bg-[#C85814]'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Admin
-            </button>
-
             <div className="relative">
               <button
                 type="button"
@@ -206,14 +192,6 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                   >
                     <User className="w-3.5 h-3.5 text-slate-500" />
                     My Chef Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => go('admin')}
-                    className="w-full px-4 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer sm:hidden"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-slate-500" />
-                    Admin Chef Data
                   </button>
                   <button
                     type="button"
@@ -384,17 +362,6 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                     ({unreadMessagesCount})
                   </span>
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => go('admin')}
-                className={`w-full min-h-[44px] flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm font-medium cursor-pointer ${
-                  activeSection === 'admin' ? 'bg-slate-100 text-slate-900' : 'text-slate-800 hover:bg-slate-100'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 text-slate-600 shrink-0" />
-                <span>Admin Chef Data</span>
               </button>
             </div>
 

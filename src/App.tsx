@@ -1261,9 +1261,6 @@ export default function App() {
             <button type="button" onClick={() => handleNavigate('messages')} className="hover:text-slate-900 cursor-pointer">
               Messages
             </button>
-            <button type="button" onClick={() => handleNavigate('admin')} className="hover:text-slate-900 cursor-pointer">
-              Admin
-            </button>
           </div>
         </div>
       </footer>
