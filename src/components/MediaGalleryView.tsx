@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ExternalLink,
   Heart,
@@ -14,15 +14,139 @@ import { Chef, CommunityPost, ExternalFeedMeta } from '../types';
 import { ASSETS } from '../data/seedData';
 import { ResilientImage } from './ResilientImage';
 
-function safeExternalUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
-  } catch {
-    return undefined;
+declare global {
+  interface Window {
+    instgrm?: {
+      Embeds?: {
+        process: () => void;
+      };
+    };
   }
 }
+
+const INSTAGRAM_PAGES = [
+  {
+    username: 'chefs',
+    handle: '@chefs',
+    permalink: 'https://www.instagram.com/chefs/?utm_source=ig_embed',
+    directUrl: 'https://www.instagram.com/chefs/?hl=en',
+    note: 'Real kitchen moments, plates, and chefs from around the world.',
+  },
+  {
+    username: 'chefsplating',
+    handle: '@chefsplating',
+    permalink: 'https://www.instagram.com/chefsplating/?utm_source=ig_embed',
+    directUrl: 'https://www.instagram.com/chefsplating/',
+    note: 'Real dish plating shared directly by working chefs.',
+  },
+  {
+    username: 'chefsgreatestplates',
+    handle: '@chefsgreatestplates',
+    permalink: 'https://www.instagram.com/chefsgreatestplates/?utm_source=ig_embed',
+    directUrl: 'https://www.instagram.com/chefsgreatestplates/',
+    note: 'Signature service plates and pass reels from real brigades.',
+  },
+  {
+    username: 'platefoodart',
+    handle: '@platefoodart',
+    permalink: 'https://www.instagram.com/platefoodart/?utm_source=ig_embed',
+    directUrl: 'https://www.instagram.com/platefoodart/',
+    note: 'Real food photography and dish styling from Instagram.',
+  },
+] as const;
+
+function ensureInstagramEmbedScript() {
+  if (typeof window === 'undefined') return;
+  if (window.instgrm?.Embeds) {
+    window.instgrm.Embeds.process();
+    return;
+  }
+  const existing = document.querySelector<HTMLScriptElement>(
+    'script[src="https://www.instagram.com/embed.js"]'
+  );
+  if (existing) {
+    existing.addEventListener('load', () => window.instgrm?.Embeds?.process(), { once: true });
+    return;
+  }
+  const script = document.createElement('script');
+  script.src = 'https://www.instagram.com/embed.js';
+  script.async = true;
+  script.onload = () => {
+    window.instgrm?.Embeds?.process();
+  };
+  document.body.appendChild(script);
+}
+
+const LiveInstagramPageCard: React.FC<{
+  account: (typeof INSTAGRAM_PAGES)[number];
+  reloadKey: number;
+}> = ({ account, reloadKey }) => {
+  useEffect(() => {
+    ensureInstagramEmbedScript();
+    const timer = window.setTimeout(() => {
+      window.instgrm?.Embeds?.process();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [account.username, reloadKey]);
+
+  return (
+    <article className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+      <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-editorial text-lg font-semibold text-slate-900 truncate">
+            {account.handle}
+          </h2>
+          <p className="text-xs text-slate-500 truncate">{account.note}</p>
+        </div>
+        <a
+          href={account.directUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-[#C85814] border border-orange-200 bg-orange-50/50 hover:bg-orange-50 rounded-lg whitespace-nowrap shrink-0"
+        >
+          Open Instagram
+          <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+      </div>
+
+      {/* Official Meta Instagram Profile Embed — renders real live Instagram page photos directly in the browser */}
+      <div className="p-3 bg-slate-50/60 flex-1 flex justify-center overflow-x-auto">
+        <blockquote
+          key={`${account.username}-${reloadKey}`}
+          className="instagram-media"
+          data-instgrm-permalink={account.permalink}
+          data-instgrm-version="14"
+          style={{
+            background: '#ffffff',
+            border: 0,
+            borderRadius: '8px',
+            margin: '0 auto',
+            maxWidth: '540px',
+            minWidth: '280px',
+            width: '100%',
+          }}
+        >
+          <div className="p-6 text-center space-y-3 bg-white rounded-lg border border-slate-200">
+            <p className="font-editorial text-lg font-semibold text-slate-900">{account.handle}</p>
+            <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+              Loading the live Instagram profile grid directly from Instagram. If your browser
+              shields block social embeds, allow Instagram embeds or open the real page below.
+            </p>
+            <a
+              href={account.directUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg"
+            >
+              View {account.handle} on Instagram
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </blockquote>
+      </div>
+    </article>
+  );
+};
 
 interface MediaGalleryViewProps {
   currentChef: Chef;
@@ -53,6 +177,8 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
 }) => {
   const [filter, setFilter] = useState<'all' | 'photos' | 'videos'>('all');
   const [sourceMode, setSourceMode] = useState<'auto' | 'chefs' | 'instagram'>('auto');
+  const [selectedIgHandle, setSelectedIgHandle] = useState<string>('all');
+  const [embedReloadKey, setEmbedReloadKey] = useState(0);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [captionTitle, setCaptionTitle] = useState('');
   const [captionBody, setCaptionBody] = useState('');
@@ -65,7 +191,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
     return Boolean(p.video) || p.category === 'Cooking Video' || p.category === 'Photo';
   });
 
-  // If chefs have uploaded media, show chef uploads; if none uploaded yet, automatically show Instagram feed!
+  // Show chef uploads when chefs have shared media; otherwise show the real live Instagram pages
   const effectiveSource =
     sourceMode === 'auto'
       ? chefUploadedMedia.length > 0
@@ -73,18 +199,18 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
         : 'instagram'
       : sourceMode;
 
-  const baseList =
-    effectiveSource === 'chefs'
-      ? chefUploadedMedia
-      : externalMedia;
-
-  const mediaPosts = baseList.filter((p) => {
+  const chefMediaPosts = chefUploadedMedia.filter((p) => {
     const isVideo = Boolean(p.video) || p.category === 'Cooking Video';
     const isPhoto = Boolean(p.image) && !isVideo;
     if (filter === 'videos') return isVideo;
     if (filter === 'photos') return isPhoto;
     return isVideo || isPhoto;
   });
+
+  const visibleInstagramPages =
+    selectedIgHandle === 'all'
+      ? INSTAGRAM_PAGES
+      : INSTAGRAM_PAGES.filter((acc) => acc.username === selectedIgHandle);
 
   const handleFile = (file: File | undefined) => {
     if (!file) return;
@@ -140,18 +266,18 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-7">
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-sm font-medium text-[#C85814]">
-            Chef Uploads &amp; Curated Instagram Plating Feeds
+            Real Kitchen Photos &amp; Live Instagram Pages
           </p>
-          <h1 className="font-editorial text-4xl text-slate-900 mt-1">
-            Chef Photos &amp; Cooking Videos
+          <h1 className="font-editorial text-3xl sm:text-4xl text-slate-900 mt-1">
+            Photos &amp; Videos
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Displays media uploaded by Chefsbook members, or automatically pulls culinary plating
-            highlights from Instagram (@chefs, @chefsplating, @chefsgreatestplates, @platefoodart).
+            Browse real photos and cooking clips shared by fellow chefs, or view the live Instagram
+            pages from @chefs, @chefsplating, @chefsgreatestplates, and @platefoodart.
           </p>
         </div>
 
@@ -161,18 +287,19 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             disabled={isSyncingExternal}
             onClick={() => {
               setSourceMode('instagram');
+              setEmbedReloadKey((k) => k + 1);
               onSyncExternal();
             }}
-            className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            className="px-3.5 py-2.5 min-h-[42px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingExternal ? 'animate-spin' : ''}`} />
-            {isSyncingExternal ? 'Fetching Instagram...' : 'Fetch Instagram Feed'}
+            {isSyncingExternal ? 'Refreshing Instagram...' : 'Refresh Live Instagram'}
           </button>
 
           <button
             type="button"
             onClick={() => setShowUploadModal(true)}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             Upload Photo / Video
@@ -180,22 +307,22 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
         </div>
       </div>
 
-      {/* Source & Type Filter Row */}
+      {/* Source & Filter Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
           <button
             type="button"
             onClick={() => setSourceMode('auto')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'auto' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Auto ({chefUploadedMedia.length > 0 ? 'Chef Uploads' : 'Instagram Extract'})
+            Auto ({chefUploadedMedia.length > 0 ? 'Chef Uploads' : 'Live Instagram'})
           </button>
           <button
             type="button"
             onClick={() => setSourceMode('chefs')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'chefs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
@@ -204,103 +331,127 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
           <button
             type="button"
             onClick={() => setSourceMode('instagram')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'instagram' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Instagram Chefs ({externalMedia.length})
+            Live Instagram ({Math.max(INSTAGRAM_PAGES.length, externalMedia.length)})
           </button>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-          {(
-            [
-              { id: 'all', label: 'All Media' },
-              { id: 'photos', label: 'Photos' },
-              { id: 'videos', label: 'Cooking Videos' },
-            ] as const
-          ).map((t) => (
+        {effectiveSource === 'chefs' ? (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+            {(
+              [
+                { id: 'all', label: 'All Media' },
+                { id: 'photos', label: 'Photos' },
+                { id: 'videos', label: 'Cooking Videos' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setFilter(t.id)}
+                className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  filter === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
             <button
-              key={t.id}
               type="button"
-              onClick={() => setFilter(t.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                filter === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              onClick={() => setSelectedIgHandle('all')}
+              className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                selectedIgHandle === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
-              {t.label}
+              All 4 Pages
             </button>
-          ))}
-        </div>
+            {INSTAGRAM_PAGES.map((acc) => (
+              <button
+                key={acc.username}
+                type="button"
+                onClick={() => setSelectedIgHandle(acc.username)}
+                className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
+                  selectedIgHandle === acc.username
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                {acc.handle}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Connected Instagram Source Links */}
+      {/* Connected Instagram Pages Bar */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <span className="font-semibold text-slate-800">Monitored Instagram Pages:</span>
-          {[
-            { label: '@chefs', url: 'https://www.instagram.com/chefs/?hl=en' },
-            { label: '@chefsplating', url: 'https://www.instagram.com/chefsplating/' },
-            { label: '@chefsgreatestplates', url: 'https://www.instagram.com/chefsgreatestplates/' },
-            { label: '@platefoodart', url: 'https://www.instagram.com/platefoodart/' },
-          ].map((acc) => (
+          <span className="font-semibold text-slate-800">Connected Instagram Pages:</span>
+          {INSTAGRAM_PAGES.map((acc) => (
             <a
-              key={acc.url}
-              href={acc.url}
+              key={acc.username}
+              href={acc.directUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-[#C85814] hover:text-slate-900 font-medium"
             >
-              {acc.label}
+              {acc.handle}
               <ExternalLink className="w-3 h-3" />
             </a>
           ))}
         </div>
         {externalMeta.lastSyncedAt && (
-          <span className="text-slate-500 font-mono text-[11px]">
-            Synced {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          <span className="text-slate-500 font-mono text-[11px] tabular-nums">
+            Updated{' '}
+            {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
           </span>
         )}
       </div>
 
-      {externalMeta.error && effectiveSource === 'instagram' && (
-        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          {externalMeta.error}
+      {effectiveSource === 'instagram' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {visibleInstagramPages.map((account) => (
+            <LiveInstagramPageCard
+              key={account.username}
+              account={account}
+              reloadKey={embedReloadKey}
+            />
+          ))}
         </div>
-      )}
-
-      {mediaPosts.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
+      ) : chefMediaPosts.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 sm:p-12 text-center space-y-3">
           <p className="text-sm text-slate-600">
-            {effectiveSource === 'chefs'
-              ? 'No chefs have uploaded photos or cooking videos yet.'
-              : isSyncingExternal
-              ? 'Fetching culinary plating photos and reels from Instagram...'
-              : 'Click Fetch Instagram Feed to pull highlights or upload your first dish photo.'}
+            No chefs have uploaded photos or cooking videos in this filter yet.
           </p>
-          <div className="flex justify-center gap-3">
+          <div className="flex flex-wrap justify-center gap-3">
             <button
               type="button"
               onClick={() => setShowUploadModal(true)}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+              className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
             >
-              Upload Photo / Video
+              Upload Your Kitchen Photo
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSourceMode('instagram');
-                onSyncExternal();
-              }}
-              className="px-4 py-2 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg cursor-pointer"
+              onClick={() => setSourceMode('instagram')}
+              className="px-4 py-2.5 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg cursor-pointer"
             >
-              Fetch Instagram Feed
+              Browse Live Instagram Pages
             </button>
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {mediaPosts.map((post) => {
+          {chefMediaPosts.map((post) => {
             const isVideo = Boolean(post.video) || post.category === 'Cooking Video';
             const postChef = chefs.find((c) => c.id === post.authorId) || {
               id: post.authorId,
@@ -318,14 +469,13 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               bio: '',
               languages: ['English'],
             };
-            const extHref = safeExternalUrl(post.externalUrl);
 
             return (
               <article
                 key={post.id}
                 className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col"
               >
-                <div className="relative aspect-square bg-slate-950">
+                <div className="relative aspect-[4/3] bg-slate-950">
                   {post.video ? (
                     <video src={post.video} controls className="w-full h-full object-cover" />
                   ) : (
@@ -341,11 +491,6 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                           Cooking Video
                         </div>
                       )}
-                      {post.sourceLabel && (
-                        <span className="absolute top-3 right-3 px-2 py-0.5 rounded bg-white/95 text-slate-900 text-[11px] font-semibold">
-                          {post.sourceLabel}
-                        </span>
-                      )}
                     </>
                   )}
                 </div>
@@ -355,7 +500,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                     <div className="flex items-center gap-2.5">
                       <button
                         type="button"
-                        onClick={() => !post.isExtracted && onSelectChef(postChef)}
+                        onClick={() => onSelectChef(postChef)}
                         className="shrink-0 cursor-pointer"
                       >
                         <ResilientImage
@@ -366,9 +511,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                       </button>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-slate-900 truncate">
-                          {post.isExtracted
-                            ? post.authorName
-                            : `${post.authorName} · ${post.authorExperienceYears} yrs exp`}
+                          {post.authorName} · {post.authorExperienceYears} yrs in kitchen
                         </p>
                         <p className="text-[11px] text-slate-500 truncate">{post.city}</p>
                       </div>
@@ -376,7 +519,9 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                     <h2 className="font-editorial text-base font-semibold text-slate-900 line-clamp-2">
                       {post.title}
                     </h2>
-                    <p className="text-xs text-slate-600 line-clamp-2">{post.body}</p>
+                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                      {post.body}
+                    </p>
                   </div>
 
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 tabular-nums">
@@ -391,26 +536,14 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                       {post.likes}
                     </button>
 
-                    {extHref ? (
-                      <a
-                        href={extHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[#C85814] font-semibold hover:text-slate-900"
-                      >
-                        Open on Instagram
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => onOpenPrivateChat(postChef)}
-                        className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold hover:text-slate-900 cursor-pointer"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        Private Chat
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenPrivateChat(postChef)}
+                      className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold hover:text-slate-900 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      Message Chef
+                    </button>
                   </div>
                 </div>
               </article>
@@ -426,7 +559,9 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             className="w-full max-w-lg bg-white rounded-xl border border-slate-200 p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-editorial text-2xl text-slate-900">Upload Dish Photo or Video</h3>
+              <h3 className="font-editorial text-2xl text-slate-900">
+                Share a Photo or Cooking Clip
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowUploadModal(false)}
@@ -440,9 +575,9 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
                 <ImagePlus className="w-5 h-5 text-[#E86F24]" />
                 <Video className="w-5 h-5 text-slate-700" />
-                <span>Select Photo or Cooking Video from Device</span>
+                <span>Choose Photo or Video from Your Device</span>
               </div>
-              <span className="text-xs text-slate-500">Supports JPG, PNG, WebP, MP4, WebM</span>
+              <span className="text-xs text-slate-500">JPG, PNG, WebP, MP4, or WebM</span>
               <input
                 type="file"
                 accept="image/*,video/*"
@@ -452,7 +587,11 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             </label>
 
             {imageData && (
-              <img src={imageData} alt="Selected preview" className="w-full max-h-52 object-cover rounded-lg" />
+              <img
+                src={imageData}
+                alt="Selected preview"
+                className="w-full max-h-52 object-cover rounded-lg"
+              />
             )}
             {videoData && (
               <video src={videoData} controls className="w-full max-h-52 rounded-lg bg-slate-950" />
@@ -465,18 +604,18 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                 required
                 value={captionTitle}
                 onChange={(e) => setCaptionTitle(e.target.value)}
-                placeholder="e.g. Hand-pulled saffron tagliolini plating"
+                placeholder="e.g. Friday rush plating on the hot pass"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-700">Technique / Caption</span>
+              <span className="text-xs font-medium text-slate-700">Story behind the photo</span>
               <textarea
                 rows={2}
                 value={captionBody}
                 onChange={(e) => setCaptionBody(e.target.value)}
-                placeholder="Share plating notes, temperature, or prep story..."
+                placeholder="Tell fellow chefs what was happening in the kitchen..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </label>
@@ -494,7 +633,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                 disabled={!imageData && !videoData}
                 className="px-5 py-2 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
               >
-                Publish Media
+                Post to Gallery
               </button>
             </div>
           </form>

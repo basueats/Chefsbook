@@ -44,6 +44,7 @@ export interface Chef {
   verified: boolean;
   emailVerified?: boolean;
   emailVerifiedAt?: string;
+  profileCompleted?: boolean;
   registeredAt?: string;
   lastLoginAt?: string;
   bio: string;

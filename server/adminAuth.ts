@@ -197,9 +197,7 @@ export async function issueAdminResetOtp(rawEmail: unknown): Promise<
       ok: true;
       email: string;
       expiresInSeconds: number;
-      deliveryMode: 'smtp' | 'preview';
-      previewOtp?: string;
-      smtpWarning?: string;
+      deliveryMode: 'smtp';
     }
   | { ok: false; status: number; error: string }
 > {
@@ -249,7 +247,6 @@ export async function issueAdminResetOtp(rawEmail: unknown): Promise<
       otp,
       actionLabel: 'reset your Chefsbook Admin Console password',
       subjectPrefix: 'Chefsbook Admin Password Reset OTP',
-      requireEmailDeliveryInProd: true,
     });
 
     return {
@@ -257,8 +254,6 @@ export async function issueAdminResetOtp(rawEmail: unknown): Promise<
       email,
       expiresInSeconds: OTP_TTL_MS / 1000,
       deliveryMode: delivery.deliveryMode,
-      previewOtp: delivery.previewOtp,
-      smtpWarning: delivery.smtpWarning,
     };
   } catch (err) {
     resetOtps.delete(email);

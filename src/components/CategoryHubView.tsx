@@ -158,16 +158,16 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
           <p className="text-sm font-medium text-[#C85814] inline-flex items-center gap-1.5">
             {isRecipes ? <ChefHat className="w-4 h-4" /> : <BookOpen className="w-4 h-4" />}
             {isRecipes
-              ? 'Chef Uploads & Allrecipes A–Z Extract'
-              : 'Chef Uploads & Chefest Digital Book Archive'}
+              ? 'Kitchen Recipes & Real Allrecipes Collection'
+              : 'Chef Reading List & Chefest Book Archive'}
           </p>
           <h1 className="font-editorial text-4xl text-slate-900 mt-1">
             {isRecipes ? 'Chef Recipes' : 'Culinary Books'} ({items.length})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
             {isRecipes
-              ? 'Shows recipes uploaded by Chefsbook members, or automatically extracts recipes from Allrecipes A–Z when none are uploaded.'
-              : 'Shows culinary books uploaded by Chefsbook members, or automatically fetches live editions from Chefest (chefest.supritamone.com).'}
+              ? 'Cook from recipes shared by Chefsbook members, or browse real recipes with their original photography directly from Allrecipes.'
+              : 'Explore cookbooks recommended by working chefs alongside live culinary editions from Chefest.'}
           </p>
         </div>
 
@@ -270,7 +270,9 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
       {/* Connected Source Reference Bar */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-slate-800">Auto-Extract Source:</span>
+          <span className="font-semibold text-slate-800">
+            {isRecipes ? 'Live Allrecipes Source:' : 'Live Book Source:'}
+          </span>
           <a
             href={sourceSiteUrl}
             target="_blank"
@@ -283,7 +285,7 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         </div>
         {externalMeta.lastSyncedAt && (
           <span className="text-slate-500 font-mono text-[11px]">
-            Last synced {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            Updated {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
         )}
       </div>
@@ -298,9 +300,9 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
           <p className="text-sm text-slate-600">
             {effectiveSource === 'chefs'
-              ? `No chefs have uploaded ${isRecipes ? 'recipes' : 'culinary books'} yet.`
+              ? `No chefs have shared ${isRecipes ? 'recipes' : 'culinary books'} here yet.`
               : isSyncingExternal
-              ? `Extracting ${isRecipes ? 'recipes from Allrecipes' : 'books from Chefest'}...`
+              ? `Loading real ${isRecipes ? 'recipes from Allrecipes' : 'books from Chefest'}...`
               : `No ${isRecipes ? 'recipes' : 'culinary books'} matched this view.`}
           </p>
           <div className="flex justify-center gap-3">

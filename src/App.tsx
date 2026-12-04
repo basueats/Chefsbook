@@ -33,6 +33,7 @@ import { ChefsView } from './components/ChefsView';
 import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { signOutFirebaseChef } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
+import { CompleteChefProfileModal } from './components/CompleteChefProfileModal';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
   const [state, setState] = useState<T>(() => {
@@ -99,16 +100,16 @@ export default function App() {
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
-    'chefsbook_communities_v3',
+    'chefsbook_communities_v4',
     INITIAL_COMMUNITIES
   );
-  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v2', INITIAL_STORIES);
+  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v3', INITIAL_STORIES);
   const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v2', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
   const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v2', INITIAL_JOBS);
   const [threads, setThreads] = usePersistedState<MessageThread[]>(
-    'chefsbook_messages_v2',
+    'chefsbook_messages_v3',
     INITIAL_MESSAGES
   );
 
@@ -1102,6 +1103,24 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {currentChef.profileCompleted === false && (
+        <CompleteChefProfileModal
+          chef={currentChef}
+          authToken={authToken}
+          onCompleted={(payload) => {
+            setAuthToken(payload.token);
+            setCurrentChef(payload.chef);
+            if (payload.chefs.length > 0) {
+              setChefs(payload.chefs);
+            }
+            if (typeof payload.totalChefsCapacity === 'number') {
+              setTotalChefsCount(payload.totalChefsCapacity);
+            }
+          }}
+          onSignOut={handleLogout}
+        />
+      )}
     </div>
   );
 }

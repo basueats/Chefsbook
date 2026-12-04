@@ -115,17 +115,17 @@ const CUISINE_CLUSTERS: string[][] = [
 ];
 
 const AVATAR_POOL = [
-  '/src/assets/images/chef_portrait_julian_1795764960922.jpg',
-  '/src/assets/images/chef_portrait_nadia_1795764962718.jpg',
-  '/src/assets/images/chef_portrait_marco_1795764962602.jpg',
-  '/src/assets/images/chef_portrait_hana_1795764964337.jpg',
+  '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
+  '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
+  '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
+  '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
 ];
 
 const DISH_MEDIA_POOL = [
-  '/src/assets/images/hero_culinary_dining_1795764961836.jpg',
-  '/src/assets/images/dish_catering_feast_1795764965239.jpg',
-  '/src/assets/images/dish_pastry_atelier_1795764965470.jpg',
-  '/src/assets/images/dish_artisan_pasta_1795764966481.jpg',
+  '/src/assets/images/human_team_family_meal_1796373525119.jpg',
+  '/src/assets/images/human_chef_laughing_pass_1796373524039.jpg',
+  '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
+  '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
 ];
 
 class MillionChefColumnarDirectory {
@@ -213,9 +213,10 @@ class MillionChefColumnarDirectory {
       experienceYears: exp,
       verified,
       emailVerified: verified,
+      profileCompleted: true,
       registeredAt: '2026-11-28T09:00:00.000Z',
       lastLoginAt: '2026-12-01T10:00:00.000Z',
-      bio: `${title} at ${workplace} (Shard S-${shard.toString().padStart(2, '0')}) specializing in ${cuisines.join(', ')}.`,
+      bio: `${title} at ${workplace}. ${exp} years cooking ${cuisines.slice(0, 2).join(' and ').toLowerCase()}—always happy to swap honest recipes and kitchen stories.`,
       languages: ['English'],
     };
   }
@@ -519,9 +520,8 @@ interface FeedTemplate {
   communityId: string;
   communityName: string;
   category: PostCategory;
-  titlePrefix: string;
-  dishes: string[];
-  bodyPattern: (dish: string, city: string, idx: number) => string;
+  titles: string[];
+  bodies: ((city: string) => string)[];
   image?: string;
 }
 
@@ -530,156 +530,159 @@ const COMMUNITY_FEED_TEMPLATES: FeedTemplate[] = [
     communityId: 'grp-recipes',
     communityName: 'c/global-recipes',
     category: 'Recipe',
-    titlePrefix: 'Prep Formula',
-    dishes: [
-      '40-Yolk Hand-Rolled Tagliolini',
-      'Fermented Black Garlic & Yuzu Tare',
-      '74% Hydration Wood-Fired Levantine Flatbread',
-      'Clarified Saffron Consomme with Lobster Quenelle',
-      '24-Hour Koji-Cured Duck Breast',
-      'Brown Butter Pistachio Financier Base',
-      'Roasted Maitake & Kombu Double Dashi',
-      'Smoked Eggplant & Tahini Silk Puree',
-      'Spiced Mango & Tamarind Reduction Glaze',
-      '18-Hour Slow-Braised Short Rib Jus',
+    titles: [
+      'Finally nailed my grandmother’s 40-yolk tagliolini after two messy mornings',
+      'The browned-butter pistachio cake that made a regular guest tear up tonight',
+      'Honest question: how much salt do you actually put in your duck brine?',
+      'After 3 failed trays, our wood-fired flatbread finally blistered properly',
+      'Simple 4-ingredient roasted mushroom broth we cook for staff when it rains',
+      'Sharing my late mentor’s short rib braise—still tastes like Sunday at home',
+      'How do you stop beurre blanc from splitting during a chaotic Friday rush?',
+      'Charred eggplant & tahini puree that stole the show on our lunch menu',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Tested during evening service prep in ${city} (Batch #${idx + 101}). Key ratio: maintain 2.2% sea salt concentration, rest cold at 3°C for 6 hours before final pass execution, and finish with cold-pressed herb oil right at the pass for clean gloss and aroma.`,
+    bodies: [
+      (city) =>
+        `My forearms are completely dead from rolling dough since 7 AM here in ${city}, but watching the very first table go quiet on the first bite made every ache worth it. Happy to share exact gram weights if anyone wants to try it.`,
+      (city) =>
+        `Took us three weeks of testing in our tiny ${city} kitchen before the balance finally clicked. Funny how removing two extra garnishes was the exact thing that made the plate shine.`,
+      (city) =>
+        `Whenever we have a brutal week in ${city}, we put a pot of this on the back burner for family meal. Nothing brings a tired crew back to life faster than warm broth and crusty bread.`,
+    ],
     image: DISH_MEDIA_POOL[3],
   },
   {
     communityId: 'grp-books',
     communityName: 'c/culinary-books',
     category: 'Book',
-    titlePrefix: 'Kitchen Library Review',
-    dishes: [
-      'On Food and Cooking — Emulsion & Protein Chapters',
-      'The Noma Guide to Fermentation — Amino Pastes',
-      'Larousse Gastronomique — Classical Mother Sauces',
-      'Ratio: The Simple Codes Behind Everyday Cooking',
-      'Salt, Fat, Acid, Heat — Seasoning Timing Notes',
-      'Garde Manger: The Art & Craft of the Cold Kitchen',
-      'The Flavor Bible — Botanical Pairing Matrix',
-      'Modernist Cuisine Vol. 3 — Hydrocolloid Gels',
-      'Professional Baking — Lamination Hydration Physics',
-      'Escoffier Le Guide Culinaire — Stock Clarifications',
+    titles: [
+      'My 12-year-old copy of On Food and Cooking still has caramel stains on page 214',
+      'What single cookbook genuinely changed the way you taste salt and acid?',
+      'Gave my first apprentice a handwritten notebook plus Larousse before she moved',
+      'Re-reading Ratio on a quiet Monday off—reminded me not to overthink good food',
+      'The one cold-kitchen manual every apprentice should read before running garde manger',
+      'Do you still write your real recipes in a grease-stained paper notebook?',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Brigade study session pick from our ${city} kitchen team (#${idx + 1}). Practical takeaway we implemented on station this week: calibrating exact salt percentages and temperature curves across every cold and hot mise en place sheet.`,
+    bodies: [
+      (city) =>
+        `Pulled this off the shelf in our ${city} kitchen office after closing tonight. Half the pages are warped from steam, with pencil notes from three restaurants ago in the margins—makes you grateful for how far you have come.`,
+      (city) =>
+        `A young line cook in ${city} asked what she should read on her days off. Instead of handing her a giant list, we sat over coffee and tabbed three chapters that actually matter on a busy stove.`,
+    ],
     image: DISH_MEDIA_POOL[0],
   },
   {
     communityId: 'grp-menus',
     communityName: 'c/tasting-menus',
     category: 'Menu',
-    titlePrefix: 'Tasting Menu Share',
-    dishes: [
-      '7-Course Red Sea Autumn Seafood Degustation',
-      'Winter Truffle & Aged Parmigiano Tasting Menu',
-      'Zero-Waste Plant-Forward 6-Course Menu',
-      'Private Estate Diplomatic Banquet (Halal)',
-      'Coastal Mediterranean Harvest 5-Course Prix Fixe',
-      'Binchotan & Dry-Aged Wagyu Omakase Sequence',
-      'Spring Botanical & Citrus Dessert Flight',
-      'Chef Counter 8-Course Heritage Levantine Journey',
-      'Alpine Game & Root Vegetable Autumn Menu',
-      'Yacht Charter 4-Course Sunset Sharing Menu',
+    titles: [
+      'Sat down with the whole kitchen crew over family meal to vote on our autumn menu',
+      'Cut two over-complicated plates from our menu—our kitchen immediately smiled again',
+      'Need honest eyes before we print our 5-course weekend menu tomorrow morning',
+      'First time putting my childhood hometown stew on our evening tasting menu',
+      'How do you pace a 60-seat dining room when half the tables arrive at once?',
+      'Swapped out imported fish for local day-boat catch—guests noticed immediately',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Launched this seasonal progression in ${city} after three R&D tastings (Menu Rev ${idx % 9 + 1}). Designed for smooth 14-minute course pacing across a 60-cover dining room with zero bottleneck on the pastry and grill pass.`,
-    image: DISH_MEDIA_POOL[2],
+    bodies: [
+      (city) =>
+        `Usually I write seasonal changes alone on Sunday night in ${city}, but this time every station cook pitched one dish from their own family table. Best energy we have felt in the kitchen all year.`,
+      (city) =>
+        `Be brutally honest with me—we have a small dining room in ${city} and two cooks on hot pass. Does this five-course flow feel balanced or am I setting my grill cook up for a rough Saturday?`,
+    ],
+    image: DISH_MEDIA_POOL[1],
   },
   {
     communityId: 'grp-videos',
     communityName: 'c/kitchen-videos',
     category: 'Cooking Video',
-    titlePrefix: 'Pass Reel Breakdown',
-    dishes: [
-      'Binchotan Sear & Resting Rack Workflow During Peak',
-      'Classic Tourne Knife Precision & Trim Recovery',
-      'Emulsifying Beurre Blanc Without Splitting at 68°C',
-      '30-Second Fine-Dining Tweezers & Sauce Quenelle',
-      'High-Heat Wok Breath (Wok Hei) Aromatics Technique',
-      'Hand-Stretching Stracciatella & Olive Oil Service',
-      'Scoring Duck Skin Cold-Pan Render Method',
-      'Pastry Temper & Mirror Glaze Pour Timing',
-      'Breaking Down Wild Sea Bass for Crudo Station',
-      'Calling the Pass for 12-Table Simultaneous Fire',
+    titles: [
+      'Last ticket cleared on a 180-cover Saturday—everyone laughing at the pass',
+      'Teaching our new 19-year-old commis how to listen to a pan before checking a timer',
+      'Five minutes before doors open: quiet kitchen, warm plates, deep breath',
+      'Watching butter emulsify cleanly on the stove still makes me smile after 15 years',
+      'Our dishwasher cooked his grandmother’s curry for staff meal and got a standing ovation',
+      'Morning knife sharpening ritual before anyone else turns on the hoods',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Recorded right before Friday dinner service in ${city} (Clip #${idx + 1}). Sharing station ergonomics, pan heat management, and hand positioning so junior line cooks can hit consistent timing under pressure.`,
+    bodies: [
+      (city) =>
+        `No staged studio lighting, just flour on our aprons and loud laughs after surviving a wild Friday rush in ${city}. Nights like this are why I never left hospitality.`,
+      (city) =>
+        `Captured this right before dinner service in ${city}. If you are leading a kitchen tonight, make sure you thank your dishwasher and prep cooks—they hold the whole house together.`,
+    ],
     image: DISH_MEDIA_POOL[1],
   },
   {
     communityId: 'grp-sustainable',
     communityName: 'c/sustainable-kitchen',
     category: 'Photo',
-    titlePrefix: 'Zero-Waste Prep',
-    dishes: [
-      'Roasted Cauliflower Leaf & Stem Garum Batch',
-      'Citrus Peel Oleosaccharum & Herb Stem Oils',
-      'Fish Bone & Shellfish Trim Fumets Without Waste',
-      'Day-Old Sourdough Miso Fermentation Jar',
-      'Local Hydroponic Micro-Greens & Blossom Harvest',
-      'Coffee Chaff Smoked Salt & Butter Emulsion',
-      'Root-to-Stem Carrot Top Chimichurri Prep',
-      'Spent Vanilla Pod Sugar & Cream Infusion',
+    titles: [
+      'Stopped throwing away cauliflower leaves—our staff meal just got ten times better',
+      'Met a local grower at 6 AM who brings the sweetest carrots I have ever tasted',
+      'Turning day-old sourdough heels into toasted crumbs and miso instead of binning them',
+      'Honest talk: how are small independent kitchens handling produce prices this month?',
+      'Saving citrus peels from the bar for our pastry syrups—zero waste and unreal aroma',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Cut daily vegetable and protein trim waste by 34% in our ${city} kitchen (Log #${idx + 1}). Every trim goes directly into labeled fermentation jars or stock reductions logged in our morning prep sheet.`,
+    bodies: [
+      (city) =>
+        `Once you shake hands with the grower who woke up at 4 AM outside ${city} to harvest your greens, you cannot bear to waste a single leaf. Our whole brigade takes real pride in every jar we put up.`,
+      (city) =>
+        `Nothing preachy here—we started saving herb stems and fish bones just to protect our margins in ${city}, and it accidentally gave our sauces deeper flavor than anything we bought before.`,
+    ],
     image: DISH_MEDIA_POOL[0],
   },
   {
     communityId: 'grp-pastry',
     communityName: 'c/pastry-atelier',
     category: 'Photo',
-    titlePrefix: 'Pastry Bench Note',
-    dishes: [
-      '27-Layer Pain au Chocolat Honeycomb Cross-Section',
-      'Damascus Rose & Iranian Pistachio Paris-Brest',
-      '82% Butterfat Tourage Beurre Dry-Sheet Lamination',
-      'Valrhona 70% Guanaja Souffle Pass Timing',
-      'Wild Honey & Thyme Ice Cream Stabilizer Curve',
-      '22-Hour Cold-Retarded Country Levain Loaf',
-      'Yuzu Curd & Torched Meringue Tartlet Architecture',
-      'Caramelized Mille-Feuille Inverse Puff Technique',
+    titles: [
+      '5:30 AM, flour on my cheek, and the croissants finally came out singing',
+      'Does anyone else talk to their sourdough starter when the bakery is empty at dawn?',
+      'Left the bakery exhausted, then a little kid pressed his nose to the window for a brioche',
+      'My butter shattered twice in summer humidity before I learned to chill the wooden bench',
+      'Warm cardamom buns straight out of the deck oven—best smell in the world',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Baked at 5:30 AM in ${city} (Bake #${idx + 1}). Kept dough core at 4°C and proofing chamber at 26°C / 78% RH for crisp laminated shattering layers and balanced crumb moisture.`,
+    bodies: [
+      (city) =>
+        `Early mornings in ${city} feel quiet and lonely until the first oven door opens and warm butter fills the street. Tired feet, genuinely full heart today.`,
+      (city) =>
+        `Sharing an honest bench photo from our ${city} bakery—flour dust everywhere, worn apron, zero polish. Pastry keeps you humble every single week.`,
+    ],
     image: DISH_MEDIA_POOL[2],
   },
   {
     communityId: 'grp-private',
     communityName: 'c/private-estate-chefs',
     category: 'General',
-    titlePrefix: 'Private Dining Log',
-    dishes: [
-      'Provisioning Fresh Line-Caught Fish Across Island Ports',
-      'Designing Low-Glycemic Athlete Recovery Menus',
-      'Managing 16-Guest Formal Silver Service Solo',
-      'Allergen-Safe Cross-Contamination Protocol for VIP Kids',
-      'Galley Induction Menu Execution in Rough Swell',
-      'Sourcing Organic Heritage Grains in Regional Markets',
+    titles: [
+      'Cooking solo for a family all week can feel lonely—thankful for fellow chefs here',
+      'A guest left a handwritten thank-you note on my prep counter and I nearly cried',
+      'How do other private chefs switch off their brains on their one day off?',
+      'Found fresh line-caught sea bream at a tiny harbor market right before lunch service',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Field note from private estate service in ${city} (Dispatch #${idx + 1}). Organizing three-day chilled mise en place crates and supplier cold-chain checklists guarantees seamless dinner execution anywhere.`,
-    image: DISH_MEDIA_POOL[1],
+    bodies: [
+      (city) =>
+        `Cooking solo in ${city} means you miss having a brigade to joke with during cleanup. Reading everyone’s real stories here feels like grabbing a late-night espresso with old kitchen friends.`,
+      (city) =>
+        `Twelve hours on my feet in ${city}, thinking nobody noticed the extra time I spent on the stock, and then a grandmother walked into the kitchen just to hug me. Keeping that memory forever.`,
+    ],
+    image: DISH_MEDIA_POOL[0],
   },
   {
     communityId: 'grp-brigade',
     communityName: 'c/brigade-operations',
     category: 'Job Posting',
-    titlePrefix: 'Brigade Opening',
-    dishes: [
-      'Hiring Sous Chef — Luxury Hotel All-Day & Grill Pass',
-      'Pastry Chef de Partie Needed for Boutique Bakery',
-      'Executive Head Chef — New Mediterranean Opening',
-      'Private Family Chef — Full-Time Relocation Included',
-      'Chef de Partie (Sauce & Roast) — Michelin Brigade',
-      'Culinary R&D Chef — Multi-Concept Hospitality Group',
+    titles: [
+      'Hiring a warm, steady Sous Chef—two real days off and zero yelling in our kitchen',
+      'Looking for an early-morning Pastry Cook who loves real butter and kind teammates',
+      'Opening a small neighborhood bistro and searching for a Head Chef who loves mentoring',
+      'Private family chef role—respectful household, fair hours, relocation covered',
+      'Need a calm Chef de Partie for our roast & sauce station—real work-life balance',
     ],
-    bodyPattern: (dish, city, idx) =>
-      `Verified kitchen brigade opening in ${city} (Req #${idx + 200}). Seeking disciplined station leaders with HACCP certification, strong food-cost discipline, and calm mentoring attitude on the pass.`,
+    bodies: [
+      (city) =>
+        `We are building a kitchen in ${city} where cooks actually want to stay for years—proper family meals, schedules posted two weeks early, and respect for every station. Message me if you know someone great.`,
+      (city) =>
+        `Growing our small brigade in ${city} and looking for steady hands and a good heart on the line. Always happy to talk chef-to-chef in private chat first.`,
+    ],
   },
 ];
 
@@ -691,7 +694,8 @@ function generateCommunitySeedPosts(count = COMMUNITY_SEED_POST_COUNT): Communit
 
   for (let i = 0; i < count; i++) {
     const tpl = COMMUNITY_FEED_TEMPLATES[i % tLen];
-    const dish = tpl.dishes[Math.floor(i / tLen) % tpl.dishes.length];
+    const titleIdx = Math.floor(i / tLen) % tpl.titles.length;
+    const bodyFn = tpl.bodies[Math.floor(i / tLen) % tpl.bodies.length];
     const chefIdx = (i * 199) % SCALE_CHEF_CAPACITY;
     const chef = millionChefDirectory.materialize(chefIdx, false);
     const hoursAgo = Math.floor(i / 4) + 1;
@@ -701,8 +705,6 @@ function generateCommunitySeedPosts(count = COMMUNITY_SEED_POST_COUNT): Communit
         : hoursAgo < 168
         ? `${Math.floor(hoursAgo / 24)}d ago`
         : `${Math.floor(hoursAgo / 168)}w ago`;
-
-    const suffix = i >= tLen * tpl.dishes.length ? ` · Edition ${Math.floor(i / tLen) + 1}` : '';
 
     posts.push({
       id: `comm-post-${(i + 1).toString().padStart(4, '0')}`,
@@ -716,8 +718,8 @@ function generateCommunitySeedPosts(count = COMMUNITY_SEED_POST_COUNT): Communit
       authorAvatar: chef.avatar,
       city: `${chef.city}, ${chef.country}`,
       category: tpl.category,
-      title: `${tpl.titlePrefix}: ${dish}${suffix}`,
-      body: tpl.bodyPattern(dish, chef.city, i),
+      title: tpl.titles[titleIdx],
+      body: bodyFn(chef.city),
       image: tpl.image,
       externalUrl:
         tpl.category === 'Job Posting' ? 'https://www.linkedin.com/jobs/' : undefined,

@@ -24,15 +24,22 @@ const DB_FILE = resolveDataFilePath('chefs-db.json');
 
 const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '..', 'firebase-applet-config.json');
 let FIREBASE_PROJECT_ID = '';
+let FIREBASE_API_KEY = '';
 try {
   if (fs.existsSync(FIREBASE_CONFIG_FILE)) {
     const parsedCfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
       projectId?: string;
+      apiKey?: string;
     };
     FIREBASE_PROJECT_ID = typeof parsedCfg.projectId === 'string' ? parsedCfg.projectId.trim() : '';
+    FIREBASE_API_KEY = typeof parsedCfg.apiKey === 'string' ? parsedCfg.apiKey.trim() : '';
   }
 } catch {
   FIREBASE_PROJECT_ID = '';
+  FIREBASE_API_KEY = '';
+}
+if (!FIREBASE_API_KEY && process.env.FIREBASE_WEB_API_KEY) {
+  FIREBASE_API_KEY = process.env.FIREBASE_WEB_API_KEY.trim();
 }
 
 const SESSION_SECRET = getSharedServerSecret(FIREBASE_PROJECT_ID);
@@ -42,7 +49,18 @@ const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
-const DEFAULT_CHEF_AVATAR = '/src/assets/images/chef_portrait_julian_1795764960922.jpg';
+const DEFAULT_CHEF_AVATAR = '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg';
+
+const LEGACY_AVATAR_UPGRADES: Record<string, string> = {
+  '/src/assets/images/chef_portrait_julian_1795764960922.jpg':
+    '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
+  '/src/assets/images/chef_portrait_nadia_1795764962718.jpg':
+    '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
+  '/src/assets/images/chef_portrait_marco_1795764962602.jpg':
+    '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
+  '/src/assets/images/chef_portrait_hana_1795764964337.jpg':
+    '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
+};
 
 const SEED_CHEFS: Chef[] = [
   {
@@ -50,19 +68,20 @@ const SEED_CHEFS: Chef[] = [
     name: 'Julian Moreau',
     email: 'julian.moreau@atelier-lyon.fr',
     phone: '+33 6 48 29 13 04',
-    currentWorkplace: 'Maison Moreau Dining Collective (Executive Chef)',
-    title: 'Executive Private Chef & Wood-Fire Specialist',
+    currentWorkplace: 'Maison Moreau, Lyon',
+    title: 'Head Chef & Wood-Fire Cook',
     city: 'Lyon',
     country: 'France',
-    avatar: '/src/assets/images/chef_portrait_julian_1795764960922.jpg',
+    avatar: '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
     cuisines: ['French Fine Dining', 'Mediterranean', 'Wood-Fire Grill'],
     experienceYears: 14,
     verified: true,
     emailVerified: true,
+    profileCompleted: true,
     emailVerifiedAt: '2026-11-20T09:00:00.000Z',
     registeredAt: '2026-11-20T09:00:00.000Z',
     lastLoginAt: '2026-11-27T18:00:00.000Z',
-    bio: 'Trained across Lyon, Marseille, and Geneva, Chef Julian crafts seasonal tasting menus and shares fermentation, wood-fire, and kitchen operations insights with chefs worldwide.',
+    bio: 'Grew up helping my grandmother trim artichokes in Lyon. Fourteen years on the line later, I still love nothing more than a wood fire, good butter, and cooking for a full room.',
     languages: ['French', 'English'],
   },
   {
@@ -70,19 +89,20 @@ const SEED_CHEFS: Chef[] = [
     name: 'Nadia Al-Sabah',
     email: 'nadia@alsabah-patisserie.ae',
     phone: '+971 50 742 8810',
-    currentWorkplace: 'Al-Sabah Patisserie Lab, DIFC Dubai',
-    title: 'Artisanal Pastry Chef & Levantine Dessert Architect',
+    currentWorkplace: 'Al-Sabah Bakery & Patisserie, Dubai',
+    title: 'Head Pastry Chef',
     city: 'Dubai',
     country: 'UAE',
-    avatar: '/src/assets/images/chef_portrait_nadia_1795764962718.jpg',
+    avatar: '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
     cuisines: ['Pastry & Patisserie', 'Levantine & Middle Eastern', 'French Fine Dining'],
     experienceYears: 11,
     verified: true,
     emailVerified: true,
+    profileCompleted: true,
     emailVerifiedAt: '2026-11-21T10:30:00.000Z',
     registeredAt: '2026-11-21T10:30:00.000Z',
     lastLoginAt: '2026-11-27T17:15:00.000Z',
-    bio: 'Parisian-trained pastry director fusing classical French viennoiserie and plated desserts with Damascus rose, Iranian pistachio, and cardamom.',
+    bio: 'Up at 4:30 every morning with flour on my apron. Baking croissants and cardamom brioche with pistachio and rosewater is my favourite part of the day.',
     languages: ['Arabic', 'English', 'French'],
   },
   {
@@ -90,19 +110,20 @@ const SEED_CHEFS: Chef[] = [
     name: 'Marco Bellini',
     email: 'marco.bellini@atelier-pasta.uk',
     phone: '+44 7700 900 412',
-    currentWorkplace: 'Bellini Pasta Studio, Mayfair London',
-    title: 'Master Pastaia & Coastal Italian Chef',
+    currentWorkplace: 'Trattoria Bellini, London',
+    title: 'Pasta Chef & Kitchen Owner',
     city: 'London',
     country: 'UK',
-    avatar: '/src/assets/images/chef_portrait_marco_1795764962602.jpg',
+    avatar: '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
     cuisines: ['Italian', 'Coastal Seafood', 'Handmade Pasta'],
     experienceYears: 16,
     verified: true,
     emailVerified: true,
+    profileCompleted: true,
     emailVerifiedAt: '2026-11-22T12:00:00.000Z',
     registeredAt: '2026-11-22T12:00:00.000Z',
     lastLoginAt: '2026-11-26T20:10:00.000Z',
-    bio: 'Former Bologna trattoria head chef specializing in 40-yolk hand-rolled tagliolini, aged Parmigiano sauces, and coastal Mediterranean crudo.',
+    bio: 'Sixteen years rolling fresh pasta by hand from Bologna to London. Always happy to swap dough hydration notes or talk late-night staff meal ideas.',
     languages: ['Italian', 'English'],
   },
   {
@@ -110,22 +131,51 @@ const SEED_CHEFS: Chef[] = [
     name: 'Hana Takahashi',
     email: 'hana.t@kuro-kitchen.sa',
     phone: '+966 55 319 4402',
-    currentWorkplace: 'Kuro Kaiseki & Grill, Riyadh',
-    title: 'Contemporary Japanese & Pan-Asian Executive Chef',
+    currentWorkplace: 'Kuro Grill, Riyadh',
+    title: 'Executive Chef',
     city: 'Riyadh',
     country: 'Saudi Arabia',
-    avatar: '/src/assets/images/chef_portrait_hana_1795764964337.jpg',
+    avatar: '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
     cuisines: ['Pan-Asian', 'Modern Kaiseki', 'Robata Grill'],
     experienceYears: 12,
     verified: true,
     emailVerified: true,
+    profileCompleted: true,
     emailVerifiedAt: '2026-11-23T08:45:00.000Z',
     registeredAt: '2026-11-23T08:45:00.000Z',
     lastLoginAt: '2026-11-27T14:20:00.000Z',
-    bio: 'Kyoto-born culinary director combining dashi precision and binchotan grill mastery with regional Red Sea seafood and seasonal botanicals.',
+    bio: 'Born in Kyoto, now running an open charcoal grill in Riyadh. Obsessed with clean dashi, patient prep, and building a calm kitchen where young cooks actually enjoy coming to work.',
     languages: ['Japanese', 'English', 'Arabic'],
   },
 ];
+
+export function isChefProfileComplete(chef: Partial<Chef> | null | undefined): boolean {
+  if (!chef) return false;
+  if (chef.profileCompleted === false) return false;
+  const name = typeof chef.name === 'string' ? chef.name.trim() : '';
+  const phone = typeof chef.phone === 'string' ? chef.phone.trim() : '';
+  const digits = phone.replace(/\D/g, '');
+  const workplace = typeof chef.currentWorkplace === 'string' ? chef.currentWorkplace.trim() : '';
+  const title = typeof chef.title === 'string' ? chef.title.trim() : '';
+  const city = typeof chef.city === 'string' ? chef.city.trim() : '';
+  const country = typeof chef.country === 'string' ? chef.country.trim() : '';
+  const expYears = Number(chef.experienceYears);
+  const cuisines = Array.isArray(chef.cuisines) ? chef.cuisines.filter(Boolean) : [];
+  const avatar = typeof chef.avatar === 'string' ? chef.avatar.trim() : '';
+  return (
+    name.length >= 2 &&
+    digits.length >= 7 &&
+    digits.length <= 15 &&
+    workplace.length >= 2 &&
+    title.length >= 2 &&
+    city.length >= 2 &&
+    country.length >= 2 &&
+    Number.isFinite(expYears) &&
+    expYears >= 1 &&
+    cuisines.length > 0 &&
+    avatar.length > 0
+  );
+}
 
 function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean } {
   let changed = false;
@@ -150,18 +200,29 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
           }
           return c;
         })
-      : ['International'];
+      : [];
     let nextAvatar = chef.avatar;
-    if (nextAvatar && /tarek/i.test(nextAvatar)) {
+    if (nextAvatar && LEGACY_AVATAR_UPGRADES[nextAvatar]) {
+      changed = true;
+      nextAvatar = LEGACY_AVATAR_UPGRADES[nextAvatar];
+    } else if (nextAvatar && /tarek/i.test(nextAvatar)) {
       changed = true;
       nextAvatar = DEFAULT_CHEF_AVATAR;
     }
-    let nextBio = chef.bio || '';
-    if (/google sign-in/i.test(nextBio)) {
+    const nextProfileCompleted = isChefProfileComplete({
+      ...chef,
+      cuisines: nextCuisines,
+      avatar: nextAvatar,
+    });
+    if (chef.profileCompleted !== nextProfileCompleted) {
       changed = true;
-      nextBio = nextBio.replace(/via Google Sign-In/gi, 'via Email OTP');
     }
-    cleaned.push({ ...chef, cuisines: nextCuisines, avatar: nextAvatar, bio: nextBio });
+    cleaned.push({
+      ...chef,
+      cuisines: nextCuisines,
+      avatar: nextAvatar,
+      profileCompleted: nextProfileCompleted,
+    });
   }
   return { cleaned, changed };
 }
@@ -513,7 +574,7 @@ export function getSmtpDiagnostics() {
   const isGmail = cfg.host.toLowerCase().includes('gmail');
   return {
     configured: Boolean(cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass)),
-    provider: cfg.resendApiKey ? 'resend' : cfg.host && cfg.user && cfg.pass ? 'smtp' : 'instant-otp',
+    provider: cfg.resendApiKey ? 'resend' : cfg.host && cfg.user && cfg.pass ? 'smtp' : 'unconfigured',
     host: cfg.host || null,
     port: cfg.port,
     userSet: Boolean(cfg.user),
@@ -529,18 +590,14 @@ export async function sendTransactionalOtpEmail(params: {
   otp: string;
   actionLabel: string;
   subjectPrefix?: string;
-  requireEmailDeliveryInProd?: boolean;
 }): Promise<{
-  deliveryMode: 'smtp' | 'preview';
-  previewOtp?: string;
-  smtpWarning?: string;
+  deliveryMode: 'smtp';
 }> {
   const {
     toEmail,
     otp,
     actionLabel,
     subjectPrefix = 'Chefsbook Verification Code',
-    requireEmailDeliveryInProd = false,
   } = params;
   const { resendApiKey, host, port, user, pass, from } = getSmtpConfig();
 
@@ -552,78 +609,47 @@ export async function sendTransactionalOtpEmail(params: {
         <p style="color:#64748b;font-size:12px;">Valid for 10 minutes.</p>
       </div>`;
 
-  // 1. Prefer Resend HTTPS email API if RESEND_API_KEY is configured (ideal for Vercel serverless)
+  // 1. Send via Resend HTTPS API if RESEND_API_KEY is configured
   if (resendApiKey) {
-    try {
-      const resendRes = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from,
-          to: [toEmail],
-          subject: `${subjectPrefix}: ${otp}`,
-          text: textBody,
-          html: htmlBody,
-        }),
-      });
-      if (resendRes.ok) {
-        return {
-          deliveryMode: 'smtp',
-          previewOtp: undefined,
-          smtpWarning: undefined,
-        };
-      }
-      const errText = await resendRes.text().catch(() => '');
-      console.error('[Resend OTP Error]', resendRes.status, errText.slice(0, 180));
-      if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
-        throw new Error(`Email service returned HTTP ${resendRes.status}.`);
-      }
-      if (!host || !user || !pass) {
-        return {
-          deliveryMode: 'preview',
-          previewOtp: otp,
-          smtpWarning:
-            'Inbox email delivery could not complete right now. Use the instant 6-digit verification code below to continue.',
-        };
-      }
-    } catch (err) {
-      if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production' && (!host || !user || !pass)) {
-        throw err;
-      }
-      console.error('[Resend OTP Error]', err instanceof Error ? err.message : err);
-      if (!host || !user || !pass) {
-        return {
-          deliveryMode: 'preview',
-          previewOtp: otp,
-          smtpWarning:
-            'Inbox email delivery could not complete right now. Use the instant 6-digit verification code below to continue.',
-        };
-      }
+    const resendRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [toEmail],
+        subject: `${subjectPrefix}: ${otp}`,
+        text: textBody,
+        html: htmlBody,
+      }),
+    });
+    if (resendRes.ok) {
+      return { deliveryMode: 'smtp' };
     }
-  }
-
-  // 2. If SMTP credentials are not configured yet on the host
-  if (!host || !user || !pass) {
-    if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
+    const errText = await resendRes.text().catch(() => '');
+    console.error('[Resend OTP Error]', resendRes.status, errText.slice(0, 180));
+    if (!host || !user || !pass) {
       throw new Error(
-        'Admin password reset requires SMTP_USER + SMTP_PASS (or RESEND_API_KEY) configured in server environment variables.'
+        `Email delivery failed via Resend (HTTP ${resendRes.status}). Check RESEND_API_KEY and RESEND_FROM in your Vercel Project Environment Variables.`
       );
     }
-    const missingHint =
-      user && pass && !host
-        ? 'SMTP_HOST is needed for custom email domains. Using instant verification code below so you can sign in right away.'
-        : 'Inbox email delivery is not configured on this deployment yet. Use the instant 6-digit verification code below to continue.';
-    return {
-      deliveryMode: 'preview',
-      previewOtp: otp,
-      smtpWarning: process.env.NODE_ENV === 'production' ? missingHint : undefined,
-    };
   }
 
-  // 3. Deliver real transactional OTP email via SMTP
+  // 2. Require valid SMTP configuration when Resend is not set
+  if (!host || !user || !pass) {
+    if (user && pass && !host) {
+      throw new Error(
+        'SMTP_HOST is required for non-Gmail addresses. Add SMTP_HOST (plus SMTP_USER and SMTP_PASS) in Vercel → Project → Settings → Environment Variables, then redeploy.'
+      );
+    }
+    throw new Error(
+      'Email OTP requires SMTP_USER and SMTP_PASS (or RESEND_API_KEY) in Vercel → Project → Settings → Environment Variables. Add them and redeploy so codes are sent to your inbox.'
+    );
+  }
+
+  // 3. Deliver real transactional OTP email directly to inbox via SMTP
   try {
     const transporter = nodemailer.createTransport({
       host,
@@ -640,31 +666,22 @@ export async function sendTransactionalOtpEmail(params: {
       html: htmlBody,
     });
 
-    return {
-      deliveryMode: 'smtp',
-      previewOtp: undefined,
-      smtpWarning: undefined,
-    };
+    return { deliveryMode: 'smtp' };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'SMTP delivery failed';
     console.error('[SMTP OTP Error]', rawMsg);
-    if (requireEmailDeliveryInProd && process.env.NODE_ENV === 'production') {
-      throw err;
-    }
     const isBadLogin =
       rawMsg.includes('535') || rawMsg.includes('Username and Password');
     const isGmail = host.toLowerCase().includes('gmail');
     const looksLikeAppPass = /^[a-z]{16}$/i.test(pass);
-    const friendlyReason = isBadLogin && isGmail
-      ? !looksLikeAppPass
-        ? `SMTP_PASS has ${pass.length} characters instead of a 16-letter Google App Password.`
-        : `Gmail rejected the App Password for ${user}.`
-      : `Inbox email delivery was temporarily unavailable (${rawMsg.slice(0, 100)}).`;
-    return {
-      deliveryMode: 'preview',
-      previewOtp: otp,
-      smtpWarning: `${friendlyReason} Use the instant 6-digit verification code below to continue.`,
-    };
+    if (isBadLogin && isGmail) {
+      throw new Error(
+        !looksLikeAppPass
+          ? `Gmail rejected SMTP_PASS (${pass.length} characters). Create a 16-letter Google App Password at myaccount.google.com/apppasswords and save it as SMTP_PASS in Vercel Environment Variables.`
+          : `Gmail rejected the App Password for ${user}. Generate a fresh 16-letter App Password on that exact Gmail account and update SMTP_PASS in Vercel Environment Variables.`
+      );
+    }
+    throw new Error(`Could not send verification email (${rawMsg.slice(0, 140)}).`);
   }
 }
 
@@ -776,9 +793,7 @@ export async function issueEmailOtp(params: {
       ok: true;
       email: string;
       expiresInSeconds: number;
-      deliveryMode: 'smtp' | 'preview';
-      previewOtp?: string;
-      smtpWarning?: string;
+      deliveryMode: 'smtp';
       otpToken: string;
     }
   | { ok: false; status: number; error: string }
@@ -848,8 +863,6 @@ export async function issueEmailOtp(params: {
       email,
       expiresInSeconds: OTP_TTL_MS / 1000,
       deliveryMode: delivery.deliveryMode,
-      previewOtp: delivery.previewOtp,
-      smtpWarning: delivery.smtpWarning,
       otpToken,
     };
   } catch (err) {
@@ -857,8 +870,8 @@ export async function issueEmailOtp(params: {
     const errMsg = err instanceof Error ? err.message : 'Failed to send verification email.';
     return {
       ok: false,
-      status: errMsg.includes('SMTP_USER') ? 503 : 502,
-      error: errMsg.includes('SMTP_USER') ? errMsg : `Failed to send verification email: ${errMsg}`,
+      status: errMsg.includes('Environment Variables') ? 503 : 502,
+      error: errMsg,
     };
   }
 }
@@ -872,12 +885,16 @@ export function createSessionToken(
   const compactAvatar =
     chef.avatar && !chef.avatar.startsWith('data:') && chef.avatar.length <= 320
       ? chef.avatar
-      : DEFAULT_CHEF_AVATAR;
+      : chef.avatar
+      ? DEFAULT_CHEF_AVATAR
+      : '';
+  const profileCompleted = isChefProfileComplete(chef);
   const payload = Buffer.from(
     JSON.stringify({
       chefId: chef.id,
       email: chef.email,
       name: chef.name,
+      phone: chef.phone || '',
       title: chef.title,
       workplace: chef.currentWorkplace,
       city: chef.city,
@@ -886,6 +903,7 @@ export function createSessionToken(
       cuisines: chef.cuisines.slice(0, 6),
       expYears: chef.experienceYears,
       verified: chef.verified,
+      profileCompleted,
       exp,
       remembered,
     })
@@ -912,6 +930,7 @@ export function verifySessionTokenWithMeta(
       chefId?: string;
       email?: string;
       name?: string;
+      phone?: string;
       title?: string;
       workplace?: string;
       city?: string;
@@ -920,38 +939,47 @@ export function verifySessionTokenWithMeta(
       cuisines?: string[];
       expYears?: number;
       verified?: boolean;
+      profileCompleted?: boolean;
       exp?: number;
       remembered?: boolean;
     };
     if (!parsed.chefId || !parsed.exp || Date.now() > parsed.exp) return null;
     const found = findChefById(parsed.chefId) || (parsed.email ? findChefByEmail(parsed.email) : undefined);
     if (found) {
-      return { chef: found, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
+      const normalizedChef: Chef = {
+        ...found,
+        profileCompleted: isChefProfileComplete(found),
+      };
+      return { chef: normalizedChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
     }
     // Serverless cold-start fallback: reconstruct verified Chef from HMAC-signed session token
     if (parsed.email && parsed.name) {
       const nowIso = new Date().toISOString();
+      const restoredCompleted = parsed.profileCompleted !== false;
       const restoredChef: Chef = {
         id: parsed.chefId,
         name: parsed.name,
         email: parsed.email,
-        phone: '',
-        currentWorkplace: parsed.workplace || 'Independent Culinary Studio',
-        title: parsed.title || 'Executive Chef',
-        city: parsed.city || 'Global',
-        country: parsed.country || 'International',
-        avatar: parsed.avatar || DEFAULT_CHEF_AVATAR,
+        phone: parsed.phone || '',
+        currentWorkplace: parsed.workplace || (restoredCompleted ? 'Independent Kitchen' : ''),
+        title: parsed.title || (restoredCompleted ? 'Chef' : ''),
+        city: parsed.city || (restoredCompleted ? 'Global' : ''),
+        country: parsed.country || (restoredCompleted ? 'International' : ''),
+        avatar: parsed.avatar || (restoredCompleted ? DEFAULT_CHEF_AVATAR : ''),
         cuisines:
           Array.isArray(parsed.cuisines) && parsed.cuisines.length > 0
             ? parsed.cuisines
-            : ['International'],
-        experienceYears: typeof parsed.expYears === 'number' ? parsed.expYears : 5,
-        verified: Boolean(parsed.verified ?? true),
+            : restoredCompleted
+            ? ['International']
+            : [],
+        experienceYears: typeof parsed.expYears === 'number' ? parsed.expYears : restoredCompleted ? 5 : 0,
+        verified: Boolean(parsed.verified ?? restoredCompleted),
         emailVerified: true,
+        profileCompleted: restoredCompleted,
         emailVerifiedAt: nowIso,
         registeredAt: nowIso,
         lastLoginAt: nowIso,
-        bio: `Chef ${parsed.name} verified on Chefsbook.`,
+        bio: restoredCompleted ? `Chef ${parsed.name} on Chefsbook.` : '',
         languages: ['English'],
       };
       return { chef: restoredChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
@@ -1075,6 +1103,7 @@ export function verifyEmailOtpAndAuthenticate(params: {
       experienceYears: record.registrationData.experienceYears,
       verified: true,
       emailVerified: true,
+      profileCompleted: true,
       emailVerifiedAt: nowIso,
       registeredAt: nowIso,
       lastLoginAt: nowIso,
@@ -1097,6 +1126,7 @@ export function verifyEmailOtpAndAuthenticate(params: {
     const updatedChef: Chef = {
       ...existing,
       emailVerified: true,
+      profileCompleted: isChefProfileComplete(existing),
       emailVerifiedAt: existing.emailVerifiedAt || nowIso,
       lastLoginAt: nowIso,
     };
@@ -1116,6 +1146,206 @@ export function verifyEmailOtpAndAuthenticate(params: {
     status: 404,
     error:
       'No registered chef profile found for this email. Please complete the full Join as a Chef registration form first.',
+  };
+}
+
+export async function authenticateWithFirebaseGoogle(params: {
+  idToken: unknown;
+  rememberFor30Days?: boolean;
+}): Promise<
+  | {
+      ok: true;
+      chef: Chef;
+      token: string;
+      exp: number;
+      remembered: boolean;
+      requiresProfileCompletion: boolean;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const idToken = typeof params.idToken === 'string' ? params.idToken.trim() : '';
+  if (!idToken || idToken.length < 40 || idToken.length > 8192) {
+    return { ok: false, status: 401, error: 'Invalid or missing Google sign-in token.' };
+  }
+  if (!FIREBASE_API_KEY) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Firebase Google authentication is not configured on this server.',
+    };
+  }
+
+  try {
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+
+    if (!lookupRes.ok) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Could not verify your Google sign-in session. Please try signing in again.',
+      };
+    }
+
+    const data = (await lookupRes.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        photoUrl?: string;
+      }>;
+    };
+
+    const verifiedUser = Array.isArray(data.users) ? data.users[0] : undefined;
+    const email = normalizeEmail(verifiedUser?.email);
+    if (!verifiedUser || !isValidEmail(email)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Google did not return a verified email address for this account.',
+      };
+    }
+
+    const rememberFor30Days = Boolean(params.rememberFor30Days);
+    const nowIso = new Date().toISOString();
+    const existing = findChefByEmail(email);
+
+    if (existing) {
+      const completed = isChefProfileComplete(existing);
+      const updatedChef: Chef = {
+        ...existing,
+        emailVerified: true,
+        profileCompleted: completed,
+        emailVerifiedAt: existing.emailVerifiedAt || nowIso,
+        lastLoginAt: nowIso,
+      };
+      saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
+      const session = createSessionToken(updatedChef, rememberFor30Days);
+      return {
+        ok: true,
+        chef: updatedChef,
+        token: session.token,
+        exp: session.exp,
+        remembered: session.remembered,
+        requiresProfileCompletion: !completed,
+      };
+    }
+
+    const displayName =
+      typeof verifiedUser.displayName === 'string' && verifiedUser.displayName.trim().length >= 2
+        ? verifiedUser.displayName.replace(/\s+/g, ' ').trim().slice(0, 80)
+        : email.split('@')[0] || 'Chef';
+    const safeGooglePhoto = sanitizeAvatarUrl(verifiedUser.photoUrl) || '';
+
+    const pendingChef: Chef = {
+      id: `chef-g-${Date.now()}`,
+      name: displayName,
+      email,
+      phone: '',
+      currentWorkplace: '',
+      title: '',
+      city: '',
+      country: '',
+      avatar: safeGooglePhoto,
+      cuisines: [],
+      experienceYears: 0,
+      verified: false,
+      emailVerified: true,
+      profileCompleted: false,
+      emailVerifiedAt: nowIso,
+      registeredAt: nowIso,
+      lastLoginAt: nowIso,
+      bio: '',
+      languages: ['English'],
+    };
+
+    saveDb([pendingChef, ...chefsDb]);
+    const session = createSessionToken(pendingChef, rememberFor30Days);
+    return {
+      ok: true,
+      chef: pendingChef,
+      token: session.token,
+      exp: session.exp,
+      remembered: session.remembered,
+      requiresProfileCompletion: true,
+    };
+  } catch (err) {
+    console.error('[Google Auth Error]', err instanceof Error ? err.message : err);
+    return {
+      ok: false,
+      status: 502,
+      error: 'Unable to reach Google authentication right now. Please try again.',
+    };
+  }
+}
+
+export function completeChefProfileInDb(params: {
+  chef: Chef;
+  body: Record<string, unknown>;
+  rememberFor30Days?: boolean;
+}):
+  | { ok: true; chef: Chef; token: string; exp: number; remembered: boolean }
+  | { ok: false; status: number; error: string } {
+  const lockedEmail = normalizeEmail(params.chef.email);
+  if (!isValidEmail(lockedEmail)) {
+    return { ok: false, status: 400, error: 'Authenticated account email is invalid.' };
+  }
+
+  // Always enforce the authenticated chef's verified email server-side
+  const validation = validateRegistrationPayload({
+    ...params.body,
+    email: lockedEmail,
+  });
+  if (!validation.ok) {
+    return { ok: false, status: 400, error: validation.error };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existing = findChefById(params.chef.id) || findChefByEmail(lockedEmail);
+
+  const completedChef: Chef = {
+    id: existing?.id || params.chef.id,
+    name: validation.data.name,
+    email: lockedEmail,
+    phone: validation.data.phone,
+    currentWorkplace: validation.data.currentWorkplace,
+    title: validation.data.title,
+    city: validation.data.city,
+    country: validation.data.country,
+    avatar: validation.data.avatar,
+    cuisines: validation.data.cuisines,
+    experienceYears: validation.data.experienceYears,
+    verified: true,
+    emailVerified: true,
+    profileCompleted: true,
+    emailVerifiedAt: existing?.emailVerifiedAt || nowIso,
+    registeredAt: existing?.registeredAt || nowIso,
+    lastLoginAt: nowIso,
+    bio: validation.data.bio,
+    languages: existing?.languages?.length ? existing.languages : ['English'],
+  };
+
+  if (existing && chefsById.has(existing.id)) {
+    saveDb(chefsDb.map((c) => (c.id === existing.id ? completedChef : c)));
+  } else {
+    saveDb([completedChef, ...chefsDb]);
+  }
+
+  const session = createSessionToken(completedChef, Boolean(params.rememberFor30Days));
+  return {
+    ok: true,
+    chef: completedChef,
+    token: session.token,
+    exp: session.exp,
+    remembered: session.remembered,
   };
 }
 
@@ -1144,6 +1374,7 @@ export function createChefRecordInDb(
     experienceYears: validation.data.experienceYears,
     verified: false,
     emailVerified: false,
+    profileCompleted: true,
     registeredAt: nowIso,
     bio: validation.data.bio,
     languages: ['English'],

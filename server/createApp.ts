@@ -3,12 +3,15 @@ import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from '../src/types.ts';
 import {
+  authenticateWithFirebaseGoogle,
+  completeChefProfileInDb,
   createChefRecordInDb,
   getAllChefsAdmin,
   getPublicChefs,
   getRegisteredChefCount,
   getSmtpDiagnostics,
   getSmtpStatus,
+  isChefProfileComplete,
   issueEmailOtp,
   queryChefsPaginated,
   REMEMBER_SESSION_MAX_AGE_SEC,
@@ -668,8 +671,6 @@ export function createApiApp(): express.Express {
       email: result.email,
       expiresInSeconds: result.expiresInSeconds,
       deliveryMode: result.deliveryMode,
-      previewOtp: result.previewOtp,
-      smtpWarning: result.smtpWarning,
       otpToken: result.otpToken,
       smtpConfigured: getSmtpStatus(),
     });
@@ -700,11 +701,52 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Google Sign-In disabled — Email ID + full form + Email OTP authentication only
-  app.post('/api/auth/google', (_req, res) => {
-    res.status(403).json({
-      error:
-        'Google Sign-In is disabled. Please complete the full chef registration form and sign in with Email OTP.',
+  // Auth: Sign in with Google (Firebase ID token verified server-side); new accounts must complete profile pop-up
+  app.post('/api/auth/google', async (req, res) => {
+    const rememberMe = Boolean(req.body?.rememberMe ?? true);
+    const result = await authenticateWithFirebaseGoogle({
+      idToken: req.body?.idToken,
+      rememberFor30Days: rememberMe,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token, result.remembered);
+    res.json({
+      token: result.token,
+      chef: result.chef,
+      chefs: getPublicChefs(36),
+      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+      rememberedUntil: result.remembered ? result.exp : null,
+      requiresProfileCompletion: result.requiresProfileCompletion,
+    });
+  });
+
+  // Auth: Complete mandatory chef registration details for Google-authenticated chefs
+  app.post('/api/auth/complete-profile', (req, res) => {
+    const authChef = extractBearerChef(req);
+    if (!authChef) {
+      res.status(401).json({ error: 'Authentication required. Please sign in first.' });
+      return;
+    }
+    const rememberMe = Boolean(req.body?.rememberMe ?? true);
+    const result = completeChefProfileInDb({
+      chef: authChef,
+      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+      rememberFor30Days: rememberMe,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token, result.remembered);
+    res.json({
+      token: result.token,
+      chef: result.chef,
+      chefs: getPublicChefs(36),
+      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+      rememberedUntil: result.remembered ? result.exp : null,
     });
   });
 
@@ -808,6 +850,10 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required to publish community posts.' });
       return;
     }
+    if (!isChefProfileComplete(chef)) {
+      res.status(403).json({ error: 'Please complete your chef registration profile first.' });
+      return;
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const title = cleanText(body.title, 180);
     const textBody = cleanText(body.body, 2500);
@@ -859,6 +905,10 @@ export function createApiApp(): express.Express {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isChefProfileComplete(chef)) {
+      res.status(403).json({ error: 'Please complete your chef registration profile first.' });
       return;
     }
     const postId = cleanText(req.params.id, 80);
@@ -922,8 +972,6 @@ export function createApiApp(): express.Express {
       email: result.email,
       expiresInSeconds: result.expiresInSeconds,
       deliveryMode: result.deliveryMode,
-      previewOtp: result.previewOtp,
-      smtpWarning: result.smtpWarning,
     });
   });
 

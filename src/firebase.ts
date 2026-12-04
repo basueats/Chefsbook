@@ -1,11 +1,13 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, signOut } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 
@@ -75,6 +77,41 @@ async function testConnection() {
   }
 }
 void testConnection();
+
+export async function signInChefWithGoogle(): Promise<{
+  idToken: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+}> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const idToken = await result.user.getIdToken(true);
+    return {
+      idToken,
+      email: result.user.email || '',
+      displayName: result.user.displayName || '',
+      photoURL: result.user.photoURL || '',
+    };
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google sign-in popup was closed before finishing. Please try again.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error('Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.');
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        `This domain (${window.location.hostname}) is not yet added to Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains, or sign in with Email OTP below.`
+      );
+    }
+    throw new Error(
+      err instanceof Error ? err.message : 'Google sign-in could not be completed. Please try again.'
+    );
+  }
+}
 
 export async function signOutFirebaseChef(): Promise<void> {
   try {

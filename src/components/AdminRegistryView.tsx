@@ -100,9 +100,6 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [resetOtp, setResetOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'preview'>('smtp');
-  const [previewOtpNotice, setPreviewOtpNotice] = useState<string | null>(null);
-  const [smtpWarning, setSmtpWarning] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -172,9 +169,6 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         );
         return;
       }
-      setDeliveryMode(data.deliveryMode === 'smtp' ? 'smtp' : 'preview');
-      setPreviewOtpNotice(typeof data.previewOtp === 'string' ? data.previewOtp : null);
-      setSmtpWarning(typeof data.smtpWarning === 'string' ? data.smtpWarning : null);
       setAuthView('forgot-reset');
       setResetOtp('');
       setCooldownSec(15);
@@ -397,26 +391,12 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 Change Email ID
               </button>
 
-              {deliveryMode === 'smtp' ? (
-                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                  <span>
-                    A 6-digit password reset OTP was sent to <strong>{resetEmail}</strong>.
-                  </span>
-                </div>
-              ) : (
-                previewOtpNotice && (
-                  <div className="p-3 rounded-lg bg-orange-50 border border-orange-200 space-y-1">
-                    {smtpWarning && <p className="text-[11px] text-amber-900">{smtpWarning}</p>}
-                    <p className="text-xs text-slate-700">
-                      Reset OTP for {resetEmail}:{' '}
-                      <span className="font-mono font-bold text-[#C85814] tracking-widest">
-                        {previewOtpNotice}
-                      </span>
-                    </p>
-                  </div>
-                )
-              )}
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>
+                  A 6-digit password reset OTP was emailed to <strong className="break-all">{resetEmail}</strong>. Check your inbox or spam folder.
+                </span>
+              </div>
 
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-slate-700">6-Digit Email OTP *</span>
