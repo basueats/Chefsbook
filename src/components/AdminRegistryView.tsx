@@ -513,8 +513,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             Global Chef Data Registry
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Complete verified records of registered chefs across 64 distributed shards: full name,
-            phone number, OTP-verified email, workplace, title, and timestamps.
+            Complete verified records of real registered chefs: full name, phone number, verified
+            email, workplace, title, and timestamps.
           </p>
         </div>
 
@@ -550,15 +550,15 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       {/* Focused Network Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-slate-500">Global Indexed Chefs</p>
+          <p className="text-xs text-slate-500">Registered Chefs</p>
           <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
             {totalChefsCount.toLocaleString()}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-slate-500">Direct Signups / Verified</p>
+          <p className="text-xs text-slate-500">Verified Accounts</p>
           <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
-            {registeredChefsCount.toLocaleString()} ({emailVerifiedCount.toLocaleString()} OTP)
+            {registeredChefsCount.toLocaleString()} ({emailVerifiedCount.toLocaleString()} verified)
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
@@ -580,32 +580,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-sm font-semibold text-slate-900 tabular-nums">
-              Chef Database Records ({totalChefsCount.toLocaleString()})
+              Registered Chef Records ({registeredChefsCount.toLocaleString()})
             </h2>
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => onAdminQueryChange({ scope: 'registered', page: 1 })}
-                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                  adminScope === 'registered'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Direct Signups ({registeredChefsCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => onAdminQueryChange({ scope: 'all', page: 1 })}
-                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                  adminScope === 'all'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Full Network (1M+)
-              </button>
-            </div>
           </div>
 
           <div className="relative w-full lg:w-80">

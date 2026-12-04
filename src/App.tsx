@@ -31,7 +31,15 @@ import { CategoryHubView } from './components/CategoryHubView';
 import { JobsView } from './components/JobsView';
 import { ChefsView } from './components/ChefsView';
 import { WhatsAppChatView } from './components/WhatsAppChatView';
-import { signOutFirebaseChef } from './firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  fetchRealChefsFromFirestore,
+  fetchUserPostsFromFirestore,
+  saveChefProfileToFirestore,
+  saveUserPostToFirestore,
+  signOutFirebaseChef,
+} from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
 import { CompleteChefProfileModal } from './components/CompleteChefProfileModal';
 
@@ -100,16 +108,16 @@ export default function App() {
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
-    'chefsbook_communities_v5',
+    'chefsbook_communities_v6',
     INITIAL_COMMUNITIES
   );
-  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v4', INITIAL_STORIES);
-  const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v2', []);
+  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v5', INITIAL_STORIES);
+  const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v3', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
-  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v3', INITIAL_JOBS);
+  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v4', INITIAL_JOBS);
   const [threads, setThreads] = usePersistedState<MessageThread[]>(
-    'chefsbook_messages_v4',
+    'chefsbook_messages_v5',
     INITIAL_MESSAGES
   );
 
@@ -241,10 +249,12 @@ export default function App() {
         Array.isArray(incoming.books) && incoming.books.length > 0
           ? incoming.books
           : FALLBACK_EXTERNAL_FEEDS.books,
+      videos: Array.isArray(incoming.videos) ? incoming.videos : [],
       meta: {
         media: incoming.meta?.media || FALLBACK_EXTERNAL_FEEDS.meta.media,
         recipes: incoming.meta?.recipes || FALLBACK_EXTERNAL_FEEDS.meta.recipes,
         books: incoming.meta?.books || FALLBACK_EXTERNAL_FEEDS.meta.books,
+        videos: incoming.meta?.videos,
       },
     };
   }, []);
@@ -297,13 +307,40 @@ export default function App() {
         communityCounts?: Record<string, number>;
       }) => {
         setCommunityFeedPosts((prev) => {
-          if (!append) return data.posts;
+          if (!append) {
+            const qLower = filterState.q.trim().toLowerCase();
+            const matchingLocalUserPosts = userPostsRef.current.filter((up) => {
+              if (filterState.communityId !== 'all' && up.communityId !== filterState.communityId) {
+                return false;
+              }
+              if (qLower) {
+                const hay = `${up.title} ${up.body} ${up.authorName} ${up.authorWorkplace} ${up.city}`.toLowerCase();
+                if (!hay.includes(qLower)) return false;
+              }
+              return true;
+            });
+            const seen = new Set<string>();
+            const merged: CommunityPost[] = [];
+            for (const p of matchingLocalUserPosts) {
+              if (!seen.has(p.id)) {
+                seen.add(p.id);
+                merged.push({ ...p, isUserPost: true });
+              }
+            }
+            for (const p of data.posts) {
+              if (!seen.has(p.id)) {
+                seen.add(p.id);
+                merged.push(p);
+              }
+            }
+            return merged;
+          }
           const existingIds = new Set(prev.map((p) => p.id));
           return [...prev, ...data.posts.filter((p) => !existingIds.has(p.id))];
         });
         setFeedPage(data.page);
-        setFeedTotalAll(data.totalAllPosts);
-        setFeedTotalFiltered(data.total);
+        setFeedTotalAll(Math.max(data.totalAllPosts, userPostsRef.current.length));
+        setFeedTotalFiltered(Math.max(data.total, userPostsRef.current.length));
         setFeedHasMore(data.hasMore);
         setFeedCategoryCounts(data.categoryCounts || {});
         setFeedCommunityCounts(data.communityCounts || {});
@@ -592,6 +629,88 @@ export default function App() {
     };
   }, []);
 
+  // Permanent Cloud Firestore sync & rehydration so real chefs & chef posts survive backend restarts/redeploys
+  useEffect(() => {
+    if (!currentChef || !authToken) return;
+    let cancelled = false;
+
+    const runCloudSync = async () => {
+      if (!auth.currentUser) return;
+
+      if (currentChef.profileCompleted !== false) {
+        saveChefProfileToFirestore(currentChef).catch(() => {});
+      }
+
+      try {
+        const cloudChefs = await fetchRealChefsFromFirestore();
+        if (!cancelled && cloudChefs.length > 0) {
+          setChefs((prev) => {
+            const byKey = new Map<string, Chef>();
+            for (const c of prev) byKey.set(c.id, c);
+            for (const c of cloudChefs) {
+              if (!byKey.has(c.id)) byKey.set(c.id, c);
+            }
+            const merged = Array.from(byKey.values());
+            setTotalChefsCount((prevCount) => Math.max(prevCount, merged.length));
+            return merged;
+          });
+
+          fetch('/api/chefs/sync-cloud', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ chefs: cloudChefs }),
+          }).catch(() => {});
+        }
+      } catch {
+        // ignore if Firestore unavailable
+      }
+
+      try {
+        const cloudPosts = await fetchUserPostsFromFirestore();
+        if (!cancelled && cloudPosts.length > 0) {
+          setUserPosts((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            const additions = cloudPosts.filter((p) => !seen.has(p.id));
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          });
+          setCommunityFeedPosts((prev) => {
+            const seen = new Set<string>();
+            const next: CommunityPost[] = [];
+            for (const p of [...userPostsRef.current, ...cloudPosts]) {
+              if (!seen.has(p.id)) {
+                seen.add(p.id);
+                next.push({ ...p, isUserPost: true });
+              }
+            }
+            for (const p of prev) {
+              if (!seen.has(p.id)) {
+                seen.add(p.id);
+                next.push(p);
+              }
+            }
+            return next;
+          });
+        }
+      } catch {
+        // ignore if Firestore unavailable
+      }
+    };
+
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && !cancelled) {
+        void runCloudSync();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [currentChef, authToken, setUserPosts]);
+
   const handleLogout = async () => {
     setAuthToken(null);
     setCurrentChef(null);
@@ -678,10 +797,17 @@ export default function App() {
   };
 
   const handleCreatePost = async (post: CommunityPost) => {
-    setUserPosts((prev) => [post, ...prev]);
-    setCommunityFeedPosts((prev) => [post, ...prev]);
+    const stampedPost: CommunityPost = { ...post, isUserPost: true };
+    const resetFilter: FeedFilterState = { category: 'All', communityId: 'all', sort: 'new', q: '' };
+    setFeedFilter(resetFilter);
+    setUserPosts((prev) => [stampedPost, ...prev.filter((p) => p.id !== stampedPost.id)]);
+    setCommunityFeedPosts((prev) => [stampedPost, ...prev.filter((p) => p.id !== stampedPost.id)]);
     setFeedTotalAll((prev) => prev + 1);
     setFeedTotalFiltered((prev) => prev + 1);
+
+    // Permanently save chef post in Cloud Firestore so it survives backend restarts and always appears #1
+    saveUserPostToFirestore(stampedPost).catch(() => {});
+
     if (authToken) {
       try {
         const res = await fetch('/api/feed/posts', {
@@ -690,13 +816,13 @@ export default function App() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${authToken}`,
           },
-          body: JSON.stringify(post),
+          body: JSON.stringify(stampedPost),
         });
         if (res.ok) {
-          fetchCommunityFeedPage(1, feedFilter, false);
+          fetchCommunityFeedPage(1, resetFilter, false);
         }
       } catch {
-        // local optimistic state remains
+        // local optimistic state & Firestore write remain
       }
     }
   };

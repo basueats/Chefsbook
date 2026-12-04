@@ -32,27 +32,34 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isAdmin() {
+    function isBootstrappedAdmin() {
       return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         request.auth.token.email == 'basueats@gmail.com' ||
         request.auth.token.email == 'supritamone@gmail.com'
       );
     }
 
-    // Validation Blueprint: ChefPublicProfile (no private email/phone PII)
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprint: ChefPublicProfile (zero private email/phone PII)
     function isValidChefPublic(data) {
       return data.keys().hasAll([
-          'uid', 'name', 'title', 'currentWorkplace', 'city', 'country',
+          'uid', 'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
           'avatar', 'cuisines', 'experienceYears', 'verified', 'bio',
           'languages', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'name', 'title', 'currentWorkplace', 'city', 'country',
+          'uid', 'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
           'avatar', 'cuisines', 'experienceYears', 'verified', 'bio',
           'languages', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
+        data.isPublic is bool && data.isPublic == true &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
         data.currentWorkplace is string && data.currentWorkplace.size() >= 2 && data.currentWorkplace.size() <= 120 &&
@@ -91,10 +98,40 @@ service cloud.firestore {
         data.lastLoginAt is timestamp;
     }
 
-    // Collection 1: Public Chef Profiles (zero PII)
+    // Validation Blueprint: CommunityPostDoc (permanent real chef feed posts)
+    function isValidCommunityPost(data) {
+      return data.keys().hasAll([
+          'id', 'authorUid', 'visibility', 'authorName', 'authorRole', 'authorWorkplace',
+          'authorExperienceYears', 'authorAvatar', 'city', 'category', 'title', 'body',
+          'image', 'externalUrl', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'authorUid', 'visibility', 'authorName', 'authorRole', 'authorWorkplace',
+          'authorExperienceYears', 'authorAvatar', 'city', 'category', 'title', 'body',
+          'image', 'externalUrl', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.authorUid) &&
+        data.visibility == 'public' &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        data.authorRole is string && data.authorRole.size() <= 100 &&
+        data.authorWorkplace is string && data.authorWorkplace.size() <= 120 &&
+        data.authorExperienceYears is number && data.authorExperienceYears >= 1 && data.authorExperienceYears <= 60 &&
+        data.authorAvatar is string && data.authorAvatar.size() <= 500 &&
+        data.city is string && data.city.size() <= 100 &&
+        data.category in ['Recipe', 'Book', 'Menu', 'Cooking Video', 'Photo', 'Job Posting', 'General'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 3000 &&
+        data.image is string && data.image.size() <= 500 &&
+        data.externalUrl is string && data.externalUrl.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection 1: Public Chef Profiles (zero PII; real chefs directory)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
-      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.isPublic == true;
 
       allow create: if isVerifiedUser() &&
         isValidId(uid) &&
@@ -115,7 +152,7 @@ service cloud.firestore {
             isOwner(uid) &&
             incoming().verified == existing().verified &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'title', 'currentWorkplace', 'city', 'country',
+              'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
               'avatar', 'cuisines', 'experienceYears', 'bio', 'languages', 'updatedAt'
             ])
           ) ||
@@ -131,14 +168,14 @@ service cloud.firestore {
     // Collection 2: Private Chef PII (strictly owner or verified admin only)
     match /chefsPrivate/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow list: if isVerifiedUser() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
 
       allow create: if isVerifiedUser() &&
         isValidId(uid) &&
         isValidChefPrivate(incoming()) &&
         incoming().uid == request.auth.uid &&
         uid == request.auth.uid &&
-        incoming().email == request.auth.token.email &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
         incoming().emailVerified == true &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
@@ -164,7 +201,40 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
     }
 
-    // Collection 3: Trusted Admin Role Registry (client writes permanently blocked)
+    // Collection 3: Permanent Chef Community Posts (shown first at top of Feed)
+    match /communityPosts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId);
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidCommunityPost(incoming()) &&
+        incoming().id == postId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidCommunityPost(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().visibility == existing().visibility &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isOwner(existing().authorUid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'body', 'category', 'image', 'externalUrl', 'updatedAt'
+            ])
+          ) ||
+          isAdmin()
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(postId) && (isOwner(existing().authorUid) || isAdmin());
+    }
+
+    // Collection 4: Trusted Admin Role Registry (client writes permanently blocked)
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;

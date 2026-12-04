@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
-  Bookmark,
   Briefcase,
   ChefHat,
   Home,
@@ -13,7 +12,6 @@ import {
   ShieldCheck,
   User,
   Users,
-  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { Chef, CommunityGroup, NavSection } from '../types';
@@ -350,15 +348,6 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
 
               <button
                 type="button"
-                onClick={() => goFeedCategory('Menu')}
-                className="w-full min-h-[44px] flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
-              >
-                <UtensilsCrossed className="w-4 h-4 text-slate-700 shrink-0" />
-                <span>Tasting Menus</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => go('jobs')}
                 className={`w-full min-h-[44px] flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm font-medium cursor-pointer ${
                   activeSection === 'jobs' ? 'bg-slate-100 text-slate-900' : 'text-slate-800 hover:bg-slate-100'
@@ -377,15 +366,6 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               >
                 <Users className="w-4 h-4 text-slate-700 shrink-0" />
                 <span>Chefs Directory</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => goFeedCategory('Saved')}
-                className="w-full min-h-[44px] flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
-              >
-                <Bookmark className="w-4 h-4 text-purple-700 shrink-0" />
-                <span>Saved Posts</span>
               </button>
 
               <button

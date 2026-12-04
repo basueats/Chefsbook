@@ -13,6 +13,7 @@ import {
   getSmtpStatus,
   isChefProfileComplete,
   issueEmailOtp,
+  mergeCloudChefIntoDb,
   queryChefsPaginated,
   REMEMBER_SESSION_MAX_AGE_SEC,
   toggleChefVerifiedInDb,
@@ -33,6 +34,7 @@ import {
   syncBooksFeed,
   syncMediaFeed,
   syncRecipesFeed,
+  syncVideosFeed,
 } from './contentSync.ts';
 import {
   addUserCommunityPost,
@@ -977,7 +979,25 @@ export function createApiApp(): express.Express {
     sendCompressedJson(req, res, result, cacheKey);
   });
 
-  // Sharded Community Feed (500+ authentic community posts, paginated & gzip-compressed)
+  // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
+  app.post('/api/chefs/sync-cloud', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const list = Array.isArray(req.body?.chefs) ? req.body.chefs : [];
+    let mergedCount = 0;
+    for (const item of list.slice(0, 100)) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string') {
+        const merged = mergeCloudChefIntoDb(item as Partial<Chef> & { id: string; name: string });
+        if (merged) mergedCount++;
+      }
+    }
+    res.json({ mergedCount, registeredCount: getRegisteredChefCount() });
+  });
+
+  // Sharded Community Feed (real user posts FIRST + 500+ real embedded posts)
   app.get('/api/feed/communities', (req, res) => {
     sendCompressedJson(req, res, { communities: DEFAULT_COMMUNITIES }, 'feed:communities');
   });
@@ -1044,6 +1064,7 @@ export function createApiApp(): express.Express {
       image: typeof body.image === 'string' && body.image.length <= 7_000_000 ? body.image : undefined,
       video: typeof body.video === 'string' && body.video.length <= 14_000_000 ? body.video : undefined,
       externalUrl: isSafeHttpUrl(body.externalUrl) ? body.externalUrl : undefined,
+      isUserPost: true,
       timestamp: 'Just now',
       likes: 1,
       likedByMe: true,
@@ -1229,13 +1250,14 @@ export function createApiApp(): express.Express {
     res.json({ chef: updated, chefs: getAllChefsAdmin() });
   });
 
-  // External Content Feeds: 100+ Embedded Photos, 100+ Real Allrecipes Recipes, 150 Real Chefest Books
+  // External Content Feeds: 250+ Real Chef Videos, 150+ Real Photos, 150 Real Allrecipes Recipes, 146 Real Chefest Books
   app.get('/api/feeds/external', async (_req, res) => {
     const current = getExternalFeeds();
     const pending: Promise<unknown>[] = [];
     if (current.books.length < 20) pending.push(syncBooksFeed());
     if (current.recipes.length < 20) pending.push(syncRecipesFeed());
     if (current.media.length < 20) pending.push(syncMediaFeed());
+    if ((current.videos?.length || 0) < 20) pending.push(syncVideosFeed());
     if (pending.length > 0) {
       await Promise.allSettled(pending);
     }
@@ -1254,6 +1276,10 @@ export function createApiApp(): express.Express {
     }
     if (kind === 'media') {
       res.json(await syncMediaFeed());
+      return;
+    }
+    if (kind === 'videos') {
+      res.json(await syncVideosFeed());
       return;
     }
     res.json(await syncAllExternalFeeds());
@@ -1353,7 +1379,7 @@ export function createApiApp(): express.Express {
 }
 
 export function startBackgroundSyncSchedulers() {
-  // Immediate initial sync for Chefest Books, Allrecipes Recipes, Instagram Media, and Live Jobs
+  // Immediate initial sync for Chefest Books, Allrecipes Recipes, Culinary Photos, Chef Videos, and Live Jobs
   syncBooksFeed().catch((err) => {
     console.error('Initial Chefest books sync failed:', err);
   });
@@ -1361,7 +1387,10 @@ export function startBackgroundSyncSchedulers() {
     console.error('Initial Allrecipes sync failed:', err);
   });
   syncMediaFeed().catch((err) => {
-    console.error('Initial Instagram media sync failed:', err);
+    console.error('Initial culinary photos sync failed:', err);
+  });
+  syncVideosFeed().catch((err) => {
+    console.error('Initial chef videos sync failed:', err);
   });
   triggerSync(state.lastRegionQuery, state.timeframe).catch((err) => {
     console.error('Initial live jobs sync failed:', err);
@@ -1372,6 +1401,7 @@ export function startBackgroundSyncSchedulers() {
     syncBooksFeed().catch(() => {});
     syncRecipesFeed().catch(() => {});
     syncMediaFeed().catch(() => {});
+    syncVideosFeed().catch(() => {});
     triggerSync(state.lastRegionQuery, state.timeframe).catch((err) => {
       console.error('Scheduled 10-minute live jobs sync failed:', err);
     });

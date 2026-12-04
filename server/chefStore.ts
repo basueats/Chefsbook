@@ -6,9 +6,8 @@ import nodemailer from 'nodemailer';
 import type { Chef } from '../src/types.ts';
 import { REAL_CHEF_PHOTOS } from '../src/data/realPhotos.ts';
 import {
+  computeShardId,
   invalidateReadCache,
-  millionChefDirectory,
-  SCALE_CHEF_CAPACITY,
 } from './scaleEngine.ts';
 import {
   getSharedServerSecret,
@@ -63,92 +62,15 @@ const LEGACY_AVATAR_UPGRADES: Record<string, string> = {
   '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg': REAL_CHEF_PHOTOS.chefHana,
 };
 
-const SEED_CHEFS: Chef[] = [
-  {
-    id: 'chef-julian-moreau',
-    name: 'Julian Moreau',
-    email: 'julian.moreau@atelier-lyon.fr',
-    phone: '+33 6 48 29 13 04',
-    currentWorkplace: 'Maison Moreau, Lyon',
-    title: 'Head Chef & Wood-Fire Cook',
-    city: 'Lyon',
-    country: 'France',
-    avatar: REAL_CHEF_PHOTOS.chefJulian,
-    cuisines: ['French Fine Dining', 'Mediterranean', 'Wood-Fire Grill'],
-    experienceYears: 14,
-    verified: true,
-    emailVerified: true,
-    profileCompleted: true,
-    emailVerifiedAt: '2026-11-20T09:00:00.000Z',
-    registeredAt: '2026-11-20T09:00:00.000Z',
-    lastLoginAt: '2026-11-27T18:00:00.000Z',
-    bio: 'Grew up helping my grandmother trim artichokes in Lyon. Fourteen years on the line later, I still love nothing more than a wood fire, good butter, and cooking for a full room.',
-    languages: ['French', 'English'],
-  },
-  {
-    id: 'chef-nadia-alsabah',
-    name: 'Nadia Al-Sabah',
-    email: 'nadia@alsabah-patisserie.ae',
-    phone: '+971 50 742 8810',
-    currentWorkplace: 'Al-Sabah Bakery & Patisserie, Dubai',
-    title: 'Head Pastry Chef',
-    city: 'Dubai',
-    country: 'UAE',
-    avatar: REAL_CHEF_PHOTOS.chefNadia,
-    cuisines: ['Pastry & Patisserie', 'Levantine & Middle Eastern', 'French Fine Dining'],
-    experienceYears: 11,
-    verified: true,
-    emailVerified: true,
-    profileCompleted: true,
-    emailVerifiedAt: '2026-11-21T10:30:00.000Z',
-    registeredAt: '2026-11-21T10:30:00.000Z',
-    lastLoginAt: '2026-11-27T17:15:00.000Z',
-    bio: 'Up at 4:30 every morning with flour on my apron. Baking croissants and cardamom brioche with pistachio and rosewater is my favourite part of the day.',
-    languages: ['Arabic', 'English', 'French'],
-  },
-  {
-    id: 'chef-marco-bellini',
-    name: 'Marco Bellini',
-    email: 'marco.bellini@atelier-pasta.uk',
-    phone: '+44 7700 900 412',
-    currentWorkplace: 'Trattoria Bellini, London',
-    title: 'Pasta Chef & Kitchen Owner',
-    city: 'London',
-    country: 'UK',
-    avatar: REAL_CHEF_PHOTOS.chefMarco,
-    cuisines: ['Italian', 'Coastal Seafood', 'Handmade Pasta'],
-    experienceYears: 16,
-    verified: true,
-    emailVerified: true,
-    profileCompleted: true,
-    emailVerifiedAt: '2026-11-22T12:00:00.000Z',
-    registeredAt: '2026-11-22T12:00:00.000Z',
-    lastLoginAt: '2026-11-26T20:10:00.000Z',
-    bio: 'Sixteen years rolling fresh pasta by hand from Bologna to London. Always happy to swap dough hydration notes or talk late-night staff meal ideas.',
-    languages: ['Italian', 'English'],
-  },
-  {
-    id: 'chef-hana-takahashi',
-    name: 'Hana Takahashi',
-    email: 'hana.t@kuro-kitchen.sa',
-    phone: '+966 55 319 4402',
-    currentWorkplace: 'Kuro Grill, Riyadh',
-    title: 'Executive Chef',
-    city: 'Riyadh',
-    country: 'Saudi Arabia',
-    avatar: REAL_CHEF_PHOTOS.chefHana,
-    cuisines: ['Pan-Asian', 'Modern Kaiseki', 'Robata Grill'],
-    experienceYears: 12,
-    verified: true,
-    emailVerified: true,
-    profileCompleted: true,
-    emailVerifiedAt: '2026-11-23T08:45:00.000Z',
-    registeredAt: '2026-11-23T08:45:00.000Z',
-    lastLoginAt: '2026-11-27T14:20:00.000Z',
-    bio: 'Born in Kyoto, now running an open charcoal grill in Riyadh. Obsessed with clean dashi, patient prep, and building a calm kitchen where young cooks actually enjoy coming to work.',
-    languages: ['Japanese', 'English', 'Arabic'],
-  },
-];
+const FAKE_SEED_CHEF_IDS = new Set([
+  'chef-julian-moreau',
+  'chef-nadia-alsabah',
+  'chef-marco-bellini',
+  'chef-hana-takahashi',
+]);
+
+// Zero fake chef accounts — only real registered chefs belong in Chefsbook.
+const SEED_CHEFS: Chef[] = [];
 
 export function isChefProfileComplete(chef: Partial<Chef> | null | undefined): boolean {
   if (!chef) return false;
@@ -189,7 +111,11 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
       blockedRegex.test(chef.email || '') ||
       blockedRegex.test(chef.city || '') ||
       blockedRegex.test(chef.country || '');
-    if (idOrNameBlocked) {
+    if (
+      FAKE_SEED_CHEF_IDS.has(chef.id) ||
+      chef.id.startsWith('chef-net-') ||
+      idOrNameBlocked
+    ) {
       changed = true;
       continue;
     }
@@ -236,16 +162,15 @@ function ensureDbInitialized(): Chef[] {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
       const { cleaned, changed } = sanitizeLoadedChefs(parsed as Chef[]);
-      const finalList = cleaned.length > 0 ? cleaned : [...SEED_CHEFS];
-      if (changed || cleaned.length === 0) {
-        safeWriteJsonAtomicSync(DB_FILE, finalList);
+      if (changed) {
+        safeWriteJsonAtomicSync(DB_FILE, cleaned);
       }
-      return finalList;
+      return cleaned;
     }
   } catch {
-    // Fallback to re-seed if file was corrupted
+    // Fallback to empty real-only DB if file was corrupted
   }
   safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
   return [...SEED_CHEFS];
@@ -302,13 +227,9 @@ export function getAllChefsAdmin(): Chef[] {
 }
 
 export function getPublicChefs(limit = 36): Chef[] {
-  const result = millionChefDirectory.query({
-    registeredChefs: chefsDb,
-    page: 1,
-    limit,
-    includePrivate: false,
-  });
-  return result.chefs;
+  return chefsDb
+    .slice(0, Math.max(1, limit))
+    .map((c) => ({ ...c, phone: '', email: '' }));
 }
 
 export function queryChefsPaginated(params: {
@@ -321,26 +242,46 @@ export function queryChefsPaginated(params: {
 }) {
   const page = Math.max(1, Math.floor(Number(params.page) || 1));
   const limit = Math.min(100, Math.max(1, Math.floor(Number(params.limit) || 24)));
-  const result = millionChefDirectory.query({
-    registeredChefs: chefsDb,
-    page,
-    limit,
-    q: params.q,
-    cuisine: params.cuisine,
-    shardFilter: params.shardFilter ?? null,
-    includePrivate: Boolean(params.includePrivate),
+  const q = (params.q || '').trim().toLowerCase();
+  const cuisine = (params.cuisine || '').trim().toLowerCase();
+  const isAllCuisine = !cuisine || cuisine === 'all cuisines';
+  const includePrivate = Boolean(params.includePrivate);
+
+  const matched = chefsDb.filter((c) => {
+    if (typeof params.shardFilter === 'number' && computeShardId(c.id) !== params.shardFilter) {
+      return false;
+    }
+    if (!isAllCuisine && cuisine !== 'other') {
+      if (!c.cuisines.some((item) => item.toLowerCase().includes(cuisine))) {
+        return false;
+      }
+    }
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.city.toLowerCase().includes(q) ||
+      c.country.toLowerCase().includes(q) ||
+      c.currentWorkplace.toLowerCase().includes(q) ||
+      c.title.toLowerCase().includes(q) ||
+      c.cuisines.some((item) => item.toLowerCase().includes(q)) ||
+      (includePrivate && (c.email.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q)))
+    );
   });
+
+  const startOffset = (page - 1) * limit;
+  const sliced = matched
+    .slice(startOffset, startOffset + limit)
+    .map((c) => (includePrivate ? c : { ...c, phone: '', email: '' }));
 
   const registeredVerifiedCount = chefsDb.filter((c) => c.emailVerified).length;
   return {
-    chefs: result.chefs,
-    total: result.total,
+    chefs: sliced,
+    total: matched.length,
     registeredCount: chefsDb.length,
-    totalEmailVerified:
-      registeredVerifiedCount + Math.floor((SCALE_CHEF_CAPACITY * 7) / 8),
+    totalEmailVerified: registeredVerifiedCount,
     page,
     limit,
-    hasMore: result.hasMore,
+    hasMore: startOffset + sliced.length < matched.length,
   };
 }
 
@@ -350,7 +291,76 @@ export function findChefByEmail(email: string): Chef | undefined {
 }
 
 export function findChefById(id: string): Chef | undefined {
-  return chefsById.get(id) || millionChefDirectory.findById(id, false) || undefined;
+  return chefsById.get(id);
+}
+
+export function mergeCloudChefIntoDb(incoming: Partial<Chef> & { id: string; name: string }): Chef | null {
+  const cleanId = String(incoming.id || '').trim();
+  const cleanName = String(incoming.name || '').trim();
+  if (!cleanId || cleanName.length < 2 || FAKE_SEED_CHEF_IDS.has(cleanId) || cleanId.startsWith('chef-net-')) {
+    return null;
+  }
+  const normalizedEmail = normalizeEmail(incoming.email);
+  const existing = chefsById.get(cleanId) || (normalizedEmail ? chefsByEmail.get(normalizedEmail) : undefined);
+  const safeAvatar = sanitizeAvatarUrl(incoming.avatar) || existing?.avatar || DEFAULT_CHEF_AVATAR;
+  const nowIso = new Date().toISOString();
+
+  const merged: Chef = {
+    id: existing?.id || cleanId,
+    name: cleanName.slice(0, 80),
+    email: normalizedEmail || existing?.email || '',
+    phone: (typeof incoming.phone === 'string' && incoming.phone.trim()) ? incoming.phone.trim().slice(0, 30) : (existing?.phone || ''),
+    currentWorkplace:
+      (typeof incoming.currentWorkplace === 'string' && incoming.currentWorkplace.trim())
+        ? incoming.currentWorkplace.trim().slice(0, 120)
+        : existing?.currentWorkplace || 'Independent Culinary Studio',
+    title:
+      (typeof incoming.title === 'string' && incoming.title.trim())
+        ? incoming.title.trim().slice(0, 100)
+        : existing?.title || 'Chef',
+    city:
+      (typeof incoming.city === 'string' && incoming.city.trim())
+        ? incoming.city.trim().slice(0, 60)
+        : existing?.city || 'Global',
+    country:
+      (typeof incoming.country === 'string' && incoming.country.trim())
+        ? incoming.country.trim().slice(0, 60)
+        : existing?.country || 'International',
+    avatar: safeAvatar,
+    cuisines:
+      Array.isArray(incoming.cuisines) && incoming.cuisines.length > 0
+        ? incoming.cuisines.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
+        : existing?.cuisines?.length
+        ? existing.cuisines
+        : ['International'],
+    experienceYears:
+      typeof incoming.experienceYears === 'number' && incoming.experienceYears >= 1 && incoming.experienceYears <= 60
+        ? incoming.experienceYears
+        : existing?.experienceYears || 5,
+    verified: Boolean(existing?.verified ?? incoming.verified ?? true),
+    emailVerified: Boolean(existing?.emailVerified ?? incoming.emailVerified ?? true),
+    profileCompleted: true,
+    registeredAt: existing?.registeredAt || incoming.registeredAt || nowIso,
+    lastLoginAt: existing?.lastLoginAt || incoming.lastLoginAt || nowIso,
+    bio:
+      (typeof incoming.bio === 'string' && incoming.bio.trim())
+        ? incoming.bio.trim().slice(0, 500)
+        : existing?.bio || '',
+    languages:
+      Array.isArray(incoming.languages) && incoming.languages.length > 0
+        ? incoming.languages.map((l) => String(l).trim()).filter(Boolean).slice(0, 10)
+        : existing?.languages?.length
+        ? existing.languages
+        : ['English'],
+  };
+  merged.profileCompleted = isChefProfileComplete(merged);
+
+  if (existing) {
+    saveDb(chefsDb.map((c) => (c.id === existing.id ? merged : c)));
+  } else {
+    saveDb([merged, ...chefsDb]);
+  }
+  return merged;
 }
 
 export function toggleChefVerifiedInDb(chefId: string): Chef | null {

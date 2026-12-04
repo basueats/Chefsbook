@@ -117,9 +117,11 @@ export interface CommunityPost {
   body: string;
   image?: string;
   video?: string;
+  embedUrl?: string;
   externalUrl?: string;
   sourceLabel?: string;
   isExtracted?: boolean;
+  isUserPost?: boolean;
   timestamp: string;
   likes: number;
   likedByMe: boolean;
@@ -139,10 +141,12 @@ export interface ExternalFeedsResponse {
   media: CommunityPost[];
   recipes: CommunityPost[];
   books: CommunityPost[];
+  videos?: CommunityPost[];
   meta: {
     media: ExternalFeedMeta;
     recipes: ExternalFeedMeta;
     books: ExternalFeedMeta;
+    videos?: ExternalFeedMeta;
   };
 }
 

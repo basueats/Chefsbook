@@ -205,7 +205,7 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g. Marco Bellini"
+                placeholder="e.g. Your Full Name"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#E86F24]"
               />
             </label>

@@ -233,13 +233,13 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
-          <p className="text-sm font-medium text-[#C85814]">Global Chef Network</p>
+          <p className="text-sm font-medium text-[#C85814]">Verified Chef Directory</p>
           <h1 className="font-editorial text-4xl text-slate-900 mt-1 tabular-nums">
-            Chefs Worldwide ({totalChefsCount.toLocaleString()})
+            Verified Chefs ({totalChefsCount.toLocaleString()})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Connect, follow kitchen work, and start direct private conversations with chefs across
-            every culinary capital.
+            Real registered culinary professionals on Chefsbook. Connect and start direct private
+            conversations.
           </p>
         </div>
 
@@ -302,8 +302,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
 
           <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
             <p className="text-xs text-slate-600 tabular-nums">
-              Page {chefsPage.toLocaleString()} · Showing {filteredChefs.length} chefs of{' '}
-              {totalChefsCount.toLocaleString()} indexed globally
+              Page {chefsPage.toLocaleString()} · Showing {filteredChefs.length} of{' '}
+              {totalChefsCount.toLocaleString()} registered chefs
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -353,7 +353,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Nadia Al-Sabah"
+                  placeholder="e.g. Your Full Name"
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </label>

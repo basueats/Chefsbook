@@ -588,7 +588,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
                         required
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Nadia Al-Sabah"
+                        placeholder="e.g. Your Full Name"
                         className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                       />
                     </label>

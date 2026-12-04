@@ -13,13 +13,13 @@ import {
   ImagePlus,
   Images,
   MessageCircle,
+  Play,
   Plus,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
   Users,
-  UtensilsCrossed,
   Video,
   X,
 } from 'lucide-react';
@@ -85,17 +85,6 @@ interface FeedViewProps {
   openCreateGroupSignal?: number;
 }
 
-const SEGREGATION_TABS: { id: 'All' | 'Saved' | PostCategory; label: string }[] = [
-  { id: 'All', label: 'All Posts' },
-  { id: 'Recipe', label: 'Recipes' },
-  { id: 'Book', label: 'Books' },
-  { id: 'Menu', label: 'Menus' },
-  { id: 'Cooking Video', label: 'Cooking Videos' },
-  { id: 'Photo', label: 'Photos' },
-  { id: 'Job Posting', label: 'Job Posts' },
-  { id: 'Saved', label: 'Saved' },
-];
-
 export const FeedView: React.FC<FeedViewProps> = ({
   currentChef,
   chefs,
@@ -106,7 +95,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
   totalFilteredPosts,
   hasMorePosts,
   feedLoading,
-  categoryCounts,
   communityCounts,
   feedFilter,
   onChangeFeedFilter,
@@ -130,11 +118,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
 }) => {
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const [playingEmbedIds, setPlayingEmbedIds] = useState<Record<string, boolean>>({});
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  const activeSegTab = feedFilter.category;
   const selectedCommunityId = feedFilter.communityId;
-  const sortOrder = feedFilter.sort;
 
   useEffect(() => {
     const el = loadMoreSentinelRef.current;
@@ -240,6 +227,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
       image: imageData || undefined,
       video: videoData || undefined,
       externalUrl: validJobLink,
+      isUserPost: true,
       timestamp: 'Just now',
       likes: 1,
       likedByMe: true,
@@ -277,7 +265,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     setShowJobLinkInput(false);
     setComposerMode('Auto');
     setShowComposerModal(false);
-    onChangeFeedFilter({ category: 'All' });
+    onChangeFeedFilter({ category: 'All', communityId: 'all', q: '' });
   };
 
   const handleCreateStorySubmit = (e: React.FormEvent) => {
@@ -392,15 +380,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onChangeFeedFilter({ category: 'Menu' })}
-              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
-            >
-              <UtensilsCrossed className="w-4 h-4 text-slate-700 shrink-0" />
-              <span>Tasting Menus</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => onNavigate('jobs')}
               className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
             >
@@ -415,15 +394,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
             >
               <Users className="w-4 h-4 text-slate-700 shrink-0" />
               <span>Chefs Directory</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeFeedFilter({ category: 'Saved' })}
-              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-800 cursor-pointer"
-            >
-              <Bookmark className="w-4 h-4 text-purple-700 shrink-0" />
-              <span>Saved Posts</span>
             </button>
 
             <button
@@ -634,71 +604,27 @@ export const FeedView: React.FC<FeedViewProps> = ({
             ))}
           </div>
 
-          {/* 3. Auto-Segregation Filter Tabs & Community Feed Search */}
-          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+          {/* 3. Feed Search */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 value={feedFilter.q}
                 onChange={(e) => onChangeFeedFilter({ q: e.target.value })}
-                placeholder={`Search across ${totalAllPosts.toLocaleString()} community chef posts, recipes, menus, or cities...`}
+                placeholder={`Search across ${totalAllPosts.toLocaleString()} embedded chef videos, dish photos, recipes, and books...`}
                 className="w-full pl-8 pr-3 py-2 text-sm sm:text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
               />
             </div>
-
-            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible">
-                {SEGREGATION_TABS.map((tab) => {
-                  const count = categoryCounts[tab.id] ?? 0;
-                  const active = activeSegTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => onChangeFeedFilter({ category: tab.id })}
-                      className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center gap-1 text-xs shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onChangeFeedFilter({ sort: 'new' })}
-                  className={`min-h-[34px] px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
-                    sortOrder === 'new' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
-                  }`}
-                >
-                  Newest
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeFeedFilter({ sort: 'top' })}
-                  className={`min-h-[34px] px-2.5 py-1 rounded font-medium cursor-pointer whitespace-nowrap ${
-                    sortOrder === 'top' ? 'bg-slate-100 text-slate-900' : 'text-slate-500'
-                  }`}
-                >
-                  Top Voted
-                </button>
-              </div>
-            </div>
           </div>
 
-          {/* 4. Segregated Feed Stream */}
+          {/* 4. Live Embedded Chef Feed Stream (Chef Posts ALWAYS First) */}
           <div className="space-y-4">
             {filteredPosts.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
                 <p className="text-sm text-slate-500">
-                  No posts in this category yet. Publish a {activeSegTab} post and it will appear
-                  here automatically.
+                  No matching posts found. Clear your search or publish a new chef post to appear at
+                  the very top of the feed.
                 </p>
                 <button
                   type="button"
@@ -790,6 +716,47 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     {post.video ? (
                       <div className="rounded-xl overflow-hidden bg-slate-950 border border-slate-200">
                         <video src={post.video} controls className="w-full max-h-96" />
+                      </div>
+                    ) : post.embedUrl ? (
+                      <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 aspect-video">
+                        {playingEmbedIds[post.id] ? (
+                          <iframe
+                            title={post.title}
+                            src={`${post.embedUrl}${post.embedUrl.includes('?') ? '&' : '?'}autoplay=1`}
+                            className="w-full h-full border-0"
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                            allowFullScreen
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPlayingEmbedIds((prev) => ({ ...prev, [post.id]: true }))
+                            }
+                            className="relative w-full h-full group cursor-pointer block"
+                            aria-label={`Play cooking video: ${post.title}`}
+                          >
+                            {post.image && (
+                              <ResilientImage
+                                src={post.image}
+                                alt={post.title}
+                                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                              />
+                            )}
+                            <div
+                              className="absolute inset-0 bg-black/30 group-hover:bg-black/40 transition-colors flex items-center justify-center"
+                              aria-hidden="true"
+                            >
+                              <span className="w-14 h-14 rounded-full bg-[#E86F24] text-white flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
+                                <Play className="w-6 h-6 fill-white ml-0.5" />
+                              </span>
+                            </div>
+                            <div className="absolute bottom-3 left-3 px-3 py-1 rounded-md bg-slate-950/85 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                              <Video className="w-3.5 h-3.5 text-[#E86F24]" />
+                              Watch Embedded Video
+                            </div>
+                          </button>
+                        )}
                       </div>
                     ) : post.image ? (
                       <div className="relative rounded-xl overflow-hidden bg-slate-100 border border-slate-200 max-h-96">
@@ -1035,42 +1002,48 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </button>
             </div>
             <div className="divide-y divide-slate-100">
-              {chefs
-                .filter((c) => c.id !== currentChef.id)
-                .slice(0, 5)
-                .map((chef) => (
-                  <div
-                    key={chef.id}
-                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectChef(chef)}
-                      className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+              {chefs.filter((c) => c.id !== currentChef.id).length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  Other verified chefs will appear here as they register on Chefsbook.
+                </p>
+              ) : (
+                chefs
+                  .filter((c) => c.id !== currentChef.id)
+                  .slice(0, 5)
+                  .map((chef) => (
+                    <div
+                      key={chef.id}
+                      className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
                     >
-                      <ResilientImage
-                        src={chef.avatar}
-                        alt={chef.name}
-                        className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
-                          {chef.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          {chef.city} · {chef.experienceYears} yrs exp
-                        </p>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenPrivateChat(chef)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
-                    >
-                      Chat
-                    </button>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() => onSelectChef(chef)}
+                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                      >
+                        <ResilientImage
+                          src={chef.avatar}
+                          alt={chef.name}
+                          className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
+                            {chef.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            {chef.city} · {chef.experienceYears} yrs exp
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPrivateChat(chef)}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
+                      >
+                        Chat
+                      </button>
+                    </div>
+                  ))
+              )}
             </div>
           </div>
         </aside>

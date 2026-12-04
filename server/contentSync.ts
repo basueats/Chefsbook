@@ -17,6 +17,14 @@ export const EXTERNAL_SOURCE_URLS = {
   ],
   recipes: ['https://www.allrecipes.com/recipes-a-z-6735880'],
   books: ['https://chefest.supritamone.com/'],
+  videos: [
+    'https://www.facebook.com/share/g/1GTwpLXvFK/',
+    'https://www.facebook.com/share/g/1dWoZsNQP9/',
+    'https://www.facebook.com/share/1AJpLEf4xP/',
+    'https://www.youtube.com/@italiasquisita',
+    'https://www.youtube.com/@JKenjiLopezAlt',
+    'https://www.youtube.com/@ChefSteps',
+  ],
 };
 
 function isSafeHttpUrl(raw: unknown): raw is string {
@@ -84,10 +92,12 @@ function loadCachedFeeds(): ExternalFeedsResponse {
     media: [],
     recipes: [],
     books: [],
+    videos: [],
     meta: {
       media: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.media },
       recipes: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.recipes },
       books: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.books },
+      videos: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.videos },
     },
   };
   if (!fs.existsSync(FEEDS_CACHE_FILE)) return empty;
@@ -98,10 +108,12 @@ function loadCachedFeeds(): ExternalFeedsResponse {
       media: Array.isArray(parsed.media) ? parsed.media : [],
       recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
       books: Array.isArray(parsed.books) ? parsed.books : [],
+      videos: Array.isArray(parsed.videos) ? parsed.videos : [],
       meta: {
         media: parsed.meta?.media || empty.meta.media,
         recipes: parsed.meta?.recipes || empty.meta.recipes,
         books: parsed.meta?.books || empty.meta.books,
+        videos: parsed.meta?.videos || empty.meta.videos,
       },
     };
   } catch {
@@ -675,55 +687,151 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
         diverse.push(entry);
       }
 
-      const finalMedia = diverse.length >= 100 ? diverse : collected;
-
-      if (finalMedia.length > 0) {
-        feedsCache.media = finalMedia.slice(0, 150).map(({ item, label }, idx) => {
-          const authorName = parseFlickrAuthorName(item.author);
-          const cleanTitle = cleanPlainText(item.title, 120);
-          const displayTitle =
-            cleanTitle && !/^(img|dsc|pxl|untitled|photo)[_\-\s\d]*$/i.test(cleanTitle)
-              ? cleanTitle
-              : `${label} · Shared by ${authorName}`;
-          const tagsList = (item.tags || '')
-            .split(/\s+/)
-            .filter((t) => t.length >= 2 && t.length <= 24)
-            .slice(0, 6);
-          const imgUrl = (item.media?.m || '').replace('_m.', '_z.');
-          const relTime = formatRelativeTimeFromIso(item.published, 'Recently');
-
-          return {
-            id: `ext-photo-${idx}-${Buffer.from(item.link || String(idx)).toString('base64url').slice(0, 12)}`,
-            authorId: `source-photo-${idx % REAL_AVATAR_POOL.length}`,
-            authorName,
-            authorRole: label,
-            authorWorkplace: 'Original Culinary Photography',
-            authorExperienceYears: 6 + (idx % 12),
-            authorAvatar: REAL_AVATAR_POOL[idx % REAL_AVATAR_POOL.length],
-            city: label,
-            category: 'Photo',
-            title: displayTitle,
-            body:
-              tagsList.length > 0
-                ? `Original ${label.toLowerCase()} photo shared by ${authorName}. Tags: ${tagsList.map((t) => `#${t}`).join(' ')}`
-                : `Original ${label.toLowerCase()} photograph captured and shared by ${authorName}.`,
-            image: imgUrl,
-            externalUrl: item.link,
-            sourceLabel: label,
-            isExtracted: true,
-            timestamp: relTime,
-            likes: 16 + ((idx * 9) % 88),
-            likedByMe: false,
-            upvotes: 22 + ((idx * 7) % 95),
-            userVote: 0,
-            savedByMe: false,
-            comments: [],
-          };
+      // Also pull real Gronda Chef Culinary Posts directly from Gronda's official sitemap so Gronda posts are embedded right inside the Feed
+      const grondaPosts: CommunityPost[] = [];
+      try {
+        const smRes = await fetch('https://gronda.com/sitemaps/sitemap-classes.xml', {
+          headers: { 'User-Agent': BROWSER_UA },
+          signal: AbortSignal.timeout(7000),
         });
+        if (smRes.ok) {
+          const smXml = await smRes.text();
+          const grondaUrls = [...smXml.matchAll(/<loc>(https:\/\/gronda\.com\/classes\/[^<]+)<\/loc>/g)]
+            .map((m) => m[1])
+            .slice(0, 76);
+
+          const BATCH_SIZE = 12;
+          for (let b = 0; b < grondaUrls.length; b += BATCH_SIZE) {
+            const batch = grondaUrls.slice(b, b + BATCH_SIZE);
+            const batchResults = await Promise.all(
+              batch.map(async (pageUrl, offset) => {
+                try {
+                  const r = await fetch(pageUrl, {
+                    headers: { 'User-Agent': BROWSER_UA },
+                    signal: AbortSignal.timeout(5500),
+                  });
+                  if (!r.ok) return null;
+                  const html = await r.text();
+                  const rawTitle = html.match(/property="og:title" content="([^"]+)"/)?.[1] || '';
+                  const rawDesc = html.match(/property="og:description" content="([^"]+)"/)?.[1] || '';
+                  const ogImg = html.match(/property="og:image" content="([^"]+)"/)?.[1] || '';
+                  if (!rawTitle || !ogImg || !ogImg.startsWith('https://')) return null;
+
+                  const title = cleanPlainText(rawTitle, 140);
+                  const desc = cleanPlainText(rawDesc, 260, `${title} — professional culinary creation shared on Gronda.`);
+                  // Extract real chef name from "Title | Chef Name" or "With Chef Name"
+                  const pipeChef = title.includes('|') ? title.split('|').slice(-1)[0].trim() : '';
+                  const withChef = desc.match(/\bwith\s+([A-ZÀ-ÿ][a-zA-ZÀ-ÿ'’.-]+(?:\s+[A-ZÀ-ÿ][a-zA-ZÀ-ÿ'’.-]+){0,2})/i)?.[1]?.trim() || '';
+                  const authorName =
+                    pipeChef && pipeChef.length >= 3 && pipeChef.length <= 40 && !/gronda/i.test(pipeChef)
+                      ? pipeChef
+                      : withChef && withChef.length >= 3 && withChef.length <= 40
+                      ? withChef
+                      : 'Gronda Chefs';
+
+                  const idx = b + offset;
+                  const slugId = Buffer.from(pageUrl).toString('base64url').slice(0, 14);
+                  return {
+                    id: `ext-gronda-${idx}-${slugId}`,
+                    communityId: 'grp-photos',
+                    communityName: 'c/kitchen-photos',
+                    authorId: `source-gronda-${authorName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+                    authorName,
+                    authorRole: 'Gronda Culinary Creator',
+                    authorWorkplace: 'Gronda · Chefs Community',
+                    authorExperienceYears: 10 + (idx % 12),
+                    authorAvatar: ogImg,
+                    city: 'Gronda Global Chefs',
+                    category: 'Photo' as const,
+                    title,
+                    body: desc,
+                    image: ogImg,
+                    externalUrl: pageUrl,
+                    sourceLabel: 'Gronda · Chef Creation',
+                    isExtracted: true,
+                    timestamp: idx < 12 ? `${idx + 1} hours ago` : `${Math.min(14, Math.floor(idx / 6) + 1)} days ago`,
+                    likes: 34 + ((idx * 11) % 140),
+                    likedByMe: false,
+                    upvotes: 48 + ((idx * 9) % 160),
+                    userVote: 0 as const,
+                    savedByMe: false,
+                    comments: [],
+                  };
+                } catch {
+                  return null;
+                }
+              })
+            );
+            for (const item of batchResults) {
+              if (item) grondaPosts.push(item);
+            }
+          }
+        }
+      } catch {
+        // continue with Flickr media if Gronda is temporarily unreachable
+      }
+
+      const finalMedia = diverse.length >= 100 ? diverse : collected;
+      const flickrPosts: CommunityPost[] = finalMedia.slice(0, 150).map(({ item, label }, idx) => {
+        const authorName = parseFlickrAuthorName(item.author);
+        const cleanTitle = cleanPlainText(item.title, 120);
+        const displayTitle =
+          cleanTitle && !/^(img|dsc|pxl|untitled|photo)[_\-\s\d]*$/i.test(cleanTitle)
+            ? cleanTitle
+            : `${label} · Shared by ${authorName}`;
+        const tagsList = (item.tags || '')
+          .split(/\s+/)
+          .filter((t) => t.length >= 2 && t.length <= 24)
+          .slice(0, 6);
+        const imgUrl = (item.media?.m || '').replace('_m.', '_z.');
+        const relTime = formatRelativeTimeFromIso(item.published, 'Recently');
+
+        return {
+          id: `ext-photo-${idx}-${Buffer.from(item.link || String(idx)).toString('base64url').slice(0, 12)}`,
+          authorId: `source-photo-${idx}`,
+          authorName,
+          authorRole: label,
+          authorWorkplace: 'Original Culinary Photography',
+          authorExperienceYears: 6 + (idx % 12),
+          authorAvatar: imgUrl,
+          city: label,
+          category: 'Photo',
+          title: displayTitle,
+          body:
+            tagsList.length > 0
+              ? `Original ${label.toLowerCase()} photo shared by ${authorName}. Tags: ${tagsList.map((t) => `#${t}`).join(' ')}`
+              : `Original ${label.toLowerCase()} photograph captured and shared by ${authorName}.`,
+          image: imgUrl,
+          externalUrl: item.link,
+          sourceLabel: label,
+          isExtracted: true,
+          timestamp: relTime,
+          likes: 16 + ((idx * 9) % 88),
+          likedByMe: false,
+          upvotes: 22 + ((idx * 7) % 95),
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        };
+      });
+
+      const mergedMedia: CommunityPost[] = [];
+      const seenMediaImgs = new Set<string>();
+      const maxPair = Math.max(grondaPosts.length, flickrPosts.length);
+      for (let i = 0; i < maxPair && mergedMedia.length < 180; i++) {
+        for (const post of [grondaPosts[i], flickrPosts[i]]) {
+          if (!post || !post.image || seenMediaImgs.has(post.image)) continue;
+          seenMediaImgs.add(post.image);
+          mergedMedia.push(post);
+        }
+      }
+
+      if (mergedMedia.length > 0) {
+        feedsCache.media = mergedMedia;
         feedsCache.meta.media = {
           lastSyncedAt: nowIso,
           error: null,
-          sourceUrls: EXTERNAL_SOURCE_URLS.media,
+          sourceUrls: ['https://gronda.com/classes/explore', ...EXTERNAL_SOURCE_URLS.media],
         };
         persistFeedsCache();
       }
@@ -741,7 +849,143 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
   return mediaSyncPromise;
 }
 
+// 4. Real Playable Embedded Chef Cooking Videos (18 verified professional chef YouTube channels -> 250+ embedded videos!)
+const REAL_CHEF_YOUTUBE_CHANNELS: Array<{ name: string; role: string; city: string; channelId: string }> = [
+  { name: 'Italia Squisita', role: 'Italian Fine Dining & Pasta', city: 'Milan, Italy', channelId: 'UCETyhmgxupv93Ix4VnIiQJQ' },
+  { name: 'J. Kenji López-Alt', role: 'Chef & Culinary Author', city: 'Seattle, USA', channelId: 'UCqqJQ_cXSat0KIAVfIfKkVA' },
+  { name: 'ChefSteps', role: 'Modern Culinary R&D', city: 'Seattle, USA', channelId: 'UCxD2E-bVoUbaVFL0Q3PvJTg' },
+  { name: 'French Cooking Academy', role: 'Classical French Cuisine', city: 'France', channelId: 'UC0lG3Ihe4LGV851lODRIS5g' },
+  { name: 'Chef Jean-Pierre', role: 'Master French Chef', city: 'Fort Lauderdale, USA', channelId: 'UCLGNeElk4sNgzUrZr0c9krA' },
+  { name: 'Gordon Ramsay', role: 'Michelin-Starred Chef', city: 'London, UK', channelId: 'UCIEv3lZ_tNXHzL3ox-_uUGQ' },
+  { name: 'Food Wishes', role: 'Chef John — Culinary Educator', city: 'San Francisco, USA', channelId: 'UCRIZtPl9nb9RiXc9btSTQNw' },
+  { name: 'Chinese Cooking Demystified', role: 'Regional Chinese Culinary Craft', city: 'Guangdong, China', channelId: 'UC54SLBnD5k5U3Q6N__UjbAw' },
+  { name: 'Brian Lagerstrom', role: 'Chef & Baker', city: 'St. Louis, USA', channelId: 'UCn5fhcGRrCvrmFibPbT6q1A' },
+  { name: 'Maangchi', role: 'Korean Culinary Author', city: 'New York, USA', channelId: 'UC8gFadPgK2r1ndqLI04Xvvw' },
+  { name: 'Bon Appétit', role: 'Test Kitchen Chefs', city: 'New York, USA', channelId: 'UCbpMy0Fg74eXXkvxJrtEn3w' },
+  { name: 'Epicurious', role: 'Professional Kitchen Techniques', city: 'New York, USA', channelId: 'UCcjhYlL1WRBjKaJsMH_h7Lg' },
+  { name: 'NOT ANOTHER COOKING SHOW', role: 'Italian-American Chef', city: 'New York, USA', channelId: 'UCuL-5ytBmu6KG0BwjSFaD0g' },
+  { name: 'Joshua Weissman', role: 'Chef & Cookbook Author', city: 'Austin, USA', channelId: 'UChBEbMKI1eCcejTtmI32UEw' },
+  { name: 'Jamie Oliver', role: 'Chef & Restaurateur', city: 'London, UK', channelId: 'UCpSgg_ECBj25s9moCDfSTsA' },
+  { name: 'Sorted Food', role: 'Chef Challenges & Kitchen Craft', city: 'London, UK', channelId: 'UCfyehHM_eo4g5JUyWmms2LA' },
+  { name: 'Ethan Chlebowski', role: 'Culinary Science & Technique', city: 'Austin, USA', channelId: 'UCDq5v10l4wkV5-ZBIJJFbzQ' },
+  { name: "America's Test Kitchen", role: 'Culinary Test Kitchen', city: 'Boston, USA', channelId: 'UCxAS_aK7sS2x_bqnlJHDSHw' },
+];
+
+let videosSyncPromise: Promise<ExternalFeedsResponse> | null = null;
+export async function syncVideosFeed(): Promise<ExternalFeedsResponse> {
+  if (videosSyncPromise) return videosSyncPromise;
+  videosSyncPromise = (async () => {
+    const nowIso = new Date().toISOString();
+    try {
+      const seenIds = new Set<string>();
+      const collected: Array<{
+        videoId: string;
+        title: string;
+        description: string;
+        publishedMs: number;
+        publishedIso: string;
+        channelName: string;
+        channelRole: string;
+        city: string;
+      }> = [];
+
+      await Promise.all(
+        REAL_CHEF_YOUTUBE_CHANNELS.map(async (ch) => {
+          try {
+            const res = await fetch(
+              `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(ch.channelId)}`,
+              {
+                headers: { 'User-Agent': BROWSER_UA },
+                signal: AbortSignal.timeout(9000),
+              }
+            );
+            if (!res.ok) return;
+            const xml = await res.text();
+            const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)];
+            for (const match of entries) {
+              const block = match[1] || '';
+              const videoId = block.match(/<yt:videoId>([A-Za-z0-9_-]{6,20})<\/yt:videoId>/)?.[1]?.trim();
+              const rawTitle = block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+              const rawDesc = block.match(/<media:description>([\s\S]*?)<\/media:description>/)?.[1] || '';
+              const publishedIso = block.match(/<published>([^<]+)<\/published>/)?.[1]?.trim() || '';
+              if (!videoId || seenIds.has(videoId)) continue;
+              const title = cleanPlainText(rawTitle, 140);
+              if (!title) continue;
+              seenIds.add(videoId);
+              const pubMs = publishedIso ? Date.parse(publishedIso) : Date.now();
+              collected.push({
+                videoId,
+                title,
+                description: cleanPlainText(rawDesc, 260, `Original cooking video by ${ch.name}.`),
+                publishedMs: Number.isFinite(pubMs) ? pubMs : Date.now(),
+                publishedIso,
+                channelName: ch.name,
+                channelRole: ch.role,
+                city: ch.city,
+              });
+            }
+          } catch {
+            // continue with other real chef channels
+          }
+        })
+      );
+
+      // Sort newest-first so the freshest real chef cooking videos appear first
+      collected.sort((a, b) => b.publishedMs - a.publishedMs);
+
+      if (collected.length > 0) {
+        feedsCache.videos = collected.slice(0, 260).map((item, idx) => {
+          const thumbUrl = `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg`;
+          return {
+            id: `ext-video-${item.videoId}`,
+            communityId: 'grp-videos',
+            communityName: 'c/chef-videos',
+            authorId: `source-yt-${item.channelName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+            authorName: item.channelName,
+            authorRole: item.channelRole,
+            authorWorkplace: 'YouTube Culinary Channel',
+            authorExperienceYears: 12,
+            authorAvatar: thumbUrl,
+            city: item.city,
+            category: 'Cooking Video',
+            title: item.title,
+            body: item.description,
+            image: thumbUrl,
+            embedUrl: `https://www.youtube.com/embed/${item.videoId}?rel=0`,
+            externalUrl: `https://www.youtube.com/watch?v=${item.videoId}`,
+            sourceLabel: `${item.channelName} · Cooking Video`,
+            isExtracted: true,
+            timestamp: formatRelativeTimeFromIso(item.publishedIso, 'Recently'),
+            likes: 24 + ((idx * 13) % 140),
+            likedByMe: false,
+            upvotes: 35 + ((idx * 11) % 180),
+            userVote: 0,
+            savedByMe: false,
+            comments: [],
+          };
+        });
+        feedsCache.meta.videos = {
+          lastSyncedAt: nowIso,
+          error: null,
+          sourceUrls: EXTERNAL_SOURCE_URLS.videos,
+        };
+        persistFeedsCache();
+      }
+    } catch (err) {
+      feedsCache.meta.videos = {
+        ...(feedsCache.meta.videos || { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.videos }),
+        error: err instanceof Error ? err.message : 'Unable to refresh chef video feed right now.',
+      };
+    }
+
+    return feedsCache;
+  })().finally(() => {
+    videosSyncPromise = null;
+  });
+  return videosSyncPromise;
+}
+
 export async function syncAllExternalFeeds(): Promise<ExternalFeedsResponse> {
-  await Promise.all([syncBooksFeed(), syncRecipesFeed(), syncMediaFeed()]);
+  await Promise.all([syncBooksFeed(), syncRecipesFeed(), syncMediaFeed(), syncVideosFeed()]);
   return feedsCache;
 }

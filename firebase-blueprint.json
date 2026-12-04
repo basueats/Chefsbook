@@ -2,7 +2,7 @@
   "entities": {
     "ChefPublicProfile": {
       "title": "ChefPublicProfile",
-      "description": "Public culinary profile for a verified Chefsbook member (no private email or phone PII).",
+      "description": "Public culinary profile for a verified real Chefsbook member (zero private email or phone PII).",
       "type": "object",
       "properties": {
         "uid": {
@@ -11,6 +11,10 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Firebase Auth UID matching the document ID."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the chef profile is listed in the public directory (must be true)."
         },
         "name": {
           "type": "string",
@@ -46,11 +50,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 500,
-          "description": "HTTPS photo URL or local asset path."
+          "description": "HTTPS photo URL."
         },
         "cuisines": {
           "type": "array",
-          "description": "Bounded list of up to 12 culinary specialties."
+          "description": "Bounded list of 1 to 12 culinary specialties."
         },
         "experienceYears": {
           "type": "number",
@@ -67,7 +71,7 @@
         },
         "languages": {
           "type": "array",
-          "description": "Bounded list of up to 10 spoken languages."
+          "description": "Bounded list of 1 to 10 spoken languages."
         },
         "createdAt": {
           "type": "string",
@@ -82,6 +86,7 @@
       },
       "required": [
         "uid",
+        "isPublic",
         "name",
         "title",
         "currentWorkplace",
@@ -119,7 +124,7 @@
         "phone": {
           "type": "string",
           "maxLength": 30,
-          "description": "Optional chef contact phone number."
+          "description": "Chef contact phone number."
         },
         "authProvider": {
           "type": "string",
@@ -162,6 +167,101 @@
         "lastLoginAt"
       ]
     },
+    "CommunityPostDoc": {
+      "title": "CommunityPostDoc",
+      "description": "Permanent real chef feed post published by an authenticated Chefsbook member.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "authorRole": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "authorWorkplace": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "authorExperienceYears": {
+          "type": "number"
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Recipe", "Book", "Menu", "Cooking Video", "Photo", "Job Posting", "General"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "visibility",
+        "authorName",
+        "authorRole",
+        "authorWorkplace",
+        "authorExperienceYears",
+        "authorAvatar",
+        "city",
+        "category",
+        "title",
+        "body",
+        "image",
+        "externalUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminRole": {
       "title": "AdminRole",
       "description": "Server-managed administrator role assignment document.",
@@ -184,11 +284,15 @@
   "firestore": {
     "/chefsPublic/{uid}": {
       "schema": { "$ref": "#/entities/ChefPublicProfile" },
-      "description": "Public culinary profiles for verified Chefsbook members without private PII."
+      "description": "Public culinary profiles for verified real Chefsbook members without private PII."
     },
     "/chefsPrivate/{uid}": {
       "schema": { "$ref": "#/entities/ChefPrivateContact" },
       "description": "Private PII (email, phone, login timestamps) isolated strictly to the owning chef or verified admins."
+    },
+    "/communityPosts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPostDoc" },
+      "description": "Permanent chef-published community posts displayed first at the top of the Feed."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },
