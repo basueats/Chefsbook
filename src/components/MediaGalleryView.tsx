@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowBigUp,
+  Bookmark,
   ExternalLink,
   Heart,
   ImagePlus,
@@ -7,6 +9,8 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
+  Send,
   Video,
   X,
 } from 'lucide-react';
@@ -21,6 +25,16 @@ declare global {
         process: () => void;
       };
     };
+  }
+}
+
+function safeExternalUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -109,7 +123,6 @@ const LiveInstagramPageCard: React.FC<{
         </a>
       </div>
 
-      {/* Official Meta Instagram Profile Embed — renders real live Instagram page photos directly in the browser */}
       <div className="p-3 bg-slate-50/60 flex-1 flex justify-center overflow-x-auto">
         <blockquote
           key={`${account.username}-${reloadKey}`}
@@ -129,8 +142,7 @@ const LiveInstagramPageCard: React.FC<{
           <div className="p-6 text-center space-y-3 bg-white rounded-lg border border-slate-200">
             <p className="font-editorial text-lg font-semibold text-slate-900">{account.handle}</p>
             <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
-              Loading the live Instagram profile grid directly from Instagram. If your browser
-              shields block social embeds, allow Instagram embeds or open the real page below.
+              Live Instagram page embed for {account.handle}.
             </p>
             <a
               href={account.directUrl}
@@ -157,7 +169,10 @@ interface MediaGalleryViewProps {
   isSyncingExternal: boolean;
   onSyncExternal: () => void;
   onCreatePost: (post: CommunityPost) => void;
+  onVotePost: (postId: string, dir: 1 | -1) => void;
   onToggleLikePost: (postId: string) => void;
+  onToggleSavePost: (postId: string) => void;
+  onAddComment: (postId: string, author: string, text: string) => void;
   onSelectChef: (chef: Chef) => void;
   onOpenPrivateChat: (chef: Chef) => void;
 }
@@ -171,14 +186,26 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   isSyncingExternal,
   onSyncExternal,
   onCreatePost,
+  onVotePost,
   onToggleLikePost,
+  onToggleSavePost,
+  onAddComment,
   onSelectChef,
   onOpenPrivateChat,
 }) => {
-  const [filter, setFilter] = useState<'all' | 'photos' | 'videos'>('all');
-  const [sourceMode, setSourceMode] = useState<'auto' | 'chefs' | 'instagram'>('auto');
+  const [sourceMode, setSourceMode] = useState<'recent' | 'chefs' | 'instagram'>('recent');
+  const [topicFilter, setTopicFilter] = useState<string>('All');
+  const [search, setSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(24);
   const [selectedIgHandle, setSelectedIgHandle] = useState<string>('all');
   const [embedReloadKey, setEmbedReloadKey] = useState(0);
+
+  // Embedded Lightbox & Comment State
+  const [activeLightboxId, setActiveLightboxId] = useState<string | null>(null);
+  const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
+  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+
+  // Upload Modal State
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [captionTitle, setCaptionTitle] = useState('');
   const [captionBody, setCaptionBody] = useState('');
@@ -191,21 +218,40 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
     return Boolean(p.video) || p.category === 'Cooking Video' || p.category === 'Photo';
   });
 
-  // Show chef uploads when chefs have shared media; otherwise show the real live Instagram pages
-  const effectiveSource =
-    sourceMode === 'auto'
-      ? chefUploadedMedia.length > 0
-        ? 'chefs'
-        : 'instagram'
-      : sourceMode;
+  // Real embedded photos (only items with actual direct image URLs!)
+  const realEmbeddedPhotos = externalMedia.filter((p) => Boolean(p.image));
 
-  const chefMediaPosts = chefUploadedMedia.filter((p) => {
-    const isVideo = Boolean(p.video) || p.category === 'Cooking Video';
-    const isPhoto = Boolean(p.image) && !isVideo;
-    if (filter === 'videos') return isVideo;
-    if (filter === 'photos') return isPhoto;
-    return isVideo || isPhoto;
-  });
+  const topicTabs = [
+    'All',
+    ...Array.from(
+      new Set(realEmbeddedPhotos.map((p) => p.sourceLabel || p.city).filter(Boolean))
+    ).slice(0, 8),
+  ];
+
+  const activeItems = (sourceMode === 'chefs' ? chefUploadedMedia : [...chefUploadedMedia, ...realEmbeddedPhotos]).filter(
+    (p) => {
+      if (sourceMode === 'recent' && topicFilter !== 'All') {
+        const tag = p.sourceLabel || p.city || '';
+        if (tag !== topicFilter) return false;
+      }
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.body.toLowerCase().includes(q) ||
+        p.authorName.toLowerCase().includes(q) ||
+        (p.sourceLabel || '').toLowerCase().includes(q)
+      );
+    }
+  );
+
+  const displayedItems = activeItems.slice(0, visibleCount);
+  const lightboxPost = activeLightboxId
+    ? activeItems.find((p) => p.id === activeLightboxId) ||
+      realEmbeddedPhotos.find((p) => p.id === activeLightboxId) ||
+      chefUploadedMedia.find((p) => p.id === activeLightboxId) ||
+      null
+    : null;
 
   const visibleInstagramPages =
     selectedIgHandle === 'all'
@@ -262,22 +308,23 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
     setImageData('');
     setVideoData('');
     setShowUploadModal(false);
-    setSourceMode('chefs');
+    setSourceMode('recent');
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-sm font-medium text-[#C85814]">
-            Real Kitchen Photos &amp; Live Instagram Pages
+            100% Real Original Culinary Photography · Embedded Directly
           </p>
           <h1 className="font-editorial text-3xl sm:text-4xl text-slate-900 mt-1">
-            Photos &amp; Videos
+            Photos &amp; Videos ({sourceMode === 'instagram' ? INSTAGRAM_PAGES.length : activeItems.length})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Browse real photos and cooking clips shared by fellow chefs, or view the live Instagram
-            pages from @chefs, @chefsplating, @chefsgreatestplates, and @platefoodart.
+            Browse {realEmbeddedPhotos.length}+ recent real kitchen, plating, pastry, and dish
+            photographs embedded right here like community posts — click any photo to inspect it
+            full-screen, like, comment, or open the original source.
           </p>
         </div>
 
@@ -286,14 +333,13 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             type="button"
             disabled={isSyncingExternal}
             onClick={() => {
-              setSourceMode('instagram');
               setEmbedReloadKey((k) => k + 1);
               onSyncExternal();
             }}
             className="px-3.5 py-2.5 min-h-[42px] text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingExternal ? 'animate-spin' : ''}`} />
-            {isSyncingExternal ? 'Refreshing Instagram...' : 'Refresh Live Instagram'}
+            {isSyncingExternal ? 'Syncing Fresh Photos...' : 'Refresh Recent Photos'}
           </button>
 
           <button
@@ -302,31 +348,37 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             className="px-4 py-2.5 min-h-[42px] text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Upload Photo / Video
+            Post Photo / Video
           </button>
         </div>
       </div>
 
-      {/* Source & Filter Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Source Tabs & Search */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
           <button
             type="button"
-            onClick={() => setSourceMode('auto')}
+            onClick={() => {
+              setSourceMode('recent');
+              setVisibleCount(24);
+            }}
             className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
-              sourceMode === 'auto' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              sourceMode === 'recent' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Auto ({chefUploadedMedia.length > 0 ? 'Chef Uploads' : 'Live Instagram'})
+            Recent Embedded Photos ({chefUploadedMedia.length + realEmbeddedPhotos.length})
           </button>
           <button
             type="button"
-            onClick={() => setSourceMode('chefs')}
+            onClick={() => {
+              setSourceMode('chefs');
+              setVisibleCount(24);
+            }}
             className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'chefs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Chef Uploads ({chefUploadedMedia.length})
+            Member Uploads ({chefUploadedMedia.length})
           </button>
           <button
             type="button"
@@ -335,30 +387,23 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               sourceMode === 'instagram' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Live Instagram ({Math.max(INSTAGRAM_PAGES.length, externalMedia.length)})
+            Instagram Pages ({INSTAGRAM_PAGES.length})
           </button>
         </div>
 
-        {effectiveSource === 'chefs' ? (
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-            {(
-              [
-                { id: 'all', label: 'All Media' },
-                { id: 'photos', label: 'Photos' },
-                { id: 'videos', label: 'Cooking Videos' },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setFilter(t.id)}
-                className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
-                  filter === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
+        {sourceMode !== 'instagram' ? (
+          <div className="relative flex-1 lg:max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setVisibleCount(24);
+              }}
+              placeholder="Search dish, plating style, chef, or tag..."
+              className="w-full pl-10 pr-4 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            />
           </div>
         ) : (
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start overflow-x-auto max-w-full">
@@ -389,35 +434,30 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
         )}
       </div>
 
-      {/* Connected Instagram Pages Bar */}
-      <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <span className="font-semibold text-slate-800">Connected Instagram Pages:</span>
-          {INSTAGRAM_PAGES.map((acc) => (
-            <a
-              key={acc.username}
-              href={acc.directUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[#C85814] hover:text-slate-900 font-medium"
+      {/* Category Pills for Embedded Photo Wall */}
+      {sourceMode === 'recent' && topicTabs.length > 2 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {topicTabs.map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => {
+                setTopicFilter(tab);
+                setVisibleCount(24);
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap cursor-pointer transition-colors ${
+                topicFilter === tab
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
             >
-              {acc.handle}
-              <ExternalLink className="w-3 h-3" />
-            </a>
+              {tab}
+            </button>
           ))}
         </div>
-        {externalMeta.lastSyncedAt && (
-          <span className="text-slate-500 font-mono text-[11px] tabular-nums">
-            Updated{' '}
-            {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
-          </span>
-        )}
-      </div>
+      )}
 
-      {effectiveSource === 'instagram' ? (
+      {sourceMode === 'instagram' ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {visibleInstagramPages.map((account) => (
             <LiveInstagramPageCard
@@ -427,10 +467,12 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             />
           ))}
         </div>
-      ) : chefMediaPosts.length === 0 ? (
+      ) : displayedItems.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-10 sm:p-12 text-center space-y-3">
           <p className="text-sm text-slate-600">
-            No chefs have uploaded photos or cooking videos in this filter yet.
+            {isSyncingExternal
+              ? 'Loading 100+ recent original culinary photographs...'
+              : 'No photos matched this filter yet.'}
           </p>
           <div className="flex flex-wrap justify-center gap-3">
             <button
@@ -438,117 +480,332 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               onClick={() => setShowUploadModal(true)}
               className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
             >
-              Upload Your Kitchen Photo
+              Post Your Kitchen Photo
             </button>
             <button
               type="button"
-              onClick={() => setSourceMode('instagram')}
+              onClick={() => {
+                setSourceMode('recent');
+                setTopicFilter('All');
+                setSearch('');
+                onSyncExternal();
+              }}
               className="px-4 py-2.5 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg cursor-pointer"
             >
-              Browse Live Instagram Pages
+              Load All Recent Photos
             </button>
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {chefMediaPosts.map((post) => {
-            const isVideo = Boolean(post.video) || post.category === 'Cooking Video';
-            const postChef = chefs.find((c) => c.id === post.authorId) || {
-              id: post.authorId,
-              name: post.authorName,
-              email: '',
-              phone: '',
-              currentWorkplace: post.authorWorkplace,
-              title: post.authorRole,
-              city: post.city.split(',')[0] || post.city,
-              country: post.city.split(',')[1]?.trim() || 'Global',
-              avatar: post.authorAvatar,
-              cuisines: [],
-              experienceYears: post.authorExperienceYears,
-              verified: true,
-              bio: '',
-              languages: ['English'],
-            };
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {displayedItems.map((post) => {
+              const isVideo = Boolean(post.video) || post.category === 'Cooking Video';
+              const extHref = safeExternalUrl(post.externalUrl);
+              const isCommentsOpen = Boolean(openComments[post.id]);
+              const postChef = chefs.find((c) => c.id === post.authorId) || {
+                id: post.authorId,
+                name: post.authorName,
+                email: '',
+                phone: '',
+                currentWorkplace: post.authorWorkplace,
+                title: post.authorRole,
+                city: post.city.split(',')[0] || post.city,
+                country: post.city.split(',')[1]?.trim() || 'Global',
+                avatar: post.authorAvatar,
+                cuisines: [],
+                experienceYears: post.authorExperienceYears,
+                verified: true,
+                bio: '',
+                languages: ['English'],
+              };
 
-            return (
-              <article
-                key={post.id}
-                className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col"
-              >
-                <div className="relative aspect-[4/3] bg-slate-950">
-                  {post.video ? (
-                    <video src={post.video} controls className="w-full h-full object-cover" />
-                  ) : (
-                    <>
-                      <ResilientImage
-                        src={post.image || ASSETS.dishFeast}
-                        alt={post.title}
-                        className="w-full h-full object-cover"
-                      />
-                      {isVideo && (
-                        <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-950/80 text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
-                          <Play className="w-3 h-3 fill-white" />
-                          Cooking Video
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-
-                <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2.5">
+              return (
+                <article
+                  key={post.id}
+                  className="border border-slate-200 rounded-xl overflow-hidden bg-white flex flex-col"
+                >
+                  {/* Embedded Photo / Video — rendered directly inside the page */}
+                  <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden group">
+                    {post.video ? (
+                      <video src={post.video} controls className="w-full h-full object-cover" />
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => onSelectChef(postChef)}
-                        className="shrink-0 cursor-pointer"
+                        onClick={() => setActiveLightboxId(post.id)}
+                        className="w-full h-full block cursor-pointer text-left"
+                        aria-label={`Open full view of ${post.title}`}
                       >
                         <ResilientImage
-                          src={post.authorAvatar}
-                          alt={post.authorName}
-                          className="w-8 h-8 rounded-full object-cover object-top"
+                          src={post.image || ASSETS.dishFeast}
+                          alt={post.title}
+                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                         />
+                        {isVideo && (
+                          <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-950/80 text-white text-[11px] font-semibold inline-flex items-center gap-1.5">
+                            <Play className="w-3 h-3 fill-white" />
+                            Cooking Video
+                          </div>
+                        )}
                       </button>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 truncate">
-                          {post.authorName} · {post.authorExperienceYears} yrs in kitchen
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">{post.city}</p>
+                    )}
+                    <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[11px] font-medium">
+                      {post.timestamp}
+                    </span>
+                  </div>
+
+                  <div className="p-4 space-y-3 flex-1 flex flex-col justify-between">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => !post.isExtracted && onSelectChef(postChef)}
+                          className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                        >
+                          <ResilientImage
+                            src={post.authorAvatar}
+                            alt={post.authorName}
+                            className="w-8 h-8 rounded-full object-cover object-top shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 truncate">
+                              {post.authorName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {post.sourceLabel || post.city}
+                            </p>
+                          </div>
+                        </button>
                       </div>
+
+                      <h2
+                        onClick={() => setActiveLightboxId(post.id)}
+                        className="font-editorial text-base font-semibold text-slate-900 line-clamp-2 cursor-pointer hover:text-[#C85814]"
+                      >
+                        {post.title}
+                      </h2>
+                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                        {post.body}
+                      </p>
                     </div>
-                    <h2 className="font-editorial text-base font-semibold text-slate-900 line-clamp-2">
-                      {post.title}
-                    </h2>
-                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                      {post.body}
-                    </p>
-                  </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 tabular-nums">
-                    <button
-                      type="button"
-                      onClick={() => onToggleLikePost(post.id)}
-                      className="inline-flex items-center gap-1.5 hover:text-[#E86F24] cursor-pointer"
-                    >
-                      <Heart
-                        className={`w-4 h-4 ${post.likedByMe ? 'fill-[#E86F24] text-[#E86F24]' : ''}`}
-                      />
-                      {post.likes}
-                    </button>
+                    <div className="space-y-2.5 pt-3 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
+                        <div className="flex items-center gap-3.5">
+                          <button
+                            type="button"
+                            onClick={() => onVotePost(post.id, 1)}
+                            className={`inline-flex items-center gap-1 cursor-pointer ${
+                              post.userVote === 1 ? 'text-[#E86F24] font-semibold' : 'hover:text-slate-900'
+                            }`}
+                          >
+                            <ArrowBigUp
+                              className={`w-4 h-4 ${post.userVote === 1 ? 'fill-[#E86F24]' : ''}`}
+                            />
+                            {post.upvotes}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleLikePost(post.id)}
+                            className="inline-flex items-center gap-1 hover:text-[#E86F24] cursor-pointer"
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${post.likedByMe ? 'fill-[#E86F24] text-[#E86F24]' : ''}`}
+                            />
+                            {post.likes}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenComments((prev) => ({ ...prev, [post.id]: !prev[post.id] }))
+                            }
+                            className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            {post.comments.length}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleSavePost(post.id)}
+                            className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                          >
+                            <Bookmark
+                              className={`w-4 h-4 ${
+                                post.savedByMe ? 'fill-slate-900 text-slate-900' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenPrivateChat(postChef)}
-                      className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold hover:text-slate-900 cursor-pointer"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      Message Chef
-                    </button>
+                        {extHref ? (
+                          <a
+                            href={extHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C85814] hover:text-slate-900"
+                          >
+                            Source
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPrivateChat(postChef)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-slate-900 cursor-pointer"
+                          >
+                            Message Chef
+                          </button>
+                        )}
+                      </div>
+
+                      {(isCommentsOpen || post.comments.length > 0) && (
+                        <div className="pt-2 border-t border-slate-100 space-y-2">
+                          {post.comments.map((c) => (
+                            <div key={c.id} className="text-xs bg-slate-50 rounded-lg px-2.5 py-1.5">
+                              <span className="font-semibold text-slate-900">{c.author}</span>{' '}
+                              <span className="text-slate-600">{c.text}</span>
+                            </div>
+                          ))}
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const text = commentInputs[post.id]?.trim();
+                              if (!text) return;
+                              onAddComment(post.id, currentChef.name, text);
+                              setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
+                            }}
+                            className="flex gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={commentInputs[post.id] || ''}
+                              onChange={(e) =>
+                                setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
+                              }
+                              placeholder="Add a chef note..."
+                              className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                            </button>
+                          </form>
+                        </div>
+                      )}
+                    </div>
                   </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {visibleCount < activeItems.length && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 24)}
+                className="px-6 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Load More Photos (Showing {displayedItems.length} of {activeItems.length})
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Embedded Full-Size Photo Viewer Modal */}
+      {lightboxPost && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          onClick={() => setActiveLightboxId(null)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-2xl overflow-hidden border border-slate-200 shadow-2xl my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ResilientImage
+                  src={lightboxPost.authorAvatar}
+                  alt={lightboxPost.authorName}
+                  className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900 truncate">
+                    {lightboxPost.authorName}
+                  </p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {lightboxPost.sourceLabel || lightboxPost.city} · {lightboxPost.timestamp}
+                  </p>
                 </div>
-              </article>
-            );
-          })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveLightboxId(null)}
+                className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+                aria-label="Close photo preview"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950 flex items-center justify-center max-h-[65vh] overflow-hidden">
+              <ResilientImage
+                src={lightboxPost.image || ASSETS.dishFeast}
+                alt={lightboxPost.title}
+                className="w-full max-h-[65vh] object-contain"
+              />
+            </div>
+
+            <div className="p-5 space-y-3">
+              <h3 className="font-editorial text-xl font-semibold text-slate-900">
+                {lightboxPost.title}
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">{lightboxPost.body}</p>
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100">
+                <div className="flex items-center gap-4 text-xs text-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => onToggleLikePost(lightboxPost.id)}
+                    className="inline-flex items-center gap-1.5 hover:text-[#E86F24] cursor-pointer"
+                  >
+                    <Heart
+                      className={`w-4 h-4 ${
+                        lightboxPost.likedByMe ? 'fill-[#E86F24] text-[#E86F24]' : ''
+                      }`}
+                    />
+                    {lightboxPost.likes} Likes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSavePost(lightboxPost.id)}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-900 cursor-pointer"
+                  >
+                    <Bookmark
+                      className={`w-4 h-4 ${
+                        lightboxPost.savedByMe ? 'fill-slate-900 text-slate-900' : ''
+                      }`}
+                    />
+                    {lightboxPost.savedByMe ? 'Saved' : 'Save'}
+                  </button>
+                </div>
+
+                {safeExternalUrl(lightboxPost.externalUrl) && (
+                  <a
+                    href={safeExternalUrl(lightboxPost.externalUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    View Original Post
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

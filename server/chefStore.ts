@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import type { Chef } from '../src/types.ts';
+import { REAL_CHEF_PHOTOS } from '../src/data/realPhotos.ts';
 import {
   invalidateReadCache,
   millionChefDirectory,
@@ -49,17 +50,17 @@ const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
-const DEFAULT_CHEF_AVATAR = '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg';
+const DEFAULT_CHEF_AVATAR = REAL_CHEF_PHOTOS.chefJulian;
 
 const LEGACY_AVATAR_UPGRADES: Record<string, string> = {
-  '/src/assets/images/chef_portrait_julian_1795764960922.jpg':
-    '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
-  '/src/assets/images/chef_portrait_nadia_1795764962718.jpg':
-    '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
-  '/src/assets/images/chef_portrait_marco_1795764962602.jpg':
-    '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
-  '/src/assets/images/chef_portrait_hana_1795764964337.jpg':
-    '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
+  '/src/assets/images/chef_portrait_julian_1795764960922.jpg': REAL_CHEF_PHOTOS.chefJulian,
+  '/src/assets/images/chef_portrait_nadia_1795764962718.jpg': REAL_CHEF_PHOTOS.chefNadia,
+  '/src/assets/images/chef_portrait_marco_1795764962602.jpg': REAL_CHEF_PHOTOS.chefMarco,
+  '/src/assets/images/chef_portrait_hana_1795764964337.jpg': REAL_CHEF_PHOTOS.chefHana,
+  '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg': REAL_CHEF_PHOTOS.chefJulian,
+  '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg': REAL_CHEF_PHOTOS.chefNadia,
+  '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg': REAL_CHEF_PHOTOS.chefMarco,
+  '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg': REAL_CHEF_PHOTOS.chefHana,
 };
 
 const SEED_CHEFS: Chef[] = [
@@ -72,7 +73,7 @@ const SEED_CHEFS: Chef[] = [
     title: 'Head Chef & Wood-Fire Cook',
     city: 'Lyon',
     country: 'France',
-    avatar: '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
+    avatar: REAL_CHEF_PHOTOS.chefJulian,
     cuisines: ['French Fine Dining', 'Mediterranean', 'Wood-Fire Grill'],
     experienceYears: 14,
     verified: true,
@@ -93,7 +94,7 @@ const SEED_CHEFS: Chef[] = [
     title: 'Head Pastry Chef',
     city: 'Dubai',
     country: 'UAE',
-    avatar: '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
+    avatar: REAL_CHEF_PHOTOS.chefNadia,
     cuisines: ['Pastry & Patisserie', 'Levantine & Middle Eastern', 'French Fine Dining'],
     experienceYears: 11,
     verified: true,
@@ -114,7 +115,7 @@ const SEED_CHEFS: Chef[] = [
     title: 'Pasta Chef & Kitchen Owner',
     city: 'London',
     country: 'UK',
-    avatar: '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
+    avatar: REAL_CHEF_PHOTOS.chefMarco,
     cuisines: ['Italian', 'Coastal Seafood', 'Handmade Pasta'],
     experienceYears: 16,
     verified: true,
@@ -135,7 +136,7 @@ const SEED_CHEFS: Chef[] = [
     title: 'Executive Chef',
     city: 'Riyadh',
     country: 'Saudi Arabia',
-    avatar: '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
+    avatar: REAL_CHEF_PHOTOS.chefHana,
     cuisines: ['Pan-Asian', 'Modern Kaiseki', 'Robata Grill'],
     experienceYears: 12,
     verified: true,
@@ -373,7 +374,9 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith('/src/assets/images/')) return trimmed;
+  if (trimmed.startsWith('/src/assets/images/')) {
+    return LEGACY_AVATAR_UPGRADES[trimmed] || DEFAULT_CHEF_AVATAR;
+  }
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     if (trimmed.length <= 6_000_000) return trimmed;
   }
@@ -383,7 +386,10 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
       parsed.protocol === 'https:' &&
       trimmed.length <= 500 &&
       (parsed.hostname === 'lh3.googleusercontent.com' ||
-        parsed.hostname.endsWith('.googleusercontent.com'))
+        parsed.hostname.endsWith('.googleusercontent.com') ||
+        parsed.hostname === 'upload.wikimedia.org' ||
+        parsed.hostname === 'thumb.wikimedia.org' ||
+        parsed.hostname === 'live.staticflickr.com')
     ) {
       return trimmed;
     }

@@ -8,15 +8,17 @@ import {
   PostCategory,
 } from '../types';
 
+import { REAL_CHEF_PHOTOS } from './realPhotos';
+
 export const ASSETS = {
-  heroDining: '/src/assets/images/human_team_family_meal_1796373525119.jpg',
-  chefJulian: '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
-  chefNadia: '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
-  chefMarco: '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
-  chefHana: '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
-  dishFeast: '/src/assets/images/human_chef_laughing_pass_1796373524039.jpg',
-  dishPastry: '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
-  dishPasta: '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
+  heroDining: REAL_CHEF_PHOTOS.kitchenBrigade,
+  chefJulian: REAL_CHEF_PHOTOS.chefJulian,
+  chefNadia: REAL_CHEF_PHOTOS.chefNadia,
+  chefMarco: REAL_CHEF_PHOTOS.chefMarco,
+  chefHana: REAL_CHEF_PHOTOS.chefHana,
+  dishFeast: REAL_CHEF_PHOTOS.kitchenTeamRecipe,
+  dishPastry: REAL_CHEF_PHOTOS.pastryBench,
+  dishPasta: REAL_CHEF_PHOTOS.pastaPlate,
 } as const;
 
 export function autoClassifyPost(params: {

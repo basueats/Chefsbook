@@ -1,21 +1,37 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowBigUp,
   BookOpen,
   Bookmark,
   ChefHat,
+  Clock,
   ExternalLink,
   Heart,
   ImagePlus,
+  Loader2,
   MessageCircle,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Utensils,
   X,
 } from 'lucide-react';
 import { Chef, CommunityGroup, CommunityPost, ExternalFeedMeta } from '../types';
 import { ResilientImage } from './ResilientImage';
+
+interface EmbeddedRecipeDetail {
+  title: string;
+  description: string;
+  image?: string;
+  prepTime?: string;
+  cookTime?: string;
+  totalTime?: string;
+  servings?: string;
+  ingredients: string[];
+  instructions: string[];
+  sourceUrl: string;
+}
 
 function safeExternalUrl(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -69,30 +85,41 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
 
   const [search, setSearch] = useState('');
   const [savedOnly, setSavedOnly] = useState(false);
-  const [sourceMode, setSourceMode] = useState<'auto' | 'chefs' | 'external'>('auto');
+  const [sourceMode, setSourceMode] = useState<'all' | 'chefs' | 'external'>('all');
+  const [visibleCount, setVisibleCount] = useState(24);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+
+  // Embedded Reader Modal State (reads full Allrecipes ingredients/steps or full Chefest book right inside the website!)
+  const [readerPostId, setReaderPostId] = useState<string | null>(null);
+  const [recipeDetail, setRecipeDetail] = useState<EmbeddedRecipeDetail | null>(null);
+  const [recipeDetailLoading, setRecipeDetailLoading] = useState(false);
+  const [recipeDetailError, setRecipeDetailError] = useState<string | null>(null);
 
   // Create form state
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [imageData, setImageData] = useState('');
 
+  useEffect(() => {
+    setVisibleCount(24);
+    setReaderPostId(null);
+    setRecipeDetail(null);
+    setRecipeDetailError(null);
+  }, [mode]);
+
   const chefUploadedItems = posts.filter(
     (p) => !p.isExtracted && p.category === targetCategory
   );
 
-  // Automatic fallback: show chef uploads when present, or extract from Allrecipes / Chefest!
-  const effectiveSource =
-    sourceMode === 'auto'
-      ? chefUploadedItems.length > 0
-        ? 'chefs'
-        : 'external'
-      : sourceMode;
-
+  // Combine member posts + all 100+ embedded Allrecipes recipes / Chefest books so every item looks like a native post
   const activeCollection =
-    effectiveSource === 'chefs' ? chefUploadedItems : externalItems;
+    sourceMode === 'chefs'
+      ? chefUploadedItems
+      : sourceMode === 'external'
+      ? externalItems
+      : [...chefUploadedItems, ...externalItems];
 
   const items = activeCollection.filter((p) => {
     if (savedOnly && !p.savedByMe) return false;
@@ -105,6 +132,41 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
       p.city.toLowerCase().includes(q)
     );
   });
+
+  const displayedItems = items.slice(0, visibleCount);
+  const readerPost = readerPostId
+    ? activeCollection.find((p) => p.id === readerPostId) || null
+    : null;
+
+  const openEmbeddedReader = async (post: CommunityPost) => {
+    setReaderPostId(post.id);
+    setRecipeDetail(null);
+    setRecipeDetailError(null);
+    if (isRecipes && post.externalUrl && post.externalUrl.includes('allrecipes.com')) {
+      setRecipeDetailLoading(true);
+      try {
+        const res = await fetch(
+          `/api/feeds/recipe-detail?url=${encodeURIComponent(post.externalUrl)}`
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { detail?: EmbeddedRecipeDetail };
+          if (data.detail) {
+            setRecipeDetail(data.detail);
+          }
+        } else {
+          setRecipeDetailError(
+            'Full step-by-step recipe preview could not load right now — you can open the original Allrecipes page below.'
+          );
+        }
+      } catch {
+        setRecipeDetailError(
+          'Could not fetch the full ingredients right now — open the original Allrecipes page below.'
+        );
+      } finally {
+        setRecipeDetailLoading(false);
+      }
+    }
+  };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,13 +205,13 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
     setBody('');
     setImageData('');
     setShowCreateModal(false);
-    setSourceMode('chefs');
+    setSourceMode('all');
   };
 
   const sourceSiteUrl = isRecipes
     ? 'https://www.allrecipes.com/recipes-a-z-6735880'
     : 'https://chefest.supritamone.com/';
-  const sourceSiteName = isRecipes ? 'Allrecipes A–Z' : 'Chefest Books';
+  const sourceSiteName = isRecipes ? 'Allrecipes' : 'Chefest Books';
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-7">
@@ -158,16 +220,16 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
           <p className="text-sm font-medium text-[#C85814] inline-flex items-center gap-1.5">
             {isRecipes ? <ChefHat className="w-4 h-4" /> : <BookOpen className="w-4 h-4" />}
             {isRecipes
-              ? 'Kitchen Recipes & Real Allrecipes Collection'
-              : 'Chef Reading List & Chefest Book Archive'}
+              ? '100% Real Embedded Allrecipes Collection & Chef Posts'
+              : '100% Real Embedded Chefest Culinary Library & Chef Books'}
           </p>
           <h1 className="font-editorial text-4xl text-slate-900 mt-1">
             {isRecipes ? 'Chef Recipes' : 'Culinary Books'} ({items.length})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
             {isRecipes
-              ? 'Cook from recipes shared by Chefsbook members, or browse real recipes with their original photography directly from Allrecipes.'
-              : 'Explore cookbooks recommended by working chefs alongside live culinary editions from Chefest.'}
+              ? `Explore ${externalItems.length}+ real Allrecipes dishes with their original photos embedded right here. Click any recipe to read ingredients & steps inside Chefsbook, comment, save, or open the original Allrecipes link.`
+              : `Browse ${externalItems.length}+ real culinary books from Chefest with their original covers and descriptions embedded right here. Click any book to read details inside Chefsbook or open on Chefest.`}
           </p>
         </div>
 
@@ -175,14 +237,11 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
           <button
             type="button"
             disabled={isSyncingExternal}
-            onClick={() => {
-              setSourceMode('external');
-              onSyncExternal();
-            }}
+            onClick={() => onSyncExternal()}
             className="px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingExternal ? 'animate-spin' : ''}`} />
-            {isSyncingExternal ? `Syncing ${sourceSiteName}...` : `Sync ${sourceSiteName}`}
+            {isSyncingExternal ? `Refreshing ${sourceSiteName}...` : `Refresh ${sourceSiteName}`}
           </button>
 
           <button
@@ -191,7 +250,7 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
             className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            {isRecipes ? 'Share a Recipe' : 'Share a Culinary Book'}
+            {isRecipes ? 'Post a Recipe' : 'Post a Culinary Book'}
           </button>
         </div>
       </div>
@@ -201,30 +260,39 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
           <button
             type="button"
-            onClick={() => setSourceMode('auto')}
+            onClick={() => {
+              setSourceMode('all');
+              setVisibleCount(24);
+            }}
             className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-              sourceMode === 'auto' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              sourceMode === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
-            Auto ({chefUploadedItems.length > 0 ? 'Chef Uploads' : sourceSiteName})
+            All Embedded ({chefUploadedItems.length + externalItems.length})
           </button>
           <button
             type="button"
-            onClick={() => setSourceMode('chefs')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-              sourceMode === 'chefs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-            }`}
-          >
-            Chef Uploads ({chefUploadedItems.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSourceMode('external')}
+            onClick={() => {
+              setSourceMode('external');
+              setVisibleCount(24);
+            }}
             className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
               sourceMode === 'external' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
             {sourceSiteName} ({externalItems.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceMode('chefs');
+              setVisibleCount(24);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+              sourceMode === 'chefs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            Member Posts ({chefUploadedItems.length})
           </button>
         </div>
 
@@ -234,11 +302,14 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setVisibleCount(24);
+              }}
               placeholder={
                 isRecipes
-                  ? 'Search recipe title, ingredients, or chef...'
-                  : 'Search book title, author, or topic...'
+                  ? 'Search 100+ real Allrecipes dishes, cuisine, or chef...'
+                  : 'Search 100+ Chefest culinary books, pastry, garde manger...'
               }
               className="w-full pl-10 pr-4 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             />
@@ -271,7 +342,7 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
       <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-slate-800">
-            {isRecipes ? 'Live Allrecipes Source:' : 'Live Book Source:'}
+            {isRecipes ? 'Original Recipe Source:' : 'Original Book Archive:'}
           </span>
           <a
             href={sourceSiteUrl}
@@ -285,25 +356,29 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         </div>
         {externalMeta.lastSyncedAt && (
           <span className="text-slate-500 font-mono text-[11px]">
-            Updated {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            Updated{' '}
+            {new Date(externalMeta.lastSyncedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
           </span>
         )}
       </div>
 
-      {externalMeta.error && effectiveSource === 'external' && (
+      {externalMeta.error && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
           {externalMeta.error}
         </div>
       )}
 
-      {items.length === 0 ? (
+      {displayedItems.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
           <p className="text-sm text-slate-600">
-            {effectiveSource === 'chefs'
-              ? `No chefs have shared ${isRecipes ? 'recipes' : 'culinary books'} here yet.`
+            {sourceMode === 'chefs'
+              ? `No members have posted ${isRecipes ? 'recipes' : 'culinary books'} here yet.`
               : isSyncingExternal
-              ? `Loading real ${isRecipes ? 'recipes from Allrecipes' : 'books from Chefest'}...`
-              : `No ${isRecipes ? 'recipes' : 'culinary books'} matched this view.`}
+              ? `Loading 100+ real ${isRecipes ? 'Allrecipes recipes' : 'Chefest culinary books'}...`
+              : `No ${isRecipes ? 'recipes' : 'culinary books'} matched this search.`}
           </p>
           <div className="flex justify-center gap-3">
             <button
@@ -311,98 +386,146 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
               onClick={() => setShowCreateModal(true)}
               className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
             >
-              {isRecipes ? 'Share First Recipe' : 'Share First Book'}
+              {isRecipes ? 'Post First Recipe' : 'Post First Book'}
             </button>
             <button
               type="button"
               onClick={() => {
-                setSourceMode('external');
+                setSourceMode('all');
+                setSearch('');
                 onSyncExternal();
               }}
               className="px-4 py-2 text-xs font-semibold text-slate-800 border border-slate-300 rounded-lg cursor-pointer"
             >
-              Sync {sourceSiteName}
+              Refresh {sourceSiteName}
             </button>
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {items.map((post) => {
-            const postChef = chefs.find((c) => c.id === post.authorId) || {
-              id: post.authorId,
-              name: post.authorName,
-              email: '',
-              phone: '',
-              currentWorkplace: post.authorWorkplace,
-              title: post.authorRole,
-              city: post.city.split(',')[0] || post.city,
-              country: post.city.split(',')[1]?.trim() || 'Global',
-              avatar: post.authorAvatar,
-              cuisines: [],
-              experienceYears: post.authorExperienceYears,
-              verified: true,
-              bio: '',
-              languages: ['English'],
-            };
-            const isCommentsOpen = Boolean(openComments[post.id]);
-            const extHref = safeExternalUrl(post.externalUrl);
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {displayedItems.map((post) => {
+              const postChef = chefs.find((c) => c.id === post.authorId) || {
+                id: post.authorId,
+                name: post.authorName,
+                email: '',
+                phone: '',
+                currentWorkplace: post.authorWorkplace,
+                title: post.authorRole,
+                city: post.city.split(',')[0] || post.city,
+                country: post.city.split(',')[1]?.trim() || 'Global',
+                avatar: post.authorAvatar,
+                cuisines: [],
+                experienceYears: post.authorExperienceYears,
+                verified: true,
+                bio: '',
+                languages: ['English'],
+              };
+              const isCommentsOpen = Boolean(openComments[post.id]);
+              const extHref = safeExternalUrl(post.externalUrl);
 
-            return (
-              <article
-                key={post.id}
-                className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
-              >
-                {post.image && (
-                  <div className="aspect-[16/9] bg-slate-100 border-b border-slate-200 overflow-hidden">
-                    <ResilientImage
-                      src={post.image}
-                      alt={post.title}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                )}
+              return (
+                <article
+                  key={post.id}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                >
+                  {post.image && (
+                    <button
+                      type="button"
+                      onClick={() => void openEmbeddedReader(post)}
+                      className={`w-full block border-b border-slate-200 overflow-hidden cursor-pointer group ${
+                        isRecipes ? 'aspect-[4/3] bg-slate-100' : 'h-64 bg-slate-100/80 p-3 flex items-center justify-center'
+                      }`}
+                    >
+                      <ResilientImage
+                        src={post.image}
+                        alt={post.title}
+                        className={
+                          isRecipes
+                            ? 'w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300'
+                            : 'max-h-full max-w-full object-contain rounded shadow-xs group-hover:scale-[1.02] transition-transform duration-300'
+                        }
+                      />
+                    </button>
+                  )}
 
-                <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => !post.isExtracted && onSelectChef(postChef)}
-                        className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+                  <div className="p-4 sm:p-5 space-y-3.5 flex-1 flex flex-col justify-between">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => !post.isExtracted && onSelectChef(postChef)}
+                          className="flex items-center gap-2 text-left min-w-0 cursor-pointer group"
+                        >
+                          <ResilientImage
+                            src={post.authorAvatar}
+                            alt={post.authorName}
+                            className="w-8 h-8 rounded-full object-cover object-top shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
+                              {post.authorName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {post.authorWorkplace} · {post.timestamp}
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+
+                      <h2
+                        onClick={() => void openEmbeddedReader(post)}
+                        className="font-editorial text-lg font-semibold text-slate-900 leading-snug line-clamp-2 cursor-pointer hover:text-[#C85814]"
                       >
-                        <ResilientImage
-                          src={post.authorAvatar}
-                          alt={post.authorName}
-                          className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
-                            {post.isExtracted
-                              ? post.authorName
-                              : `${post.authorName} · ${post.authorExperienceYears} yrs exp`}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {post.authorWorkplace} · {post.timestamp}
-                          </p>
-                        </div>
-                      </button>
-
-                      <span className="text-[11px] font-semibold text-[#C85814] shrink-0">
-                        {post.sourceLabel || post.category}
-                      </span>
+                        {post.title}
+                      </h2>
+                      <p className="text-xs text-slate-600 leading-relaxed line-clamp-3 whitespace-pre-line">
+                        {post.body}
+                      </p>
                     </div>
 
-                    <h2 className="font-editorial text-xl font-semibold text-slate-900 leading-snug">
-                      {post.title}
-                    </h2>
-                    <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                      {post.body}
-                    </p>
-                  </div>
+                    <div className="space-y-3 pt-3 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void openEmbeddedReader(post)}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {isRecipes ? (
+                            <>
+                              <Utensils className="w-3.5 h-3.5" />
+                              Read Recipe Here
+                            </>
+                          ) : (
+                            <>
+                              <BookOpen className="w-3.5 h-3.5" />
+                              Read Book Here
+                            </>
+                          )}
+                        </button>
 
-                  <div className="space-y-3 pt-3 border-t border-slate-100">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
-                      <div className="flex items-center gap-4">
+                        {extHref ? (
+                          <a
+                            href={extHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1"
+                          >
+                            {isRecipes ? 'Allrecipes' : 'Chefest'}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPrivateChat(postChef)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            Chat Chef
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-4 text-xs text-slate-600 tabular-nums">
                         <button
                           type="button"
                           onClick={() => onVotePost(post.id, 1)}
@@ -427,22 +550,20 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
                           />
                           {post.likes}
                         </button>
-                        {!post.isExtracted && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenComments((prev) => ({ ...prev, [post.id]: !prev[post.id] }))
-                            }
-                            className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                            {post.comments.length}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenComments((prev) => ({ ...prev, [post.id]: !prev[post.id] }))
+                          }
+                          className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          {post.comments.length}
+                        </button>
                         <button
                           type="button"
                           onClick={() => onToggleSavePost(post.id)}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                          className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ml-auto"
                         >
                           <Bookmark
                             className={`w-4 h-4 ${
@@ -453,71 +574,241 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
                         </button>
                       </div>
 
-                      {extHref ? (
-                        <a
-                          href={extHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5"
-                        >
-                          {isRecipes ? 'Open on Allrecipes' : 'Read on Chefest'}
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onOpenPrivateChat(postChef)}
-                          className="px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          Chat Chef
-                        </button>
+                      {(isCommentsOpen || post.comments.length > 0) && (
+                        <div className="pt-2 border-t border-slate-100 space-y-2">
+                          {post.comments.map((c) => (
+                            <div key={c.id} className="text-xs bg-slate-50 rounded-lg px-2.5 py-1.5">
+                              <span className="font-semibold text-slate-900">{c.author}</span>{' '}
+                              <span className="text-slate-600">{c.text}</span>
+                              <span className="text-slate-400 ml-1.5">{c.time}</span>
+                            </div>
+                          ))}
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const text = commentInputs[post.id]?.trim();
+                              if (!text) return;
+                              onAddComment(post.id, currentChef.name, text);
+                              setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
+                            }}
+                            className="flex gap-1.5"
+                          >
+                            <input
+                              type="text"
+                              value={commentInputs[post.id] || ''}
+                              onChange={(e) =>
+                                setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
+                              }
+                              placeholder="Write a kitchen note..."
+                              className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                            </button>
+                          </form>
+                        </div>
                       )}
                     </div>
-
-                    {!post.isExtracted && (isCommentsOpen || post.comments.length > 0) && (
-                      <div className="pt-2 border-t border-slate-100 space-y-2">
-                        {post.comments.map((c) => (
-                          <div key={c.id} className="text-xs bg-slate-50 rounded-lg px-3 py-2">
-                            <span className="font-semibold text-slate-900">{c.author}</span>{' '}
-                            <span className="text-slate-600">{c.text}</span>
-                            <span className="text-slate-400 ml-2">{c.time}</span>
-                          </div>
-                        ))}
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const text = commentInputs[post.id]?.trim();
-                            if (!text) return;
-                            onAddComment(post.id, currentChef.name, text);
-                            setCommentInputs((prev) => ({ ...prev, [post.id]: '' }));
-                          }}
-                          className="flex gap-2"
-                        >
-                          <input
-                            type="text"
-                            value={commentInputs[post.id] || ''}
-                            onChange={(e) =>
-                              setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
-                            }
-                            placeholder="Write a comment..."
-                            className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-lg"
-                          />
-                          <button
-                            type="submit"
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Send className="w-3 h-3" />
-                            Reply
-                          </button>
-                        </form>
-                      </div>
-                    )}
                   </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {visibleCount < items.length && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 24)}
+                className="px-6 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Load More {isRecipes ? 'Recipes' : 'Books'} (Showing {displayedItems.length} of{' '}
+                {items.length})
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Embedded Full Recipe / Book Reader Modal (read directly inside Chefsbook + external link!) */}
+      {readerPost && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-start sm:items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          onClick={() => setReaderPostId(null)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[#C85814]">
+                  {readerPost.sourceLabel || (isRecipes ? 'Allrecipes' : 'Chefest Culinary Books')}
+                </p>
+                <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-slate-900 truncate">
+                  {recipeDetail?.title || readerPost.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReaderPostId(null)}
+                className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0"
+                aria-label="Close reader"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="max-h-[78vh] overflow-y-auto p-5 sm:p-6 space-y-5">
+              {(recipeDetail?.image || readerPost.image) && (
+                <div
+                  className={
+                    isRecipes
+                      ? 'aspect-[16/9] rounded-xl overflow-hidden bg-slate-100 border border-slate-200'
+                      : 'h-72 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 p-4 flex items-center justify-center'
+                  }
+                >
+                  <ResilientImage
+                    src={recipeDetail?.image || readerPost.image || ''}
+                    alt={readerPost.title}
+                    className={
+                      isRecipes
+                        ? 'w-full h-full object-cover'
+                        : 'max-h-full max-w-full object-contain rounded shadow-sm'
+                    }
+                  />
                 </div>
-              </article>
-            );
-          })}
+              )}
+
+              {isRecipes && recipeDetailLoading && (
+                <div className="flex items-center gap-2.5 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#E86F24]" />
+                  <span>Loading full ingredients and step-by-step method from Allrecipes...</span>
+                </div>
+              )}
+
+              {isRecipes && recipeDetail ? (
+                <div className="space-y-5">
+                  {recipeDetail.description && (
+                    <p className="text-sm text-slate-700 leading-relaxed">
+                      {recipeDetail.description}
+                    </p>
+                  )}
+
+                  {(recipeDetail.prepTime ||
+                    recipeDetail.cookTime ||
+                    recipeDetail.totalTime ||
+                    recipeDetail.servings) && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {recipeDetail.prepTime && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Prep
+                          </p>
+                          <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                            {recipeDetail.prepTime}
+                          </p>
+                        </div>
+                      )}
+                      {recipeDetail.cookTime && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Cook
+                          </p>
+                          <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                            {recipeDetail.cookTime}
+                          </p>
+                        </div>
+                      )}
+                      {recipeDetail.totalTime && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <p className="text-[11px] text-slate-500">Total</p>
+                          <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                            {recipeDetail.totalTime}
+                          </p>
+                        </div>
+                      )}
+                      {recipeDetail.servings && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                          <p className="text-[11px] text-slate-500">Yield</p>
+                          <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                            {recipeDetail.servings}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {recipeDetail.ingredients.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="font-editorial text-lg font-semibold text-slate-900">
+                        Ingredients
+                      </h3>
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm text-slate-700 list-disc pl-5">
+                        {recipeDetail.ingredients.map((ing, i) => (
+                          <li key={i}>{ing}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {recipeDetail.instructions.length > 0 && (
+                    <div className="space-y-2.5">
+                      <h3 className="font-editorial text-lg font-semibold text-slate-900">
+                        Directions
+                      </h3>
+                      <ol className="space-y-2.5 text-sm text-slate-700 list-decimal pl-5 leading-relaxed">
+                        {recipeDetail.instructions.map((step, i) => (
+                          <li key={i}>{step}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {readerPost.body}
+                  </p>
+                  {recipeDetailError && (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                      {recipeDetailError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 sm:px-6 py-4 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => onToggleSavePost(readerPost.id)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Bookmark
+                  className={`w-3.5 h-3.5 ${
+                    readerPost.savedByMe ? 'fill-slate-900 text-slate-900' : ''
+                  }`}
+                />
+                {readerPost.savedByMe ? 'Saved to Library' : 'Save to Library'}
+              </button>
+
+              {safeExternalUrl(readerPost.externalUrl) && (
+                <a
+                  href={safeExternalUrl(readerPost.externalUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5"
+                >
+                  {isRecipes ? 'Open Full Page on Allrecipes' : 'Open Book on Chefest'}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -551,8 +842,8 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={
                   isRecipes
-                    ? 'e.g. Recipe: Saffron Beurre Blanc & Crispy Sea Bass'
-                    : 'e.g. Book: Salt, Fat, Acid, Heat by Samin Nosrat'
+                    ? 'e.g. Saffron Beurre Blanc & Crispy Sea Bass'
+                    : 'e.g. Salt, Fat, Acid, Heat by Samin Nosrat'
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />

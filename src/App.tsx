@@ -100,16 +100,16 @@ export default function App() {
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
-    'chefsbook_communities_v4',
+    'chefsbook_communities_v5',
     INITIAL_COMMUNITIES
   );
-  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v3', INITIAL_STORIES);
+  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v4', INITIAL_STORIES);
   const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v2', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
-  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v2', INITIAL_JOBS);
+  const [jobs, setJobs] = usePersistedState<CulinaryJob[]>('chefsbook_jobs_v3', INITIAL_JOBS);
   const [threads, setThreads] = usePersistedState<MessageThread[]>(
-    'chefsbook_messages_v3',
+    'chefsbook_messages_v4',
     INITIAL_MESSAGES
   );
 
@@ -457,22 +457,24 @@ export default function App() {
     }
   }, [adminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
-  // Auto-fetch live Instagram / Allrecipes / Chefest content whenever the user opens Photos & Videos, Recipes, or Books
+  // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, and Chefest Books when opening those sections
   const autoSyncedSectionRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
     if (activeSection !== 'media' && activeSection !== 'recipes' && activeSection !== 'books') {
       return;
     }
     const kind = activeSection;
+    const needsFreshBatch =
+      !externalFeeds.meta[kind].lastSyncedAt || externalFeeds[kind].length < 20;
     if (
-      !externalFeeds.meta[kind].lastSyncedAt &&
+      needsFreshBatch &&
       !autoSyncedSectionRef.current[kind] &&
       syncingExternalKind !== kind
     ) {
       autoSyncedSectionRef.current[kind] = true;
       void handleSyncExternalFeed(kind);
     }
-  }, [activeSection, externalFeeds.meta, syncingExternalKind, handleSyncExternalFeed]);
+  }, [activeSection, externalFeeds, syncingExternalKind, handleSyncExternalFeed]);
 
   const handleMarkThreadRead = useCallback(
     (participantId: string) => {
@@ -719,6 +721,15 @@ export default function App() {
     }
   };
 
+  const mutateExternalFeeds = (transform: (list: CommunityPost[]) => CommunityPost[]) => {
+    setExternalFeeds((prev) => ({
+      ...prev,
+      media: transform(prev.media),
+      recipes: transform(prev.recipes),
+      books: transform(prev.books),
+    }));
+  };
+
   const handleVotePost = (postId: string, dir: 1 | -1) => {
     const applyVote = (list: CommunityPost[]) =>
       list.map((p) => {
@@ -729,6 +740,7 @@ export default function App() {
       });
     setUserPosts(applyVote);
     setCommunityFeedPosts(applyVote);
+    mutateExternalFeeds(applyVote);
     syncPostMutation(postId, { action: 'vote', dir });
   };
 
@@ -741,6 +753,7 @@ export default function App() {
       );
     setUserPosts(applyLike);
     setCommunityFeedPosts(applyLike);
+    mutateExternalFeeds(applyLike);
     syncPostMutation(postId, { action: 'like' });
   };
 
@@ -749,6 +762,7 @@ export default function App() {
       list.map((p) => (p.id === postId ? { ...p, savedByMe: !p.savedByMe } : p));
     setUserPosts(applySave);
     setCommunityFeedPosts(applySave);
+    mutateExternalFeeds(applySave);
     syncPostMutation(postId, { action: 'save' });
   };
 
@@ -764,6 +778,7 @@ export default function App() {
       );
     setUserPosts(applyComment);
     setCommunityFeedPosts(applyComment);
+    mutateExternalFeeds(applyComment);
     syncPostMutation(postId, { action: 'comment', text });
   };
 
@@ -969,7 +984,10 @@ export default function App() {
             isSyncingExternal={syncingExternalKind === 'media'}
             onSyncExternal={() => handleSyncExternalFeed('media')}
             onCreatePost={handleCreatePost}
+            onVotePost={handleVotePost}
             onToggleLikePost={handleToggleLikePost}
+            onToggleSavePost={handleToggleSavePost}
+            onAddComment={handleAddComment}
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}
           />

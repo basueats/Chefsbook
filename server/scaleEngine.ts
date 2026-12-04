@@ -3,6 +3,8 @@ import fs from 'fs';
 import zlib from 'zlib';
 import type express from 'express';
 import type { Chef, CommunityGroup, CommunityPost, PostCategory } from '../src/types.ts';
+import { REAL_AVATAR_POOL, REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
+import { getExternalFeeds } from './contentSync.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicAsync } from './storagePaths.ts';
 
 const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
@@ -114,19 +116,9 @@ const CUISINE_CLUSTERS: string[][] = [
   ['Spanish & Tapas', 'Mediterranean', 'Seafood & Raw Bar'],
 ];
 
-const AVATAR_POOL = [
-  '/src/assets/images/human_portrait_chef_warm_1796373525501.jpg',
-  '/src/assets/images/human_portrait_chef_proud_1796373529517.jpg',
-  '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
-  '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
-];
+const AVATAR_POOL = REAL_AVATAR_POOL;
 
-const DISH_MEDIA_POOL = [
-  '/src/assets/images/human_team_family_meal_1796373525119.jpg',
-  '/src/assets/images/human_chef_laughing_pass_1796373524039.jpg',
-  '/src/assets/images/human_pastry_hands_flour_1796373524459.jpg',
-  '/src/assets/images/human_chef_tasting_spoon_1796373524029.jpg',
-];
+const DISH_MEDIA_POOL = REAL_KITCHEN_MEDIA_POOL;
 
 class MillionChefColumnarDirectory {
   readonly capacity: number;
@@ -889,7 +881,28 @@ export function queryCommunityFeed(params: {
   }
 
   const start = (params.page - 1) * params.limit;
-  const pagePosts = filtered.slice(start, start + params.limit);
+  const rawPagePosts = filtered.slice(start, start + params.limit);
+
+  // Enrich seeded community posts with unique real original photographs from live synced feeds
+  const ext = getExternalFeeds();
+  const realPhotos = ext.media.map((m) => m.image).filter((u): u is string => Boolean(u));
+  const realRecipes = ext.recipes.map((r) => r.image).filter((u): u is string => Boolean(u));
+  const realBooks = ext.books.map((b) => b.image).filter((u): u is string => Boolean(u));
+
+  const pagePosts = rawPagePosts.map((post, idx) => {
+    if (!post.image || !post.id.startsWith('post-scale-')) return post;
+    const globalIdx = start + idx;
+    if (post.category === 'Recipe' && realRecipes.length > 0) {
+      return { ...post, image: realRecipes[globalIdx % realRecipes.length] };
+    }
+    if (post.category === 'Book' && realBooks.length > 0) {
+      return { ...post, image: realBooks[globalIdx % realBooks.length] };
+    }
+    if (realPhotos.length > 0) {
+      return { ...post, image: realPhotos[globalIdx % realPhotos.length] };
+    }
+    return post;
+  });
 
   return {
     posts: pagePosts,
