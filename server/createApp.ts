@@ -8,13 +8,15 @@ import {
   boostChefFollowersInDb,
   completeChefProfileInDb,
   createChefRecordInDb,
+  findChefById,
   getAllChefsAdmin,
+  getAllRegisteredChefIds,
+  getFollowerIdsForChef,
   getFollowSummaryForChef,
   getPublicChefs,
   getRegisteredChefCount,
   getSmtpDiagnostics,
   getSmtpStatus,
-  isChefProfileComplete,
   issueEmailOtp,
   mergeCloudChefIntoDb,
   queryChefsPaginated,
@@ -38,6 +40,7 @@ import {
 import {
   fetchAllrecipesRecipeDetail,
   getExternalFeeds,
+  getFreshReelsStream,
   syncAllExternalFeeds,
   syncBooksFeed,
   syncMediaFeed,
@@ -45,6 +48,14 @@ import {
   syncReelsFeed,
   syncVideosFeed,
 } from './contentSync.ts';
+import {
+  getMessageThreadsForChef,
+  getNotificationsForChef,
+  markNotificationsReadInDb,
+  markThreadReadInDb,
+  pushChefNotification,
+  sendDirectMessageInDb,
+} from './notificationsStore.ts';
 import {
   addUserCommunityPost,
   adminBoostMultiplePosts,
@@ -1024,15 +1035,24 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required to follow chefs.' });
       return;
     }
-    if (!isChefProfileComplete(chef)) {
-      res.status(403).json({ error: 'Please complete your chef profile before following chefs.' });
-      return;
-    }
     const targetId = cleanText(req.params.id, 128);
     const result = toggleFollowChefInDb(chef.id, targetId);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
+    }
+    if (result.following) {
+      pushChefNotification({
+        recipientIds: [targetId],
+        type: 'friend',
+        actorId: chef.id,
+        actorName: chef.name,
+        actorAvatar: chef.avatar || '',
+        title: `${chef.name} added you as a chef friend`,
+        body: `${chef.title || 'Chef'} at ${chef.currentWorkplace || 'Chefsbook'} is now following your kitchen updates.`,
+        targetSection: 'chefs',
+        targetId: chef.id,
+      });
     }
     res.json({
       targetChefId: targetId,
@@ -1042,6 +1062,115 @@ export function createApiApp(): express.Express {
       followingIds: result.followingIds,
       myFollowingCount: result.followingIds.length,
     });
+  });
+
+  // Always-On Notifications & Direct Messages APIs (strictly scoped to signed-in chef)
+  app.get('/api/notifications', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getNotificationsForChef(chef.id));
+  });
+
+  app.patch('/api/notifications/read', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string').slice(0, 100)
+      : undefined;
+    res.json(markNotificationsReadInDb(chef.id, ids));
+  });
+
+  app.get('/api/messages/threads', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ threads: getMessageThreadsForChef(chef.id) });
+  });
+
+  app.post('/api/messages/send', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to send messages.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const recipientId = cleanText(body.recipientId, 128);
+    const text = cleanText(body.text, 1500);
+    const rawImage = typeof body.image === 'string' ? body.image.trim() : '';
+    const image =
+      rawImage &&
+      rawImage.length <= 5_000_000 &&
+      (rawImage.startsWith('data:image/') || isSafeHttpUrl(rawImage))
+        ? rawImage
+        : undefined;
+
+    if (!recipientId || recipientId === chef.id) {
+      res.status(400).json({ error: 'Valid recipient chef ID is required.' });
+      return;
+    }
+    if (!text && !image) {
+      res.status(400).json({ error: 'Message text or photo is required.' });
+      return;
+    }
+
+    const foundRecipient = findChefById(recipientId);
+    const recipient = foundRecipient
+      ? {
+          id: foundRecipient.id,
+          name: foundRecipient.name,
+          title: foundRecipient.title,
+          currentWorkplace: foundRecipient.currentWorkplace,
+          experienceYears: foundRecipient.experienceYears,
+          avatar: foundRecipient.avatar,
+        }
+      : {
+          id: recipientId,
+          name: cleanText(body.recipientName, 80, 'Chef'),
+          title: cleanText(body.recipientRole, 80, 'Chef'),
+          currentWorkplace: cleanText(body.recipientWorkplace, 100, 'Chefsbook Kitchen'),
+          experienceYears: 5,
+          avatar:
+            typeof body.recipientAvatar === 'string' && isSafeHttpUrl(body.recipientAvatar)
+              ? body.recipientAvatar
+              : '',
+        };
+
+    const saved = sendDirectMessageInDb({
+      sender: chef,
+      recipient,
+      text,
+      image,
+    });
+
+    res.status(201).json({
+      message: saved,
+      threads: getMessageThreadsForChef(chef.id),
+    });
+  });
+
+  app.patch('/api/messages/threads/:participantId/read', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const participantId = cleanText(req.params.participantId, 128);
+    if (!participantId) {
+      res.status(400).json({ error: 'Participant ID required.' });
+      return;
+    }
+    markThreadReadInDb(chef.id, participantId);
+    res.json({ ok: true });
   });
 
   // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
@@ -1228,10 +1357,6 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required to publish community posts.' });
       return;
     }
-    if (!isChefProfileComplete(chef)) {
-      res.status(403).json({ error: 'Please complete your chef registration profile first.' });
-      return;
-    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const title = cleanText(body.title, 180);
     const textBody = cleanText(body.body, 2500);
@@ -1256,11 +1381,11 @@ export function createApiApp(): express.Express {
       communityName: cleanText(body.communityName, 64) || DEFAULT_COMMUNITIES[0].slug,
       authorId: chef.id,
       authorName: chef.name,
-      authorRole: chef.title,
-      authorWorkplace: chef.currentWorkplace,
-      authorExperienceYears: chef.experienceYears,
-      authorAvatar: chef.avatar,
-      city: `${chef.city}, ${chef.country}`,
+      authorRole: chef.title || 'Chef',
+      authorWorkplace: chef.currentWorkplace || 'Independent Kitchen',
+      authorExperienceYears: chef.experienceYears || 1,
+      authorAvatar: chef.avatar || '',
+      city: `${chef.city || 'Global'}, ${chef.country || 'International'}`,
       category,
       title,
       body: textBody,
@@ -1281,6 +1406,27 @@ export function createApiApp(): express.Express {
       comments: [],
     };
     const saved = addUserCommunityPost(newPost);
+
+    // Notify friends/followers & community chefs automatically whenever a new post is published
+    const followers = getFollowerIdsForChef(chef.id);
+    const communityChefs = getAllRegisteredChefIds(50);
+    const recipients = Array.from(new Set([...followers, ...communityChefs])).filter(
+      (id) => id !== chef.id
+    );
+    if (recipients.length > 0) {
+      pushChefNotification({
+        recipientIds: recipients,
+        type: 'post',
+        actorId: chef.id,
+        actorName: chef.name,
+        actorAvatar: chef.avatar || '',
+        title: `${chef.name} shared a new ${category.toLowerCase()}`,
+        body: title,
+        targetSection: 'feed',
+        targetId: saved.id,
+      });
+    }
+
     res.status(201).json({ post: saved });
   });
 
@@ -1290,13 +1436,10 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!isChefProfileComplete(chef)) {
-      res.status(403).json({ error: 'Please complete your chef registration profile first.' });
-      return;
-    }
     const postId = cleanText(req.params.id, 80);
     const actionType = req.body?.action;
     let updated: CommunityPost | null = null;
+    let commentTextForNotif = '';
 
     if (actionType === 'vote') {
       const dir = req.body?.dir === -1 ? -1 : 1;
@@ -1313,6 +1456,7 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: 'Comment text is required.' });
         return;
       }
+      commentTextForNotif = text;
       updated = mutateCommunityPost(postId, { type: 'comment', author: chef.name, text });
     } else {
       res.status(400).json({ error: 'Invalid post mutation action.' });
@@ -1323,6 +1467,35 @@ export function createApiApp(): express.Express {
       res.status(404).json({ error: 'Community post not found.' });
       return;
     }
+
+    if (updated.authorId && updated.authorId !== chef.id) {
+      if (actionType === 'comment') {
+        pushChefNotification({
+          recipientIds: [updated.authorId],
+          type: 'comment',
+          actorId: chef.id,
+          actorName: chef.name,
+          actorAvatar: chef.avatar || '',
+          title: `${chef.name} commented on your post`,
+          body: commentTextForNotif,
+          targetSection: 'feed',
+          targetId: updated.id,
+        });
+      } else if (actionType === 'like' && updated.likedByMe) {
+        pushChefNotification({
+          recipientIds: [updated.authorId],
+          type: 'like',
+          actorId: chef.id,
+          actorName: chef.name,
+          actorAvatar: chef.avatar || '',
+          title: `${chef.name} liked your post`,
+          body: updated.title,
+          targetSection: 'feed',
+          targetId: updated.id,
+        });
+      }
+    }
+
     res.json({ post: updated });
   });
 
@@ -1569,24 +1742,37 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/feeds/reels', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const forceRefresh = req.query.refresh === '1';
+    const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude.slice(0, 4000) : '';
+    const excludeIds = rawExclude
+      ? rawExclude
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 150)
+      : [];
+    const rawSeed = Number(req.query.seed);
+    const seed = Number.isFinite(rawSeed) ? rawSeed : Math.floor(Date.now() / 1000);
+
     const current = getExternalFeeds();
-    const reelsLastMs = current.meta?.reels?.lastSyncedAt
-      ? Date.parse(current.meta.reels.lastSyncedAt)
-      : 0;
-    const isStale = !Number.isFinite(reelsLastMs) || Date.now() - reelsLastMs > 5 * 60 * 1000;
-    if (forceRefresh || (current.reels?.length || 0) < 6 || isStale) {
-      await syncReelsFeed();
+    if ((current.reels?.length || 0) < 6) {
+      await syncReelsFeed({ quickBatch: true });
+    } else if (forceRefresh) {
+      // Trigger fast background batch refresh so response stays ultra-snappy for 1-second streaming
+      syncReelsFeed({ quickBatch: true }).catch(() => {});
     }
-    const updated = getExternalFeeds();
+
+    const stream = getFreshReelsStream({
+      excludeIds,
+      seed,
+      forceBackgroundRefresh: forceRefresh,
+    });
     res.json({
-      reels: updated.reels || [],
-      meta: updated.meta?.reels || {
-        lastSyncedAt: null,
-        error: null,
-        sourceUrls: ['https://www.instagram.com/popular/chef-reels/?hl=en'],
-      },
-      autoRefreshSeconds: 300,
+      reels: stream.reels,
+      meta: stream.meta,
+      freshAvailable: stream.freshAvailable,
+      autoRefreshSeconds: 1,
     });
   });
 
@@ -1729,10 +1915,10 @@ export function startBackgroundSyncSchedulers() {
     console.error('Initial live jobs sync failed:', err);
   });
 
-  // Automatic 5-minute refresh scheduler for live Instagram chef reels (auto-updates current reels & keeps CDN URLs fresh)
+  // Continuous 30-second live Instagram chef reel refresher so fresh reels stream continuously
   setInterval(() => {
-    syncReelsFeed().catch(() => {});
-  }, 5 * 60 * 1000);
+    syncReelsFeed({ quickBatch: true }).catch(() => {});
+  }, 30 * 1000);
 
   // Automatic 10-minute refresh scheduler for books, recipes, media, videos, and jobs
   setInterval(() => {

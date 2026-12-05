@@ -1140,20 +1140,28 @@ function formatReelCategoryLabel(sourcePage: string): string {
 
 // 5. Real Live Instagram Chef Reels (https://www.instagram.com/popular/chef-reels/?hl=en + related Instagram chef reel streams)
 let reelsSyncPromise: Promise<ExternalFeedsResponse> | null = null;
-export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
+let reelsSourceCursor = 0;
+
+export async function syncReelsFeed(options?: {
+  quickBatch?: boolean;
+}): Promise<ExternalFeedsResponse> {
   if (reelsSyncPromise) return reelsSyncPromise;
+  const quickBatch = Boolean(options?.quickBatch);
   reelsSyncPromise = (async () => {
     const nowIso = new Date().toISOString();
     try {
       const fetchPage = async (url: string): Promise<ExtractedInstagramReel[]> => {
         try {
-          const res = await fetch(url, {
+          const sep = url.includes('?') ? '&' : '?';
+          const freshUrl = `${url}${sep}_cb=${Date.now()}`;
+          const res = await fetch(freshUrl, {
             headers: {
               'User-Agent': IG_MOBILE_UA,
               Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
               'Accept-Language': 'en-US,en;q=0.9',
+              'Cache-Control': 'no-cache',
             },
-            signal: AbortSignal.timeout(9500),
+            signal: AbortSignal.timeout(8500),
           });
           if (!res.ok) return [];
           const html = await res.text();
@@ -1163,10 +1171,21 @@ export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
         }
       };
 
-      // Fetch primary source https://www.instagram.com/popular/chef-reels/?hl=en first, then remaining streams in parallel batches
+      const secondaryPool = EXTERNAL_SOURCE_URLS.reels.slice(1);
+      let targetSecondary: string[];
+      if (quickBatch && secondaryPool.length > 4) {
+        targetSecondary = [];
+        for (let i = 0; i < 4; i++) {
+          targetSecondary.push(secondaryPool[(reelsSourceCursor + i) % secondaryPool.length]);
+        }
+        reelsSourceCursor = (reelsSourceCursor + 4) % secondaryPool.length;
+      } else {
+        targetSecondary = secondaryPool;
+      }
+
       const [primaryReels, ...secondaryBatches] = await Promise.all([
         fetchPage(EXTERNAL_SOURCE_URLS.reels[0]),
-        ...EXTERNAL_SOURCE_URLS.reels.slice(1).map((u) => fetchPage(u)),
+        ...targetSecondary.map((u) => fetchPage(u)),
       ]);
 
       const mergedRaw: ExtractedInstagramReel[] = [];
@@ -1186,9 +1205,9 @@ export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
       }
 
       if (mergedRaw.length > 0) {
-        // Preserve existing user likes/saves/comments by reel code across auto-refreshes
-        const prevById = new Map((feedsCache.reels || []).map((p) => [p.id, p]));
-        feedsCache.reels = mergedRaw.slice(0, 120).map((reel, idx) => {
+        const existingReels = feedsCache.reels || [];
+        const prevById = new Map(existingReels.map((p) => [p.id, p]));
+        const freshPosts: CommunityPost[] = mergedRaw.map((reel, idx) => {
           const id = `ig-reel-${reel.code}`;
           const prev = prevById.get(id);
           const categoryLabel = formatReelCategoryLabel(reel.sourcePage);
@@ -1218,11 +1237,15 @@ export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
             video: reel.videoUrl,
             embedUrl: `https://www.instagram.com/reel/${reel.code}/embed/`,
             externalUrl: `https://www.instagram.com/reel/${reel.code}/`,
-            sourceLabel: idx < primaryReels.length ? 'instagram.com/popular/chef-reels' : `Instagram · ${categoryLabel}`,
+            sourceLabel:
+              idx < primaryReels.length
+                ? 'instagram.com/popular/chef-reels'
+                : `Instagram · ${categoryLabel}`,
             isExtracted: true,
             playCount: reel.playCount || undefined,
             verifiedAuthor: reel.isVerified,
-            timestamp: idx < primaryReels.length ? 'Featured · Live Reel' : 'Trending on Instagram',
+            timestamp: 'Live Reel',
+            createdAtMs: Date.now() - idx * 1000,
             likes: prev ? prev.likes : baseLikes,
             likedByMe: prev ? prev.likedByMe : false,
             upvotes: prev ? prev.upvotes : baseLikes,
@@ -1231,6 +1254,11 @@ export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
             comments: prev ? prev.comments : [],
           };
         });
+
+        // Accumulate unique reels up to 160 so returning users always have fresh unseen reels
+        const freshIds = new Set(freshPosts.map((p) => p.id));
+        const retainedOlder = existingReels.filter((p) => !freshIds.has(p.id));
+        feedsCache.reels = [...freshPosts, ...retainedOlder].slice(0, 160);
 
         feedsCache.meta.reels = {
           lastSyncedAt: nowIso,
@@ -1261,6 +1289,79 @@ export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
     reelsSyncPromise = null;
   });
   return reelsSyncPromise;
+}
+
+function deterministicShuffle<T>(items: T[], seed: number): T[] {
+  const arr = [...items];
+  let s = (Math.abs(Math.floor(seed)) || 1) % 2147483647;
+  if (s <= 0) s = 1337;
+  for (let i = arr.length - 1; i > 0; i--) {
+    s = (s * 48271) % 2147483647;
+    const j = s % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+let lastBackgroundReelsTriggerMs = 0;
+
+export function getFreshReelsStream(options?: {
+  excludeIds?: string[];
+  seed?: number;
+  forceBackgroundRefresh?: boolean;
+}): {
+  reels: CommunityPost[];
+  meta: { lastSyncedAt: string | null; error: string | null; sourceUrls: string[] };
+  freshAvailable: number;
+} {
+  const now = Date.now();
+  const lastSyncMs = feedsCache.meta?.reels?.lastSyncedAt
+    ? Date.parse(feedsCache.meta.reels.lastSyncedAt)
+    : 0;
+  const shouldTriggerBg =
+    Boolean(options?.forceBackgroundRefresh) ||
+    !Number.isFinite(lastSyncMs) ||
+    now - lastSyncMs > 12_000;
+
+  if (shouldTriggerBg && !reelsSyncPromise && now - lastBackgroundReelsTriggerMs > 10_000) {
+    lastBackgroundReelsTriggerMs = now;
+    syncReelsFeed({ quickBatch: true }).catch(() => {});
+  }
+
+  const allReels = feedsCache.reels || [];
+  const excludeList = Array.isArray(options?.excludeIds) ? options.excludeIds.filter(Boolean) : [];
+  const excludeSet = new Set(excludeList);
+  const seed = Number.isFinite(options?.seed) ? Number(options?.seed) : Math.floor(now / 1000);
+
+  const unseen = allReels.filter((r) => !excludeSet.has(r.id));
+  const seen = allReels.filter((r) => excludeSet.has(r.id));
+
+  let ordered: CommunityPost[];
+  if (unseen.length > 0) {
+    // Always place freshly shuffled unseen reels first, followed by oldest seen reels at the very tail
+    ordered = [...deterministicShuffle(unseen, seed), ...deterministicShuffle(seen, seed + 17)];
+  } else {
+    // All cached reels have been seen — rotate so the most recently watched reel is NEVER first
+    const mostRecentSeenId = excludeList[excludeList.length - 1];
+    const rotated = deterministicShuffle(allReels, seed + 31);
+    if (mostRecentSeenId && rotated.length > 1 && rotated[0].id === mostRecentSeenId) {
+      const first = rotated.shift()!;
+      rotated.push(first);
+    }
+    ordered = rotated;
+  }
+
+  return {
+    reels: ordered,
+    meta: feedsCache.meta?.reels || {
+      lastSyncedAt: new Date(now).toISOString(),
+      error: null,
+      sourceUrls: EXTERNAL_SOURCE_URLS.reels,
+    },
+    freshAvailable: unseen.length,
+  };
 }
 
 export async function syncAllExternalFeeds(): Promise<ExternalFeedsResponse> {

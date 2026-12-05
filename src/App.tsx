@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Chef,
+  ChefNotification,
   ChefsPageResponse,
   ChefStory,
   CommunityGroup,
@@ -47,7 +48,10 @@ import {
   syncRecoveredPostMediaToFirestore,
 } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
-import { CompleteChefProfileModal } from './components/CompleteChefProfileModal';
+import { EditChefProfileModal } from './components/EditChefProfileModal';
+import { NotificationPanel, NotificationToasts } from './components/NotificationCenter';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useAutoNotifications } from './hooks/useAutoNotifications';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
   const [state, setState] = useState<T>(() => {
@@ -117,6 +121,8 @@ export default function App() {
   const [selectedChefId, setSelectedChefId] = useState<string | null>(null);
   const [chatChefId, setChatChefId] = useState<string | null>(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
   const [createPostSignal, setCreatePostSignal] = useState(0);
 
@@ -553,42 +559,150 @@ export default function App() {
     }
   }, [effectiveAdminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
-  // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, Chefest Books, and Live Instagram Chef Reels when opening those sections
+  // Track seen reels persistently so quit/relaunch or returning never replays the old watched reel
+  const SEEN_REELS_STORAGE_KEY = 'chefsbook_seen_reels_v1';
+  const seenReelsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = window.localStorage.getItem(SEEN_REELS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(-200) : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  const reelsSessionSeedRef = useRef<number>(Date.now());
+  const reelsPollInFlightRef = useRef<boolean>(false);
+  const activeSectionRef = useRef<NavSection>(activeSection);
+  activeSectionRef.current = activeSection;
+
+  const markReelSeen = useCallback((reelId: string) => {
+    if (!reelId) return;
+    const prev = seenReelsRef.current;
+    if (prev[prev.length - 1] === reelId) return;
+    const next = [...prev.filter((id) => id !== reelId), reelId].slice(-200);
+    seenReelsRef.current = next;
+    try {
+      window.localStorage.setItem(SEEN_REELS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const fetchFreshReelsTick = useCallback(async (opts?: { forceRotate?: boolean; forceRefresh?: boolean }) => {
+    if (reelsPollInFlightRef.current) return;
+    reelsPollInFlightRef.current = true;
+    try {
+      const seenList = seenReelsRef.current;
+      const qs = new URLSearchParams({
+        seed: String(reelsSessionSeedRef.current),
+        t: String(Date.now()),
+      });
+      if (seenList.length > 0) {
+        qs.set('exclude', seenList.slice(-140).join(','));
+      }
+      if (opts?.forceRefresh) {
+        qs.set('refresh', '1');
+      }
+      const res = await fetch(`/api/feeds/reels?${qs.toString()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        reels?: CommunityPost[];
+        meta?: ExternalFeedsResponse['meta']['reels'];
+      };
+      const incoming = Array.isArray(data.reels) ? data.reels : [];
+      if (incoming.length === 0) return;
+
+      setExternalFeeds((prev) => {
+        const existingReels = prev.reels || [];
+        const existingById = new Map(existingReels.map((r) => [r.id, r]));
+        const hydratedIncoming = incoming.map((r) => {
+          const old = existingById.get(r.id);
+          return old
+            ? {
+                ...r,
+                likedByMe: old.likedByMe,
+                likes: Math.max(r.likes, old.likes),
+                savedByMe: old.savedByMe,
+                comments: old.comments.length > r.comments.length ? old.comments : r.comments,
+              }
+            : r;
+        });
+
+        let nextReels: CommunityPost[];
+        if (opts?.forceRotate || activeSectionRef.current !== 'reels' || existingReels.length === 0) {
+          // Immediately place unseen fresh reels at the very front so old reels NEVER reappear on launch/return
+          nextReels = hydratedIncoming;
+        } else {
+          // While actively watching a reel, keep the currently playing leading reel smooth while streaming fresh unseen reels right after it every 1s
+          const currentLead = existingReels[0];
+          const restFresh = hydratedIncoming.filter((r) => r.id !== currentLead.id);
+          nextReels = [currentLead, ...restFresh];
+        }
+
+        return {
+          ...prev,
+          reels: nextReels,
+          meta: {
+            ...prev.meta,
+            reels: data.meta || prev.meta.reels,
+          },
+        };
+      });
+    } catch {
+      // ignore transient offline hiccups
+    } finally {
+      reelsPollInFlightRef.current = false;
+    }
+  }, []);
+
+  // Live 1-second Reels auto-refresh + immediate unseen rotation on launch, quit/reopen, focus, pageshow, or tab switch
+  useEffect(() => {
+    reelsSessionSeedRef.current = Date.now();
+    void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+
+    const oneSecondInterval = window.setInterval(() => {
+      void fetchFreshReelsTick({ forceRotate: false });
+    }, 1000);
+
+    const handleInstantReturnRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      reelsSessionSeedRef.current = Date.now();
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+    };
+
+    document.addEventListener('visibilitychange', handleInstantReturnRefresh);
+    window.addEventListener('focus', handleInstantReturnRefresh);
+    window.addEventListener('pageshow', handleInstantReturnRefresh);
+
+    return () => {
+      window.clearInterval(oneSecondInterval);
+      document.removeEventListener('visibilitychange', handleInstantReturnRefresh);
+      window.removeEventListener('focus', handleInstantReturnRefresh);
+      window.removeEventListener('pageshow', handleInstantReturnRefresh);
+    };
+  }, [fetchFreshReelsTick]);
+
+  // Immediately rotate to a fresh unseen reel whenever opening Reels / Feed / Media
+  useEffect(() => {
+    if (activeSection === 'reels' || activeSection === 'feed' || activeSection === 'media') {
+      reelsSessionSeedRef.current = Date.now();
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: activeSection === 'reels' });
+    }
+  }, [activeSection, fetchFreshReelsTick]);
+
+  // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, and Chefest Books when opening those sections
   const autoSyncedSectionRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
     if (
-      (activeSection === 'feed' || activeSection === 'media') &&
-      (externalFeeds.reels?.length || 0) === 0 &&
-      !autoSyncedSectionRef.current['reels-inline'] &&
-      syncingExternalKind !== 'reels'
-    ) {
-      autoSyncedSectionRef.current['reels-inline'] = true;
-      void handleSyncExternalFeed('reels');
-    }
-
-    if (
       activeSection !== 'media' &&
       activeSection !== 'recipes' &&
-      activeSection !== 'books' &&
-      activeSection !== 'reels'
+      activeSection !== 'books'
     ) {
       return;
     }
     const kind = activeSection;
-    if (kind === 'reels') {
-      const lastMs = externalFeeds.meta.reels?.lastSyncedAt
-        ? Date.parse(externalFeeds.meta.reels.lastSyncedAt)
-        : 0;
-      const reelsStale = !Number.isFinite(lastMs) || Date.now() - lastMs > 3 * 60 * 1000;
-      if (((externalFeeds.reels?.length || 0) < 6 || reelsStale) && syncingExternalKind !== 'reels') {
-        void handleSyncExternalFeed('reels');
-      }
-      const reelIntervalId = window.setInterval(() => {
-        void handleSyncExternalFeed('reels');
-      }, 3 * 60 * 1000);
-      return () => window.clearInterval(reelIntervalId);
-    }
-
     const needsFreshBatch =
       !externalFeeds.meta[kind].lastSyncedAt || externalFeeds[kind].length < 20;
     if (
@@ -601,11 +715,60 @@ export default function App() {
     }
   }, [activeSection, externalFeeds, syncingExternalKind, handleSyncExternalFeed]);
 
+  // Merge live server-backed direct message threads with local state
+  const handleMergeServerThreads = useCallback(
+    (serverThreads: MessageThread[]) => {
+      if (serverThreads.length === 0) return;
+      setThreads((prev) => {
+        const byParticipant = new Map<string, MessageThread>();
+        for (const t of prev) {
+          byParticipant.set(t.participantId, t);
+        }
+        for (const st of serverThreads) {
+          const existing = byParticipant.get(st.participantId);
+          if (!existing) {
+            byParticipant.set(st.participantId, st);
+          } else {
+            const seenMsgIds = new Set(st.messages.map((m) => m.id));
+            const extraLocal = existing.messages.filter((m) => !seenMsgIds.has(m.id));
+            byParticipant.set(st.participantId, {
+              ...st,
+              unread: st.unread,
+              messages: [...st.messages, ...extraLocal],
+            });
+          }
+        }
+        return Array.from(byParticipant.values());
+      });
+    },
+    [setThreads]
+  );
+
+  // Always-on automatic notifications (auto-active on open & install — zero manual toggle)
+  const {
+    notifications,
+    unreadCount: unreadNotificationsCount,
+    activeToasts,
+    dismissToast,
+    markRead: markNotificationsRead,
+    ensureOsNotificationPermission,
+  } = useAutoNotifications({
+    currentChef,
+    authToken: authToken || '',
+    onServerThreads: handleMergeServerThreads,
+  });
+
   const handleMarkThreadRead = useCallback(
     (participantId: string) => {
       setThreads((prev) =>
         prev.map((t) => (t.participantId === participantId ? { ...t, unread: false } : t))
       );
+      if (authTokenRef.current) {
+        void fetch(`/api/messages/threads/${encodeURIComponent(participantId)}/read`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${authTokenRef.current}` },
+        }).catch(() => {});
+      }
     },
     [setThreads]
   );
@@ -732,6 +895,7 @@ export default function App() {
       chef: Chef;
       chefs: Chef[];
       totalChefsCapacity?: number;
+      fromCookieRestore?: boolean;
     }) => {
       setAuthToken(payload.token);
       setCurrentChef(payload.chef);
@@ -745,6 +909,26 @@ export default function App() {
       setActiveSection('feed');
       setSelectedChefId(null);
       setRestoringSession(false);
+
+      // Show optional dismissible profile-boost prompt ONLY on the user's 2nd explicit login if profile details are still minimal
+      const dismissKey = `chefsbook_boost_prompt_dismissed_${payload.chef.id}`;
+      let alreadyDismissed = false;
+      try {
+        alreadyDismissed = window.localStorage.getItem(dismissKey) === '1';
+      } catch {
+        alreadyDismissed = false;
+      }
+      if (
+        !payload.fromCookieRestore &&
+        (payload.chef.loginCount ?? 1) === 2 &&
+        !payload.chef.profileDetailsAdded &&
+        !alreadyDismissed
+      ) {
+        setShowSecondLoginBoostModal(true);
+      } else {
+        setShowSecondLoginBoostModal(false);
+      }
+
       fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
       void hydrateFollowsAndUserPosts(payload.token);
       fetchCommunityFeedPage(1, feedFilter, false);
@@ -773,6 +957,7 @@ export default function App() {
               chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : INITIAL_CHEFS,
               totalChefsCapacity:
                 typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+              fromCookieRestore: true,
             });
             return;
           }
@@ -1320,6 +1505,27 @@ export default function App() {
     setJobs((prev) => [job, ...prev]);
   };
 
+  const handleOpenNotification = (notif: ChefNotification) => {
+    void markNotificationsRead([notif.id]);
+    dismissToast(notif.id);
+    setNotificationsOpen(false);
+    if (notif.type === 'message' && notif.targetId) {
+      setChatChefId(notif.targetId);
+      setSelectedChefId(null);
+      setActiveSection('messages');
+    } else if (notif.type === 'friend' && notif.targetId) {
+      const matched = chefs.find((c) => c.id === notif.targetId);
+      if (matched) {
+        setSelectedChefId(matched.id);
+      }
+      setActiveSection('chefs');
+    } else {
+      setSelectedChefId(null);
+      setActiveSection(notif.targetSection || 'feed');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSendWhatsAppMessage = (recipient: Chef, text: string, image?: string) => {
     const newMessage = {
       id: `m-${Date.now()}`,
@@ -1355,6 +1561,32 @@ export default function App() {
       };
       return [created, ...prev];
     });
+
+    if (authToken) {
+      void fetch('/api/messages/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          recipientId: recipient.id,
+          recipientName: recipient.name,
+          recipientRole: recipient.title,
+          recipientWorkplace: recipient.currentWorkplace,
+          recipientAvatar: recipient.avatar,
+          text,
+          image,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.threads)) {
+            handleMergeServerThreads(data.threads as MessageThread[]);
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleRegisterChefInDb = async (payload: {
@@ -1435,6 +1667,9 @@ export default function App() {
         onViewMyProfile={() => handleSelectChefProfile(currentChef)}
         onLogout={handleLogout}
         unreadMessagesCount={unreadMessagesCount}
+        unreadNotificationsCount={unreadNotificationsCount}
+        onToggleNotifications={() => setNotificationsOpen((prev) => !prev)}
+        onPwaInstalled={ensureOsNotificationPermission}
         communities={communities}
         communityCounts={feedCommunityCounts}
         totalAllPosts={feedTotalAll}
@@ -1507,7 +1742,11 @@ export default function App() {
             reels={externalFeeds.reels || []}
             reelsMeta={externalFeeds.meta.reels}
             isSyncing={syncingExternalKind === 'reels'}
-            onSyncReels={() => void handleSyncExternalFeed('reels')}
+            onSyncReels={() => {
+              reelsSessionSeedRef.current = Date.now();
+              void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+            }}
+            onMarkReelSeen={markReelSeen}
             onToggleLikePost={handleToggleLikePost}
             onToggleSavePost={handleToggleSavePost}
             onAddComment={handleAddComment}
@@ -1696,11 +1935,41 @@ export default function App() {
         </div>
       </footer>
 
-      {currentChef.profileCompleted === false && (
-        <CompleteChefProfileModal
+      <NotificationToasts
+        toasts={activeToasts}
+        onDismiss={dismissToast}
+        onOpen={handleOpenNotification}
+      />
+
+      <NotificationPanel
+        isOpen={notificationsOpen}
+        notifications={notifications}
+        unreadCount={unreadNotificationsCount}
+        onClose={() => setNotificationsOpen(false)}
+        onOpenNotification={handleOpenNotification}
+        onMarkAllRead={() => void markNotificationsRead()}
+      />
+
+      <OfflineIndicator />
+
+      {showSecondLoginBoostModal && (
+        <EditChefProfileModal
           chef={currentChef}
           authToken={authToken}
-          onCompleted={(payload) => {
+          isSecondLoginPrompt
+          onClose={() => {
+            setShowSecondLoginBoostModal(false);
+            try {
+              window.localStorage.setItem(
+                `chefsbook_boost_prompt_dismissed_${currentChef.id}`,
+                '1'
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onSaved={(payload) => {
+            setShowSecondLoginBoostModal(false);
             setAuthToken(payload.token);
             setCurrentChef(payload.chef);
             syncChefAvatarEverywhere(payload.chef);
@@ -1710,9 +1979,18 @@ export default function App() {
             if (typeof payload.totalChefsCapacity === 'number') {
               setTotalChefsCount(payload.totalChefsCapacity);
             }
-            void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(() => {});
+            try {
+              window.localStorage.setItem(
+                `chefsbook_boost_prompt_dismissed_${payload.chef.id}`,
+                '1'
+              );
+            } catch {
+              // ignore storage errors
+            }
+            void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
+              () => {}
+            );
           }}
-          onSignOut={handleLogout}
         />
       )}
     </div>

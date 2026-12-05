@@ -614,11 +614,6 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                 <h2 className="text-sm font-semibold text-white truncate">
                   Live Chef Reels
                 </h2>
-                {reels.length > 0 && (
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    {activeReelIdx + 1}/{reels.length}
-                  </span>
-                )}
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">

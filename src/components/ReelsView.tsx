@@ -26,6 +26,7 @@ interface ReelsViewProps {
   reelsMeta?: ExternalFeedMeta;
   isSyncing: boolean;
   onSyncReels: () => void;
+  onMarkReelSeen?: (reelId: string) => void;
   onToggleLikePost: (postId: string) => void;
   onToggleSavePost: (postId: string) => void;
   onAddComment: (postId: string, author: string, text: string) => void;
@@ -51,6 +52,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   reelsMeta,
   isSyncing,
   onSyncReels,
+  onMarkReelSeen,
   onToggleLikePost,
   onToggleSavePost,
   onAddComment,
@@ -98,6 +100,26 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   }, [activeIndex, filteredReels.length]);
 
   const activeReel = filteredReels[activeIndex] || filteredReels[0] || null;
+
+  // Report every active reel as seen so closing/reopening never replays the old reel
+  useEffect(() => {
+    if (activeReel?.id && onMarkReelSeen) {
+      onMarkReelSeen(activeReel.id);
+    }
+  }, [activeReel?.id, onMarkReelSeen]);
+
+  // Reset mobile scroll to top when a fresh reel batch replaces index 0
+  const leadingReelId = filteredReels[0]?.id;
+  const prevLeadingReelIdRef = useRef<string | undefined>(leadingReelId);
+  useEffect(() => {
+    if (leadingReelId && prevLeadingReelIdRef.current && leadingReelId !== prevLeadingReelIdRef.current) {
+      setActiveIndex(0);
+      if (containerRef.current) {
+        containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    }
+    prevLeadingReelIdRef.current = leadingReelId;
+  }, [leadingReelId]);
 
   // Observe visible vertical snap slide on mobile
   useEffect(() => {
@@ -303,9 +325,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
           <div className="flex items-center justify-between gap-2 pointer-events-auto">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-semibold text-base tracking-tight text-white">Reels</span>
-              <span className="text-[11px] font-mono text-white/80 tabular-nums">
-                {activeIndex + 1}/{filteredReels.length}
-              </span>
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -663,8 +682,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
               <h1 className="font-editorial text-2xl font-semibold text-white">
                 Instagram Chef Reels
               </h1>
-              <span className="text-xs text-slate-400 font-mono tabular-nums">
-                {filteredReels.length} reels · {formatSyncTime(reelsMeta?.lastSyncedAt)}
+              <span className="text-xs text-slate-400">
+                Live · {formatSyncTime(reelsMeta?.lastSyncedAt)}
               </span>
             </div>
             <p className="text-xs text-slate-400 truncate">
@@ -982,10 +1001,10 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                    Live Reel Queue ({filteredReels.length})
+                    Live Reel Queue
                   </h2>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                    #{activeIndex + 1} playing
+                  <span className="text-[11px] text-emerald-400 font-medium">
+                    Auto-updating live
                   </span>
                 </div>
 

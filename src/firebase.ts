@@ -219,7 +219,7 @@ export function saveChefProfileToFirestore(
     const publicRef = doc(db, 'chefsPublic', uid);
     const privateRef = doc(db, 'chefsPrivate', uid);
 
-    const fallbackPhoto = safeBlueprintUrl(user.photoURL ?? undefined, '');
+    const fallbackPhoto = safeBlueprintUrl(user.photoURL ?? undefined, '') || '/icon.svg';
     const preferredAvatarSource =
       uploadedAvatarDataUrl && uploadedAvatarDataUrl.startsWith('data:image/')
         ? uploadedAvatarDataUrl
@@ -228,6 +228,9 @@ export function saveChefProfileToFirestore(
       preferredAvatarSource,
       safeAvatarForFirestore(chef.avatar, fallbackPhoto)
     );
+    if (!candidateAvatar) {
+      candidateAvatar = '/icon.svg';
+    }
 
     const cleanedCuisines = sanitizeStringList(chef.cuisines, 12, 60);
     const safeCuisines = cleanedCuisines.length > 0 ? cleanedCuisines : ['International'];

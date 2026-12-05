@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   Briefcase,
   ChefHat,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { Chef, CommunityGroup, NavSection } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ResilientImage } from './ResilientImage';
 
 interface PublicHeaderProps {
@@ -27,6 +29,9 @@ interface PublicHeaderProps {
   onViewMyProfile: () => void;
   onLogout: () => void;
   unreadMessagesCount: number;
+  unreadNotificationsCount: number;
+  onToggleNotifications: () => void;
+  onPwaInstalled?: () => void;
   communities: CommunityGroup[];
   communityCounts: Record<string, number>;
   totalAllPosts: number;
@@ -57,6 +62,9 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
   onViewMyProfile,
   onLogout,
   unreadMessagesCount,
+  unreadNotificationsCount,
+  onToggleNotifications,
+  onPwaInstalled,
   communities,
   communityCounts,
   totalAllPosts,
@@ -153,6 +161,12 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
 
           {/* Zone 3A: Mobile Instagram Top Actions (< lg) */}
           <div className="flex lg:hidden items-center gap-0.5 shrink-0">
+            <PWAInstallButton
+              variant="mobile-icon"
+              darkSurface={isMobileReelsDark}
+              onInstalled={onPwaInstalled}
+            />
+
             {onOpenCreatePost && (
               <button
                 type="button"
@@ -167,6 +181,24 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                 <PlusSquare className="w-[22px] h-[22px]" />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={onToggleNotifications}
+              aria-label="Notifications"
+              className={`relative inline-flex items-center justify-center w-11 h-11 rounded-lg cursor-pointer ${
+                isMobileReelsDark
+                  ? 'text-white hover:bg-white/10'
+                  : 'text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Bell className="w-[21px] h-[21px]" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -206,8 +238,25 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
             </button>
           </div>
 
-          {/* Zone 3B: Desktop Messages & Account Menu (>= lg) */}
-          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          {/* Zone 3B: Desktop Install App, Notifications, Messages & Account Menu (>= lg) */}
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" onInstalled={onPwaInstalled} />
+
+            <button
+              type="button"
+              onClick={onToggleNotifications}
+              aria-label="Notifications"
+              title="Notifications"
+              className="relative inline-flex items-center justify-center min-w-[40px] min-h-[40px] px-2.5 py-2 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors shrink-0 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => go('messages')}
@@ -643,6 +692,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
 
           {/* Drawer Footer */}
           <div className="p-3.5 bg-white border-t border-slate-200 shrink-0 space-y-2">
+            <PWAInstallButton variant="drawer" onInstalled={onPwaInstalled} />
             {canAccessAdmin && onOpenAdminPanel && (
               <button
                 type="button"

@@ -22,6 +22,7 @@ import { SpecialtyTabPicker } from './SpecialtyTabPicker';
 interface EditChefProfileModalProps {
   chef: Chef;
   authToken: string;
+  isSecondLoginPrompt?: boolean;
   onClose: () => void;
   onSaved: (payload: {
     token: string;
@@ -82,6 +83,7 @@ function readVideoDurationFromFile(file: File): Promise<number> {
 export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
   chef,
   authToken,
+  isSecondLoginPrompt = false,
   onClose,
   onSaved,
 }) => {
@@ -316,12 +318,8 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!name.trim() || !workplace.trim() || !title.trim() || !city.trim() || !country.trim()) {
-      setError('Please fill in Name, Title, Workplace, City, and Country.');
-      return;
-    }
-    if (cuisines.length === 0) {
-      setError('Please select at least one cuisine specialty.');
+    if (name.trim().length < 2) {
+      setError('Please enter your name (at least 2 letters).');
       return;
     }
     if (introVideoUrl && (introVideoDurationSec <= 0 || introVideoDurationSec > 120)) {
@@ -402,11 +400,14 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 bg-white shrink-0">
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-              Edit Chef Profile &amp; Boost Visibility
+              {isSecondLoginPrompt
+                ? 'Boost Your Chef Profile for More Visibility'
+                : 'Edit Chef Profile & Boost Visibility'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Update your photo, description, certificates, culinary learning, and under-2-minute
-              kitchen video.
+              {isSecondLoginPrompt
+                ? 'Welcome back! Everything below is optional — add any details you like to get discovered by more chefs and hospitality recruiters, or skip for now.'
+                : 'Want more visibility on Chefsbook? Add your photo, bio, workplace, certificates, culinary learning, and an under-2-minute kitchen video anytime.'}
             </p>
           </div>
           <button
@@ -421,24 +422,42 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
 
         {/* Scrollable Form Body */}
         <form id="edit-chef-profile-form" onSubmit={handleSubmit} className="overflow-y-auto p-6 space-y-7 flex-1">
-          {/* Visibility Meter */}
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          {/* Visibility Boost Callout & Optional Add-On Checklist */}
+          <div className="p-4 rounded-xl bg-orange-50/70 border border-orange-200 space-y-3">
             <div className="flex items-center justify-between gap-3 text-xs font-semibold">
-              <span className="inline-flex items-center gap-1.5 text-slate-800">
+              <span className="inline-flex items-center gap-1.5 text-slate-900">
                 <Sparkles className="w-4 h-4 text-[#E86F24]" />
-                Profile Visibility Strength
+                Boost Your Profile &amp; Get More Visibility (Optional)
               </span>
               <span className="font-mono text-[#C85814] tabular-nums">{visibilityPercent}%</span>
             </div>
-            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+            <div className="w-full h-2 rounded-full bg-orange-100 overflow-hidden">
               <div
                 className="h-full bg-[#E86F24] transition-all duration-300"
                 style={{ width: `${Math.max(12, visibilityPercent)}%` }}
               />
             </div>
-            <p className="text-[11px] text-slate-500">
-              Chefs with an original portrait photo, detailed bio, certificates, learning
-              background, and an intro reel under 2 minutes stand out in search and hiring.
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-slate-700">
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${visibilityChecks[0] ? 'text-emerald-600' : 'text-slate-300'}`} />
+                Profile Photo
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${visibilityChecks[1] ? 'text-emerald-600' : 'text-slate-300'}`} />
+                Bio &amp; Story
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${visibilityChecks[3] ? 'text-emerald-600' : 'text-slate-300'}`} />
+                Certificates
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${visibilityChecks[6] ? 'text-emerald-600' : 'text-slate-300'}`} />
+                &lt;2 Min Video
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600">
+              Add any of these optional details below to boost your profile ranking in chef search,
+              recommendations, and hiring discovery.
             </p>
           </div>
 
@@ -1031,7 +1050,7 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
             onClick={onClose}
             className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer"
           >
-            Cancel
+            {isSecondLoginPrompt ? 'Skip for Now' : 'Cancel'}
           </button>
           <button
             type="submit"
@@ -1039,7 +1058,11 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
             disabled={saving || photoLoading || videoUploading}
             className="px-5 py-2 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
           >
-            {saving ? 'Saving Changes...' : 'Save Profile Changes'}
+            {saving
+              ? 'Saving Changes...'
+              : isSecondLoginPrompt
+              ? 'Boost & Save Profile'
+              : 'Save Profile Changes'}
           </button>
         </div>
       </div>

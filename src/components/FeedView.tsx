@@ -1360,9 +1360,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Clapperboard className="w-4 h-4 text-[#E86F24] shrink-0" />
                   <h2 className="text-xs font-semibold text-white truncate">Chef Reels</h2>
-                  <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                    {railReelIndex + 1}/{reels.length}
-                  </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button

@@ -2,19 +2,15 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  ImagePlus,
   KeyRound,
   Mail,
-  Phone,
   RefreshCw,
-  ShieldCheck,
+  User,
 } from 'lucide-react';
 import { Chef } from '../types';
 import { ASSETS } from '../data/seedData';
 import { signInChefWithGoogle } from '../firebase';
-import { compressPortraitForCloud } from '../utils/imageUpload';
-import { ResilientImage } from './ResilientImage';
-import { SpecialtyTabPicker } from './SpecialtyTabPicker';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ChefAuthGateProps {
   onAuthenticated: (payload: {
@@ -25,7 +21,9 @@ interface ChefAuthGateProps {
   }) => void;
 }
 
-async function parseJsonSafely(res: Response): Promise<{ data: Record<string, unknown>; isJson: boolean }> {
+async function parseJsonSafely(
+  res: Response
+): Promise<{ data: Record<string, unknown>; isJson: boolean }> {
   const raw = await res.text();
   if (!raw) return { data: {}, isJson: false };
   try {
@@ -48,40 +46,18 @@ async function parseJsonSafely(res: Response): Promise<{ data: Record<string, un
 }
 
 export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) => {
-  // Default to full Chef Registration form so every new member completes their profile and verifies with Email OTP
-  const [mode, setMode] = useState<'register' | 'login'>('register');
-
-  // Step state ('form' -> 'otp')
+  const [mode, setMode] = useState<'login' | 'register'>('register');
   const [step, setStep] = useState<'form' | 'otp'>('form');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [otpInput, setOtpInput] = useState('');
-  const [otpChallengeToken, setOtpChallengeToken] = useState<string>('');
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
   const [verifiedTargetEmail, setVerifiedTargetEmail] = useState('');
   const [cooldownSec, setCooldownSec] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [photoProcessing, setPhotoProcessing] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-
-  // Shared 30-day session persistence preference
   const [rememberFor30Days, setRememberFor30Days] = useState(true);
-
-  // Returning chef sign-in (Email ID + Email OTP only)
-  const [loginEmail, setLoginEmail] = useState('');
-
-  // Full registration form fields (strictly validated on client + server before Email OTP is issued)
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
-  const [workplace, setWorkplace] = useState('');
-  const [title, setTitle] = useState('Executive Chef');
-  const [city, setCity] = useState('Dubai');
-  const [country, setCountry] = useState('United Arab Emirates');
-  const [expYears, setExpYears] = useState(6);
-  const [selectedCuisines, setSelectedCuisines] = useState<string[]>([
-    'International',
-    'Sustainability',
-  ]);
-  const [avatarData, setAvatarData] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -91,7 +67,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     return () => window.clearInterval(t);
   }, [cooldownSec]);
 
-  const switchMode = (nextMode: 'register' | 'login') => {
+  const switchMode = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setStep('form');
     setOtpInput('');
@@ -99,99 +75,75 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     setErrorMsg('');
   };
 
-  const handlePhotoUpload = async (file: File | undefined) => {
-    if (!file) return;
-    setPhotoProcessing(true);
+  const handleGoogleSignIn = async () => {
     setErrorMsg('');
+    setGoogleLoading(true);
     try {
-      const compressed = await compressPortraitForCloud(file);
-      setAvatarData(compressed);
-    } catch {
-      setErrorMsg('Could not process the selected photo. Please choose a JPG, PNG, or WebP file.');
-    } finally {
-      setPhotoProcessing(false);
-    }
-  };
-
-  const validateClientFields = (): string | null => {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-    if (mode === 'login') {
-      if (!emailRegex.test(loginEmail.trim().toLowerCase())) {
-        return 'Please enter your registered email address.';
-      }
-      return null;
-    }
-
-    if (fullName.trim().length < 2) {
-      return 'Full Name is required (at least 2 characters).';
-    }
-    const digits = phone.replace(/\D/g, '');
-    if (!/^[+\d\s().-]+$/.test(phone.trim()) || digits.length < 7 || digits.length > 15) {
-      return 'Please enter a valid phone number (7 to 15 digits).';
-    }
-    if (!emailRegex.test(email.trim().toLowerCase())) {
-      return 'Please enter a valid email address (e.g. chef@kitchen.com).';
-    }
-    if (workplace.trim().length < 2) {
-      return 'Please enter where you currently work (restaurant, hotel, or kitchen).';
-    }
-    if (title.trim().length < 2 || city.trim().length < 2 || country.trim().length < 2) {
-      return 'Please fill in your Role/Title, City, and Country.';
-    }
-    if (!Number.isInteger(expYears) || expYears < 1 || expYears > 60) {
-      return 'Years of experience must be between 1 and 60.';
-    }
-    if (selectedCuisines.length === 0) {
-      return 'Please select at least one specialty tab (or add one under Other).';
-    }
-    if (!avatarData) {
-      return 'Chef portrait photo is mandatory. Please upload your photo before continuing.';
-    }
-    return null;
-  };
-
-  const requestEmailOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (photoProcessing) {
-      setErrorMsg('Please wait a moment while your chef photo finishes preparing.');
-      return;
-    }
-    const clientErr = validateClientFields();
-    if (clientErr) {
-      setErrorMsg(clientErr);
-      return;
-    }
-
-    setSubmitting(true);
-    setErrorMsg('');
-    try {
-      const payload =
-        mode === 'login'
-          ? {
-              purpose: 'login',
-              email: loginEmail.trim(),
-            }
-          : {
-              purpose: 'register',
-              fullName: fullName.trim(),
-              phone: phone.trim(),
-              email: email.trim(),
-              workplace: workplace.trim(),
-              title: title.trim(),
-              city: city.trim(),
-              country: country.trim(),
-              experienceYears: expYears,
-              cuisines: selectedCuisines,
-              avatar: avatarData,
-            };
-
-      const res = await fetch('/api/auth/send-otp', {
+      const { idToken } = await signInChefWithGoogle();
+      const res = await fetch('/api/auth/google', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'Chefsbook-Client',
         },
+        credentials: 'include',
+        body: JSON.stringify({ idToken, rememberMe: rememberFor30Days }),
+      });
+      const { data } = await parseJsonSafely(res);
+      if (!res.ok || !data.token || !data.chef) {
+        setErrorMsg(
+          typeof data.error === 'string'
+            ? data.error
+            : 'Unable to complete Google sign-in right now.'
+        );
+        return;
+      }
+      onAuthenticated({
+        token: data.token as string,
+        chef: data.chef as Chef,
+        chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
+        totalChefsCapacity:
+          typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+      });
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.includes('popup-closed-by-user') || raw.includes('cancelled-popup-request')) {
+        setErrorMsg('Google sign-in popup was closed. Click Continue with Google to try again.');
+      } else if (raw.includes('popup-blocked')) {
+        setErrorMsg('Your browser blocked the Google sign-in popup. Please allow popups and try again.');
+      } else {
+        setErrorMsg(raw || 'Google sign-in failed. Please try again or use Email OTP below.');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleRequestOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setErrorMsg('');
+    const cleanEmail = email.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    if (mode === 'register' && fullName.trim().length < 2) {
+      setErrorMsg('Please enter your name.');
+      return;
+    }
+    if (!emailRegex.test(cleanEmail)) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload =
+        mode === 'register'
+          ? { purpose: 'register', fullName: fullName.trim(), email: cleanEmail }
+          : { purpose: 'login', email: cleanEmail };
+
+      const res = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
       const { data } = await parseJsonSafely(res);
@@ -199,24 +151,17 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
         setErrorMsg(
           typeof data.error === 'string'
             ? data.error
-            : 'Could not send email verification OTP.'
+            : 'Unable to send OTP to this email right now.'
         );
         return;
       }
-
-      setVerifiedTargetEmail(
-        typeof data.email === 'string'
-          ? data.email
-          : mode === 'login'
-          ? loginEmail.trim()
-          : email.trim()
-      );
+      setVerifiedTargetEmail(typeof data.email === 'string' ? data.email : cleanEmail);
       setOtpChallengeToken(typeof data.otpToken === 'string' ? data.otpToken : '');
       setStep('otp');
       setOtpInput('');
-      setCooldownSec(15);
+      setCooldownSec(30);
     } catch {
-      setErrorMsg('Unable to reach the Email OTP server right now. Please try again.');
+      setErrorMsg('Network error while requesting OTP. Please check your connection and try again.');
     } finally {
       setSubmitting(false);
     }
@@ -224,583 +169,313 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanedOtp = otpInput.replace(/\s+/g, '').trim();
-    if (!/^\d{6}$/.test(cleanedOtp)) {
-      setErrorMsg('Please enter the 6-digit verification code sent to your email.');
+    setErrorMsg('');
+    const cleanOtp = otpInput.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setErrorMsg('Please enter the 6-digit OTP sent to your email.');
       return;
     }
 
     setSubmitting(true);
-    setErrorMsg('');
     try {
       const res = await fetch('/api/auth/verify-otp', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'Chefsbook-Client',
         },
+        credentials: 'include',
         body: JSON.stringify({
           purpose: mode,
-          email: verifiedTargetEmail,
-          otp: cleanedOtp,
-          otpToken: otpChallengeToken || undefined,
+          email: verifiedTargetEmail || email.trim().toLowerCase(),
+          otp: cleanOtp,
+          otpToken: otpChallengeToken,
           rememberMe: rememberFor30Days,
         }),
       });
       const { data } = await parseJsonSafely(res);
-      if (!res.ok) {
+      if (!res.ok || !data.token || !data.chef) {
         setErrorMsg(
-          typeof data.error === 'string' ? data.error : 'Invalid or expired OTP code.'
+          typeof data.error === 'string'
+            ? data.error
+            : 'Invalid or expired OTP code. Please try again.'
         );
         return;
       }
-
       onAuthenticated({
         token: data.token as string,
         chef: data.chef as Chef,
-        chefs: (data.chefs as Chef[]) || [],
+        chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
         totalChefsCapacity:
           typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
       });
     } catch {
-      setErrorMsg('Unable to reach the verification server right now. Please try again.');
+      setErrorMsg('Network error while verifying OTP. Please try again.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setGoogleLoading(true);
-    setErrorMsg('');
-    try {
-      const { idToken } = await signInChefWithGoogle();
-      const res = await fetch('/api/auth/google', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'Chefsbook-Client',
-        },
-        body: JSON.stringify({
-          idToken,
-          rememberMe: rememberFor30Days,
-        }),
-      });
-      const { data } = await parseJsonSafely(res);
-      if (!res.ok) {
-        setErrorMsg(
-          typeof data.error === 'string'
-            ? data.error
-            : 'Could not verify your Google account right now. Please try again.'
-        );
-        return;
-      }
-
-      onAuthenticated({
-        token: data.token as string,
-        chef: data.chef as Chef,
-        chefs: (data.chefs as Chef[]) || [],
-        totalChefsCapacity:
-          typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
-      });
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Google sign-in could not be completed. Please try again.'
-      );
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
-  const googleButtonBlock = (
-    <div className="space-y-3">
-      <button
-        type="button"
-        onClick={handleGoogleSignIn}
-        disabled={googleLoading || submitting}
-        className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center justify-center gap-2.5 cursor-pointer transition-colors disabled:opacity-60"
-      >
-        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            fill="#4285F4"
-            d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-          />
-          <path
-            fill="#34A853"
-            d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.94H1.28v3.1A12 12 0 0 0 12 24Z"
-          />
-          <path
-            fill="#FBBC05"
-            d="M5.28 14.3A7.22 7.22 0 0 1 4.9 12c0-.8.14-1.57.38-2.3V6.6H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.4l4-3.1Z"
-          />
-          <path
-            fill="#EA4335"
-            d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.1c.95-2.83 3.6-4.94 6.72-4.94Z"
-          />
-        </svg>
-        <span>
-          {googleLoading
-            ? 'Opening Google...'
-            : mode === 'register'
-            ? 'Continue with Google'
-            : 'Sign in with Google'}
-        </span>
-      </button>
-      <p className="text-[11px] text-slate-500 text-center">
-        {mode === 'register'
-          ? 'Sign in quickly with Google — we will ask for your name, phone, and kitchen details right after.'
-          : 'Returning Google chefs enter right away; new Google accounts finish their chef card once.'}
-      </p>
-      <div className="relative flex items-center py-0.5">
-        <div className="flex-grow border-t border-slate-200" />
-        <span className="px-3 text-[11px] font-medium text-slate-400">
-          or use Email OTP
-        </span>
-        <div className="flex-grow border-t border-slate-200" />
-      </div>
-    </div>
-  );
-
-  const rememberMeControl = (
-    <label className="flex items-center gap-2.5 select-none cursor-pointer min-h-[36px]">
-      <input
-        type="checkbox"
-        checked={rememberFor30Days}
-        onChange={(e) => setRememberFor30Days(e.target.checked)}
-        className="w-4 h-4 rounded border-slate-300 text-[#E86F24] focus:ring-[#E86F24] cursor-pointer"
-      />
-      <span className="text-xs font-medium text-slate-700">
-        Keep me signed in for 30 days on this device
-      </span>
-    </label>
-  );
-
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col overflow-x-hidden">
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Minimal Brand Header with Install App button */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
-          <span className="font-editorial text-xl font-semibold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <span className="font-editorial text-2xl font-semibold tracking-tight text-slate-900">
             Chefsbook
           </span>
-          <span className="text-[11px] sm:text-xs font-medium text-slate-500 whitespace-nowrap truncate">
-            Verified Chefs-Only Network
-          </span>
+          <div className="flex items-center gap-3">
+            <PWAInstallButton variant="header" />
+          </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 lg:py-14">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-          {/* Right Verification & Registration Card — appears first on mobile/tablet so chefs see the form immediately */}
-          <div className="order-1 lg:order-2 lg:col-span-6">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-5">
-              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => switchMode('register')}
-                  className={`min-h-[40px] py-2 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Join as a Chef
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className={`min-h-[40px] py-2 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                  }`}
-                >
-                  Chef Sign In (OTP)
-                </button>
-              </div>
+      <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
+        <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          {/* Left Editorial Visual Panel (desktop) */}
+          <div className="hidden lg:flex lg:col-span-5 relative flex-col justify-between p-8 bg-slate-900 text-white overflow-hidden">
+            <img
+              src={ASSETS.heroDining}
+              alt="Chefsbook Culinary Network"
+              className="absolute inset-0 w-full h-full object-cover opacity-35"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-slate-900/40" />
 
-              {step === 'otp' ? (
-                <form onSubmit={handleVerifyOtp} className="space-y-4">
+            <div className="relative z-10 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-widest text-[#E86F24]">
+                Global Chefs Network
+              </p>
+              <h1 className="font-editorial text-3xl font-semibold leading-tight text-white">
+                Sign in in seconds. Enter the kitchen immediately.
+              </h1>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Watch live chef reels, share plating photos &amp; recipes, explore culinary jobs,
+                and chat directly with chefs worldwide.
+              </p>
+            </div>
+
+            <div className="relative z-10 pt-6 border-t border-white/15 space-y-2 text-xs text-slate-300">
+              <p className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <span>Instant entry with Google — no long signup forms</span>
+              </p>
+              <p className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <span>Simple Name, Email ID &amp; 6-digit OTP verification</span>
+              </p>
+              <p className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <span>Boost your profile anytime inside Edit Profile</span>
+              </p>
+            </div>
+          </div>
+
+          {/* Right Simple Login Card */}
+          <div className="lg:col-span-7 p-6 sm:p-8 space-y-6">
+            <div className="space-y-1">
+              <h2 className="font-editorial text-2xl font-semibold text-slate-900">
+                Welcome to Chefsbook
+              </h2>
+              <p className="text-sm text-slate-500">
+                Continue with Google or verify quickly with your email OTP.
+              </p>
+            </div>
+
+            {/* 1-Click Google Login */}
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={googleLoading || submitting}
+              className="w-full min-h-[48px] px-4 py-3 bg-white hover:bg-slate-50 border-2 border-slate-200 hover:border-slate-300 rounded-xl text-sm font-semibold text-slate-900 flex items-center justify-center gap-3 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.87-3c-1.07.72-2.45 1.14-4.08 1.14-3.14 0-5.8-2.12-6.75-4.97H1.25v3.1A12 12 0 0 0 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.25 14.26A7.22 7.22 0 0 1 4.87 12c0-.78.14-1.54.38-2.26v-3.1H1.25A12 12 0 0 0 0 12c0 1.94.46 3.77 1.25 5.36l4-3.1z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.77c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.23 0 12 0A12 12 0 0 0 1.25 6.64l4 3.1C6.2 6.89 8.86 4.77 12 4.77z"
+                />
+              </svg>
+              <span>{googleLoading ? 'Signing in with Google...' : 'Continue with Google'}</span>
+            </button>
+
+            {/* Divider */}
+            <div className="relative flex items-center">
+              <div className="flex-1 border-t border-slate-200" />
+              <span className="px-3 text-xs font-medium text-slate-400 bg-white">
+                or continue with Email OTP
+              </span>
+              <div className="flex-1 border-t border-slate-200" />
+            </div>
+
+            {/* Clean Mode Tabs: New Account vs Returning Sign In */}
+            <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'register'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                New Account
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  mode === 'login'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Returning Sign In
+              </button>
+            </div>
+
+            {step === 'form' ? (
+              <form onSubmit={handleRequestOtp} className="space-y-4">
+                {mode === 'register' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Your Name
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="e.g. Chef Arjun Mehta"
+                        className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-[#E86F24]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Email ID
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="chef@example.com"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:border-[#E86F24]"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberFor30Days}
+                    onChange={(e) => setRememberFor30Days(e.target.checked)}
+                    className="rounded border-slate-300 text-[#E86F24] focus:ring-[#E86F24]"
+                  />
+                  <span>Keep me signed in on this device for 30 days</span>
+                </label>
+
+                {errorMsg && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {errorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || googleLoading}
+                  className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {submitting ? 'Sending 6-Digit OTP...' : 'Send Email OTP'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyOtp} className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-orange-50/70 border border-orange-200 text-xs text-slate-700">
+                  We sent a 6-digit verification code to{' '}
+                  <strong className="text-slate-900">{verifiedTargetEmail || email}</strong>.
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Enter 6-Digit OTP
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      value={otpInput}
+                      onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-lg font-mono tracking-[0.35em] text-slate-900 border border-slate-300 rounded-xl focus:outline-none focus:border-[#E86F24]"
+                    />
+                  </div>
+                </div>
+
+                {errorMsg && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {errorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || otpInput.length !== 6}
+                  className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {submitting ? 'Verifying...' : 'Verify & Enter Chefsbook'}
+                </button>
+
+                <div className="flex items-center justify-between pt-1">
                   <button
                     type="button"
                     onClick={() => {
                       setStep('form');
                       setErrorMsg('');
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer min-h-[36px]"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    Edit details / change email
+                    Change email
                   </button>
-
-                  <div className="space-y-1">
-                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                      Verify Your Email OTP
-                    </h2>
-                    <p className="text-xs text-slate-600">
-                      Enter the 6-digit verification code sent to{' '}
-                      <span className="font-semibold text-slate-900 break-all">{verifiedTargetEmail}</span>.
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                    <span>
-                      A 6-digit verification code has been emailed to{' '}
-                      <strong className="break-all">{verifiedTargetEmail}</strong>. Check your inbox
-                      or spam folder and enter the code below.
-                    </span>
-                  </div>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-700">
-                      6-Digit Email Verification Code *
-                    </span>
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        required
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="Enter 6-digit OTP"
-                        className="w-full pl-9 pr-3 py-2.5 text-base font-mono tracking-[0.3em] border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
-                      />
-                    </div>
-                  </label>
-
-                  {rememberMeControl}
-
-                  {errorMsg && (
-                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                      {errorMsg}
-                    </div>
-                  )}
-
                   <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
+                    type="button"
+                    disabled={cooldownSec > 0 || submitting}
+                    onClick={() => handleRequestOtp()}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C85814] hover:text-slate-900 disabled:text-slate-400 cursor-pointer"
                   >
-                    {submitting
-                      ? 'Verifying...'
-                      : mode === 'register'
-                      ? 'Verify Email & Create Chef Account'
-                      : 'Verify Email & Log In'}
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {cooldownSec > 0 ? `Resend in ${cooldownSec}s` : 'Resend OTP'}
                   </button>
+                </div>
+              </form>
+            )}
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs">
-                    <span className="text-slate-500">Didn&apos;t receive the code?</span>
-                    <button
-                      type="button"
-                      disabled={cooldownSec > 0 || submitting}
-                      onClick={() => requestEmailOtp()}
-                      className="font-semibold text-[#C85814] hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      {cooldownSec > 0 ? `Resend in ${cooldownSec}s` : 'Resend OTP'}
-                    </button>
-                  </div>
-                </form>
-              ) : mode === 'login' ? (
-                <form onSubmit={requestEmailOtp} className="space-y-4">
-                  <div className="space-y-1">
-                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                      Welcome back, Chef
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Sign in with Google or enter your registered email to receive a 6-digit code
-                      in your inbox.
-                    </p>
-                  </div>
-
-                  {googleButtonBlock}
-
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-700">
-                      Registered Email Address *
-                    </span>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="email"
-                        required
-                        value={loginEmail}
-                        onChange={(e) => setLoginEmail(e.target.value)}
-                        placeholder="you@example.com"
-                        className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
-                      />
-                    </div>
-                  </label>
-
-                  {rememberMeControl}
-
-                  {errorMsg && (
-                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-2">
-                      <p className="font-medium">{errorMsg}</p>
-                      {errorMsg.toLowerCase().includes('join as a chef') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEmail(loginEmail.trim());
-                            switchMode('register');
-                          }}
-                          className="text-xs font-semibold text-[#C85814] underline hover:text-slate-900 cursor-pointer"
-                        >
-                          Open full Join as a Chef registration form &rarr;
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting || googleLoading}
-                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
-                  >
-                    {submitting ? 'Sending Email Code...' : 'Send 6-Digit Email Code'}
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={requestEmailOtp} className="space-y-4">
-                  <div className="space-y-1">
-                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                      Join as a Chef
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Continue with Google (then finish your chef card in a quick pop-up) or fill
-                      out the registration form below with Email OTP.
-                    </p>
-                  </div>
-
-                  {googleButtonBlock}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">Full Name *</span>
-                      <input
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Your Full Name"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">Phone Number *</span>
-                      <div className="relative">
-                        <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="tel"
-                          required
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          placeholder="+971 50 123 4567"
-                          className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
-                        />
-                      </div>
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">Email Address *</span>
-                      <input
-                        type="email"
-                        required
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="chef@kitchen.com"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">
-                        Where You Work *
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        value={workplace}
-                        onChange={(e) => setWorkplace(e.target.value)}
-                        placeholder="Hotel, Restaurant, Kitchen"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                    <label className="block space-y-1 sm:col-span-2">
-                      <span className="text-xs font-medium text-slate-700">Title / Role *</span>
-                      <input
-                        type="text"
-                        required
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">City *</span>
-                      <input
-                        type="text"
-                        required
-                        value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-slate-700">Years Exp *</span>
-                      <input
-                        type="number"
-                        required
-                        min={1}
-                        max={60}
-                        value={expYears}
-                        onChange={(e) => setExpYears(Number(e.target.value) || 0)}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                      />
-                    </label>
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="text-xs font-medium text-slate-700">Country *</span>
-                    <input
-                      type="text"
-                      required
-                      value={country}
-                      onChange={(e) => setCountry(e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                    />
-                  </label>
-
-                  {/* Interactive Cuisine / Specialty Tabs + Other */}
-                  <SpecialtyTabPicker
-                    selected={selectedCuisines}
-                    onChange={setSelectedCuisines}
-                  />
-
-                  {/* Mandatory Chef Portrait Photo */}
-                  <div className="space-y-1.5">
-                    <span className="block text-xs font-medium text-slate-700">
-                      Chef Portrait Photo * (Mandatory)
-                    </span>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label
-                        className={`inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[42px] text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
-                          avatarData
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
-                        }`}
-                      >
-                        <ImagePlus className="w-4 h-4 text-[#E86F24]" />
-                        <span>
-                          {photoProcessing
-                            ? 'Preparing photo...'
-                            : avatarData
-                            ? 'Chef photo ready (Change)'
-                            : 'Upload Mandatory Chef Photo'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
-                          className="hidden"
-                        />
-                      </label>
-
-                      {avatarData && (
-                        <img
-                          src={avatarData}
-                          alt="Chef portrait preview"
-                          className="w-11 h-11 rounded-full object-cover object-top border border-slate-300"
-                        />
-                      )}
-                    </div>
-                  </div>
-
-                  {rememberMeControl}
-
-                  {errorMsg && (
-                    <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-900">
-                      <p className="font-medium">{errorMsg}</p>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting || photoProcessing}
-                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-60"
-                  >
-                    {submitting
-                      ? 'Sending Email OTP...'
-                      : 'Send Email Verification OTP & Continue'}
-                  </button>
-                </form>
-              )}
-            </div>
-          </div>
-
-          {/* Left Showcase */}
-          <div className="order-2 lg:order-1 lg:col-span-6 space-y-6 sm:space-y-7">
-            <div className="space-y-3 sm:space-y-4">
-              <p className="text-sm font-medium text-[#C85814]">
-                Built for Real Kitchens · Google or Email Sign-In
-              </p>
-              <h1 className="font-editorial text-3xl sm:text-5xl font-semibold text-slate-900 leading-[1.12] max-w-xl">
-                A home for working chefs to share stories, recipes, and real kitchen life.
-              </h1>
-              <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
-                From 5 AM croissant prep to midnight family meal after a slammed Friday service —
-                meet cooks around the world, browse real Allrecipes classics and chef Instagram
-                pages, find your next kitchen role, and message fellow chefs directly.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishFeast}
-                  alt="Chefs laughing together at the kitchen pass"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishPastry}
-                  alt="Pastry chef rolling early morning dough with flour on her apron"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.dishPasta}
-                  alt="Chef tasting simmering sauce over the stove"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                <ResilientImage
-                  src={ASSETS.heroDining}
-                  alt="Kitchen crew sharing laughs over family meal"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
-                <span>Two Easy Ways to Join Chefsbook</span>
-              </div>
-              <ul className="space-y-2 text-xs text-slate-600">
-                <li>1. Continue with Google — sign in fast, then fill in your chef card (name, phone, kitchen, and photo) in the welcome pop-up.</li>
-                <li>2. Or register directly with your Email ID and verify using the 6-digit code sent straight to your inbox.</li>
-                <li>3. Returning chefs enter smoothly with Google or Email OTP and stay signed in for 30 days.</li>
-              </ul>
-            </div>
+            <p className="text-[11px] text-slate-400 text-center">
+              Want more visibility? Add your photo, kitchen details, certificates, and intro video
+              anytime inside <strong>Edit Profile</strong>.
+            </p>
           </div>
         </div>
       </main>

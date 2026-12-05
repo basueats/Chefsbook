@@ -63,6 +63,8 @@ export interface Chef {
   avatarLocked?: boolean;
   followersCount?: number;
   followingCount?: number;
+  loginCount?: number;
+  profileDetailsAdded?: boolean;
 }
 
 export interface GroundingSource {
@@ -215,4 +217,20 @@ export interface ChefsPageResponse {
   limit: number;
   hasMore: boolean;
 }
+export type ChefNotificationType = 'message' | 'friend' | 'post' | 'comment' | 'like';
 
+export interface ChefNotification {
+  id: string;
+  recipientId: string;
+  type: ChefNotificationType;
+  actorId: string;
+  actorName: string;
+  actorAvatar: string;
+  title: string;
+  body: string;
+  createdAt: string;
+  createdAtMs: number;
+  read: boolean;
+  targetSection: NavSection;
+  targetId?: string;
+}
