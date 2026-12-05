@@ -65,6 +65,7 @@ export interface Chef {
   followingCount?: number;
   loginCount?: number;
   profileDetailsAdded?: boolean;
+  firebaseUid?: string;
 }
 
 export interface GroundingSource {
@@ -181,6 +182,7 @@ export interface DirectMessage {
   text: string;
   image?: string;
   time: string;
+  createdAtMs?: number;
 }
 
 export interface MessageThread {

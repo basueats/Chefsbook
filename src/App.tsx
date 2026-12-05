@@ -41,8 +41,11 @@ import {
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
   isBootstrappedAdminEmail,
+  markFirestoreMessagesRead,
+  publishFeedBroadcastToFirestore,
   saveChefFollowToFirestore,
   saveChefProfileToFirestore,
+  saveDirectMessageToFirestore,
   saveUserPostToFirestore,
   signOutFirebaseChef,
   syncRecoveredPostMediaToFirestore,
@@ -51,6 +54,7 @@ import { AdminRegistryView } from './components/AdminRegistryView';
 import { EditChefProfileModal } from './components/EditChefProfileModal';
 import { NotificationPanel, NotificationToasts } from './components/NotificationCenter';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { useAutoNotifications } from './hooks/useAutoNotifications';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
@@ -122,6 +126,8 @@ export default function App() {
   const [chatChefId, setChatChefId] = useState<string | null>(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [iosInstallGuideOpen, setIosInstallGuideOpen] = useState(false);
+  const [messageSendError, setMessageSendError] = useState('');
   const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
   const [createPostSignal, setCreatePostSignal] = useState(0);
@@ -139,6 +145,8 @@ export default function App() {
     'chefsbook_messages_v5',
     INITIAL_MESSAGES
   );
+  const threadsRef = useRef<MessageThread[]>(threads);
+  threadsRef.current = threads;
 
   // Sharded 500+ Community Feed State
   const [communityFeedPosts, setCommunityFeedPosts] = useState<CommunityPost[]>(
@@ -715,7 +723,7 @@ export default function App() {
     }
   }, [activeSection, externalFeeds, syncingExternalKind, handleSyncExternalFeed]);
 
-  // Merge live server-backed direct message threads with local state
+  // Merge live server-backed & Firestore direct message threads chronologically with local state
   const handleMergeServerThreads = useCallback(
     (serverThreads: MessageThread[]) => {
       if (serverThreads.length === 0) return;
@@ -729,12 +737,23 @@ export default function App() {
           if (!existing) {
             byParticipant.set(st.participantId, st);
           } else {
-            const seenMsgIds = new Set(st.messages.map((m) => m.id));
-            const extraLocal = existing.messages.filter((m) => !seenMsgIds.has(m.id));
+            const msgById = new Map<string, MessageThread['messages'][number]>();
+            for (const m of existing.messages) {
+              msgById.set(m.id, m);
+            }
+            for (const m of st.messages) {
+              msgById.set(m.id, m);
+            }
+            const mergedMessages = Array.from(msgById.values()).sort(
+              (a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0)
+            );
             byParticipant.set(st.participantId, {
+              ...existing,
               ...st,
-              unread: st.unread,
-              messages: [...st.messages, ...extraLocal],
+              participantName: st.participantName || existing.participantName,
+              participantAvatar: st.participantAvatar || existing.participantAvatar,
+              unread: Boolean(st.unread || existing.unread),
+              messages: mergedMessages,
             });
           }
         }
@@ -744,13 +763,18 @@ export default function App() {
     [setThreads]
   );
 
-  // Always-on automatic notifications (auto-active on open & install — zero manual toggle)
+  // Always-on automatic notifications + Web Push for lock-screen alerts
   const {
     notifications,
     unreadCount: unreadNotificationsCount,
     activeToasts,
     dismissToast,
     markRead: markNotificationsRead,
+    pollNow,
+    supportsPush,
+    notificationPermission,
+    pushSubscribed,
+    requestNotificationsNow,
     ensureOsNotificationPermission,
   } = useAutoNotifications({
     currentChef,
@@ -758,8 +782,42 @@ export default function App() {
     onServerThreads: handleMergeServerThreads,
   });
 
+  // Navigate directly to the relevant section when tapping a lock-screen or OS push notification
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | { type?: string; targetSection?: NavSection; targetId?: string }
+        | undefined;
+      if (!payload || payload.type !== 'CHEFSBOOK_NOTIFICATION_CLICK') return;
+      if (payload.targetSection === 'messages') {
+        if (payload.targetId) setChatChefId(payload.targetId);
+        setSelectedChefId(null);
+        setActiveSection('messages');
+      } else if (payload.targetSection === 'chefs') {
+        if (payload.targetId) setSelectedChefId(payload.targetId);
+        setActiveSection('chefs');
+      } else if (payload.targetSection) {
+        setSelectedChefId(null);
+        setActiveSection(payload.targetSection);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
+
   const handleMarkThreadRead = useCallback(
     (participantId: string) => {
+      const targetThread = threadsRef.current.find((t) => t.participantId === participantId);
+      const unreadMsgIds = targetThread
+        ? targetThread.messages.filter((m) => m.sender === 'them').map((m) => m.id)
+        : [];
+      if (unreadMsgIds.length > 0) {
+        void markFirestoreMessagesRead(unreadMsgIds).catch(() => {});
+      }
       setThreads((prev) =>
         prev.map((t) => (t.participantId === participantId ? { ...t, unread: false } : t))
       );
@@ -1312,8 +1370,9 @@ export default function App() {
       }
     }
 
-    // Permanently save chef post (with compact URL or compressed image) in Cloud Firestore
+    // Permanently save chef post & broadcast feed alert in Cloud Firestore for cross-device users
     saveUserPostToFirestore(persistedPost).catch(() => {});
+    publishFeedBroadcastToFirestore(persistedPost).catch(() => {});
   };
 
   const handleCreateStory = (story: ChefStory) => {
@@ -1527,14 +1586,18 @@ export default function App() {
   };
 
   const handleSendWhatsAppMessage = (recipient: Chef, text: string, image?: string) => {
+    const nowMs = Date.now();
+    const msgId = `dm-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
     const newMessage = {
-      id: `m-${Date.now()}`,
+      id: msgId,
       sender: 'me' as const,
       text,
       image,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      createdAtMs: nowMs,
     };
 
+    setMessageSendError('');
     setThreads((prev) => {
       const existing = prev.find(
         (t) =>
@@ -1549,7 +1612,7 @@ export default function App() {
         );
       }
       const created: MessageThread = {
-        id: `msg-${Date.now()}`,
+        id: `msg-${nowMs}`,
         participantId: recipient.id,
         participantName: recipient.name,
         participantRole: recipient.title,
@@ -1570,23 +1633,48 @@ export default function App() {
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
+          id: msgId,
           recipientId: recipient.id,
           recipientName: recipient.name,
+          recipientEmail: recipient.email,
           recipientRole: recipient.title,
           recipientWorkplace: recipient.currentWorkplace,
           recipientAvatar: recipient.avatar,
           text,
           image,
+          createdAtMs: nowMs,
         }),
       })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data && Array.isArray(data.threads)) {
-            handleMergeServerThreads(data.threads as MessageThread[]);
+        .then(async (res) => {
+          const data = (await res.json().catch(() => null)) as
+            | { threads?: MessageThread[]; error?: string }
+            | null;
+          if (!res.ok) {
+            setMessageSendError(
+              data?.error || 'Could not deliver message on server. Retrying via cloud...'
+            );
+            return;
           }
+          if (data && Array.isArray(data.threads)) {
+            handleMergeServerThreads(data.threads);
+          }
+          void pollNow();
         })
-        .catch(() => {});
+        .catch(() => {
+          setMessageSendError('Network issue while sending message — synced via cloud if online.');
+        });
     }
+
+    // Mirror message into Cloud Firestore for instant cross-device & cross-browser delivery
+    void saveDirectMessageToFirestore({
+      id: msgId,
+      sender: currentChef,
+      recipient,
+      text,
+      image,
+      time: newMessage.time,
+      createdAtMs: nowMs,
+    }).catch(() => {});
   };
 
   const handleRegisterChefInDb = async (payload: {
@@ -1866,6 +1954,8 @@ export default function App() {
             chefs={chefs}
             threads={threads}
             selectedChefId={chatChefId}
+            sendError={messageSendError}
+            onClearSendError={() => setMessageSendError('')}
             onSelectChefProfile={handleSelectChefProfile}
             onSendMessage={handleSendWhatsAppMessage}
             onMarkThreadRead={handleMarkThreadRead}
@@ -1945,12 +2035,24 @@ export default function App() {
         isOpen={notificationsOpen}
         notifications={notifications}
         unreadCount={unreadNotificationsCount}
+        notificationPermission={notificationPermission}
+        pushSubscribed={pushSubscribed}
+        onEnableLockScreenAlerts={requestNotificationsNow}
+        onOpenInstallGuide={() => setIosInstallGuideOpen(true)}
         onClose={() => setNotificationsOpen(false)}
         onOpenNotification={handleOpenNotification}
         onMarkAllRead={() => void markNotificationsRead()}
       />
 
       <OfflineIndicator />
+      <IOSInstallBanner
+        hasMobileBottomNav
+        externalGuideOpen={iosInstallGuideOpen}
+        onExternalGuideClose={() => setIosInstallGuideOpen(false)}
+        notificationPermission={notificationPermission}
+        supportsPush={supportsPush}
+        onEnableLockScreenAlerts={requestNotificationsNow}
+      />
 
       {showSecondLoginBoostModal && (
         <EditChefProfileModal

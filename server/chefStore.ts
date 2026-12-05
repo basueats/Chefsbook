@@ -274,6 +274,17 @@ export function getAllRegisteredChefIds(limit = 60): string[] {
   return chefsDb.slice(0, Math.max(1, limit)).map((c) => c.id);
 }
 
+export function getRegisteredChefEmailsForIds(ids: string[]): string[] {
+  const idSet = new Set(ids);
+  const emails: string[] = [];
+  for (const c of chefsDb) {
+    if (idSet.has(c.id) && c.email) {
+      emails.push(c.email.trim().toLowerCase());
+    }
+  }
+  return Array.from(new Set(emails));
+}
+
 function hasAddedProfileDetails(chef: Partial<Chef> | null | undefined): boolean {
   if (!chef) return false;
   if (chef.profileDetailsAdded) return true;
@@ -740,6 +751,10 @@ export function mergeCloudChefIntoDb(
       typeof incoming.introVideoTitle === 'string' && incoming.introVideoTitle.trim()
         ? incoming.introVideoTitle.trim().slice(0, 140)
         : existing?.introVideoTitle,
+    firebaseUid:
+      typeof incoming.firebaseUid === 'string' && incoming.firebaseUid.trim()
+        ? incoming.firebaseUid.trim().slice(0, 128)
+        : existing?.firebaseUid,
   };
   merged.profileCompleted = existing?.profileCompleted ? true : isChefProfileComplete(merged);
 
@@ -1870,6 +1885,7 @@ async function fetchChefProfileFromFirestoreRest(params: {
 
     const restoredChef: Chef = {
       id: `chef-g-${params.uid.slice(0, 24)}`,
+      firebaseUid: params.uid,
       name: restoredName.slice(0, 80),
       email: restoredEmail,
       phone: restoredPhone.slice(0, 30),
@@ -2066,6 +2082,7 @@ export async function authenticateWithFirebaseGoogle(params: {
         introVideoDurationSec:
           existing?.introVideoDurationSec ?? cloudRestored?.introVideoDurationSec,
         introVideoTitle: existing?.introVideoTitle || cloudRestored?.introVideoTitle,
+        firebaseUid: firebaseUid || existing?.firebaseUid || cloudRestored?.firebaseUid,
       };
       mergedChef.profileDetailsAdded = hasAddedProfileDetails(mergedChef);
 
@@ -2110,6 +2127,7 @@ export async function authenticateWithFirebaseGoogle(params: {
       lastLoginAt: nowIso,
       bio: `Chef ${displayName} on Chefsbook.`,
       languages: ['English'],
+      firebaseUid: firebaseUid || undefined,
     };
 
     saveDb([instantGoogleChef, ...chefsDb]);

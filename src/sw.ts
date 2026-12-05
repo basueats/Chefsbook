@@ -1,0 +1,174 @@
+import { CacheableResponsePlugin } from 'workbox-cacheable-response';
+import { ExpirationPlugin } from 'workbox-expiration';
+import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
+import { NavigationRoute, registerRoute } from 'workbox-routing';
+import { CacheFirst } from 'workbox-strategies';
+
+interface PrecacheEntry {
+  url: string;
+  revision: string | null;
+}
+
+interface SwClient {
+  url: string;
+  focus?: () => Promise<SwClient>;
+  postMessage: (message: unknown) => void;
+}
+
+interface SwRegistration {
+  showNotification: (
+    title: string,
+    options?: NotificationOptions & { renotify?: boolean; vibrate?: number[] }
+  ) => Promise<void>;
+}
+
+interface SwGlobal {
+  __WB_MANIFEST: Array<PrecacheEntry | string>;
+  location: Location;
+  skipWaiting: () => Promise<void>;
+  clients: {
+    claim: () => Promise<void>;
+    matchAll: (options?: { type?: string; includeUncontrolled?: boolean }) => Promise<SwClient[]>;
+    openWindow: (url: string) => Promise<SwClient | null>;
+  };
+  registration: SwRegistration;
+  addEventListener: (type: string, listener: (event: any) => void) => void;
+}
+
+declare global {
+  interface Window {
+    __WB_MANIFEST?: Array<PrecacheEntry | string>;
+  }
+}
+
+const sw = self as unknown as SwGlobal;
+
+cleanupOutdatedCaches();
+
+// Workbox precache manifest injected at build time by vite-plugin-pwa (must reference literal self.__WB_MANIFEST)
+const manifestEntries = self.__WB_MANIFEST || [];
+precacheAndRoute(manifestEntries);
+
+// SPA navigation fallback (exclude /api/* routes)
+registerRoute(
+  new NavigationRoute(
+    async ({ request }) => {
+      try {
+        return await fetch(request);
+      } catch {
+        const cached = await caches.match('/index.html');
+        return cached || Response.error();
+      }
+    },
+    {
+      denylist: [/^\/api\//],
+    }
+  )
+);
+
+// Cache Google Fonts stylesheets & static font files
+registerRoute(
+  ({ url }) =>
+    url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com',
+  new CacheFirst({
+    cacheName: 'chefsbook-fonts-cache',
+    plugins: [
+      new CacheableResponsePlugin({ statuses: [0, 200] }),
+      new ExpirationPlugin({ maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365 }),
+    ],
+  })
+);
+
+sw.addEventListener('install', () => {
+  void sw.skipWaiting();
+});
+
+sw.addEventListener('activate', (event: { waitUntil: (p: Promise<unknown>) => void }) => {
+  event.waitUntil(sw.clients.claim());
+});
+
+// Deliver real lock-screen & background OS notifications when push arrives
+sw.addEventListener(
+  'push',
+  (event: {
+    data?: { json?: () => unknown; text?: () => string };
+    waitUntil: (p: Promise<unknown>) => void;
+  }) => {
+    let payload: Record<string, unknown> = {};
+    try {
+      if (event.data && typeof event.data.json === 'function') {
+        payload = (event.data.json() as Record<string, unknown>) || {};
+      } else if (event.data && typeof event.data.text === 'function') {
+        payload = JSON.parse(event.data.text()) as Record<string, unknown>;
+      }
+    } catch {
+      const rawText = event.data && typeof event.data.text === 'function' ? event.data.text() : '';
+      payload = { title: 'Chefsbook', body: rawText || 'You have a new update.' };
+    }
+
+    const title = typeof payload.title === 'string' && payload.title ? payload.title : 'Chefsbook';
+    const body =
+      typeof payload.body === 'string' && payload.body
+        ? payload.body
+        : 'New activity in Chefsbook';
+    const tag = typeof payload.tag === 'string' && payload.tag ? payload.tag : `chefsbook-${Date.now()}`;
+    const targetSection =
+      typeof payload.targetSection === 'string' ? payload.targetSection : 'feed';
+    const targetId = typeof payload.targetId === 'string' ? payload.targetId : undefined;
+    const url = typeof payload.url === 'string' && payload.url ? payload.url : '/';
+
+    event.waitUntil(
+      sw.registration.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag,
+        renotify: true,
+        vibrate: [180, 70, 180],
+        data: {
+          url,
+          targetSection,
+          targetId,
+        },
+      })
+    );
+  }
+);
+
+sw.addEventListener(
+  'notificationclick',
+  (event: {
+    notification: {
+      close: () => void;
+      data?: { url?: string; targetSection?: string; targetId?: string };
+    };
+    waitUntil: (p: Promise<unknown>) => void;
+  }) => {
+    event.notification.close();
+    const data = event.notification.data || {};
+    const targetUrl = data.url || '/';
+
+    event.waitUntil(
+      (async () => {
+        const allClients = await sw.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        for (const client of allClients) {
+          if (client.url.startsWith(sw.location.origin)) {
+            if (typeof client.focus === 'function') {
+              await client.focus();
+            }
+            client.postMessage({
+              type: 'CHEFSBOOK_NOTIFICATION_CLICK',
+              targetSection: data.targetSection,
+              targetId: data.targetId,
+            });
+            return;
+          }
+        }
+        await sw.clients.openWindow(targetUrl);
+      })()
+    );
+  }
+);

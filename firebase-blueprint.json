@@ -353,6 +353,190 @@
       },
       "required": ["id", "followerUid", "targetChefId", "createdAt"]
     },
+    "DirectMessageDoc": {
+      "title": "DirectMessageDoc",
+      "description": "Real-time 1-on-1 private message between two verified Chefsbook members (PII-free UID-bound schema).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderChefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderRole": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "senderWorkplace": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "senderAvatar": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "recipientChefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "recipientRole": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "recipientWorkplace": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "recipientAvatar": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "image": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "readByRecipient": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "senderUid",
+        "senderChefId",
+        "senderName",
+        "senderRole",
+        "senderWorkplace",
+        "senderAvatar",
+        "recipientUid",
+        "recipientChefId",
+        "recipientName",
+        "recipientRole",
+        "recipientWorkplace",
+        "recipientAvatar",
+        "text",
+        "image",
+        "time",
+        "createdAtMs",
+        "readByRecipient",
+        "createdAt"
+      ]
+    },
+    "FeedBroadcastDoc": {
+      "title": "FeedBroadcastDoc",
+      "description": "Public real-time feed post activity pulse for notifying signed-in chefs across devices when someone posts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorChefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Recipe", "Book", "Menu", "Cooking Video", "Photo", "Job Posting", "General"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "visibility",
+        "postId",
+        "authorUid",
+        "authorChefId",
+        "authorName",
+        "authorAvatar",
+        "category",
+        "title",
+        "createdAtMs",
+        "createdAt"
+      ]
+    },
     "AdminRole": {
       "title": "AdminRole",
       "description": "Server-managed administrator role assignment document.",
@@ -388,6 +572,14 @@
     "/chefFollows/{edgeId}": {
       "schema": { "$ref": "#/entities/ChefFollowEdge" },
       "description": "Instagram-style follow edges scoped strictly to the authenticated follower."
+    },
+    "/directMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectMessageDoc" },
+      "description": "Real-time cross-device 1-on-1 private chat messages strictly visible to sender and recipient."
+    },
+    "/feedBroadcasts/{broadcastId}": {
+      "schema": { "$ref": "#/entities/FeedBroadcastDoc" },
+      "description": "Real-time feed post activity broadcasts notifying connected chefs when someone posts."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },

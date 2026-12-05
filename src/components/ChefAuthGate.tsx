@@ -10,6 +10,7 @@ import {
 import { Chef } from '../types';
 import { ASSETS } from '../data/seedData';
 import { signInChefWithGoogle } from '../firebase';
+import { IOSInstallBanner } from './IOSInstallBanner';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ChefAuthGateProps {
@@ -479,6 +480,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
           </div>
         </div>
       </main>
+      <IOSInstallBanner />
     </div>
   );
 };

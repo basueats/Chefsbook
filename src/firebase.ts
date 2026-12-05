@@ -9,6 +9,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -17,7 +18,7 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { Chef, CommunityPost, PostCategory } from './types';
+import type { Chef, ChefNotification, CommunityPost, DirectMessage, MessageThread, PostCategory } from './types';
 import { REAL_CHEF_PHOTOS } from './data/realPhotos';
 
 const app = initializeApp(firebaseConfig);
@@ -420,6 +421,7 @@ function mapFirestorePublicChef(
 
   return {
     id: `chef-g-${uid.slice(0, 24)}`,
+    firebaseUid: uid,
     name: String(pub?.name || fallbackName || 'Chef'),
     email,
     phone,
@@ -726,3 +728,315 @@ export async function fetchFollowedChefIdsFromFirestore(): Promise<string[]> {
     return [];
   }
 }
+
+export async function saveDirectMessageToFirestore(params: {
+  id: string;
+  sender: Chef;
+  recipient: Chef;
+  text: string;
+  image?: string;
+  time: string;
+  createdAtMs: number;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const safeMsgId = params.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `dm-${Date.now()}`;
+  const senderChefId =
+    params.sender.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) ||
+    `chef-g-${user.uid.slice(0, 24)}`;
+  const recipientChefId =
+    params.recipient.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || 'chef-unknown';
+  const recipientUid =
+    typeof params.recipient.firebaseUid === 'string'
+      ? params.recipient.firebaseUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128)
+      : '';
+
+  const path = `directMessages/${safeMsgId}`;
+  try {
+    await setDoc(doc(db, 'directMessages', safeMsgId), {
+      id: safeMsgId,
+      senderUid: user.uid,
+      senderChefId,
+      senderName: safeMinString(params.sender.name, 1, 80, 'Chef'),
+      senderRole: (params.sender.title || 'Chef').trim().slice(0, 100),
+      senderWorkplace: (params.sender.currentWorkplace || 'Chefsbook Kitchen').trim().slice(0, 120),
+      senderAvatar: safeAvatarForFirestore(params.sender.avatar, ''),
+      recipientUid,
+      recipientChefId,
+      recipientName: safeMinString(params.recipient.name, 1, 80, 'Chef'),
+      recipientRole: (params.recipient.title || 'Chef').trim().slice(0, 100),
+      recipientWorkplace: (params.recipient.currentWorkplace || 'Chefsbook Kitchen')
+        .trim()
+        .slice(0, 120),
+      recipientAvatar: safeAvatarForFirestore(params.recipient.avatar, ''),
+      text: params.text.trim().slice(0, 1500),
+      image: safePostMediaForFirestore(params.image, ''),
+      time: params.time.slice(0, 40),
+      createdAtMs: Math.max(1, Math.round(params.createdAtMs)),
+      readByRecipient: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function markFirestoreMessagesRead(messageIds: string[]): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || messageIds.length === 0) return;
+  await Promise.all(
+    messageIds.slice(0, 25).map(async (id) => {
+      const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+      if (!safeId) return;
+      try {
+        await updateDoc(doc(db, 'directMessages', safeId), {
+          readByRecipient: true,
+        });
+      } catch {
+        // non-fatal if already read or permission mismatch
+      }
+    })
+  );
+}
+
+interface FirestoreRawDirectMsg {
+  id: string;
+  senderUid: string;
+  senderChefId: string;
+  senderName: string;
+  senderRole: string;
+  senderWorkplace: string;
+  senderAvatar: string;
+  recipientUid: string;
+  recipientChefId: string;
+  recipientName: string;
+  recipientRole: string;
+  recipientWorkplace: string;
+  recipientAvatar: string;
+  text: string;
+  image?: string;
+  time: string;
+  createdAtMs: number;
+  readByRecipient: boolean;
+}
+
+export function subscribeDirectMessagesFromFirestore(params: {
+  currentChefId: string;
+  onThreadsUpdate: (threads: MessageThread[], incomingUnreadMsgs: FirestoreRawDirectMsg[]) => void;
+}): () => void {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return () => {};
+  }
+
+  const uid = user.uid;
+  const deterministicChefId = `chef-g-${uid.slice(0, 24)}`;
+  const docsById = new Map<string, FirestoreRawDirectMsg>();
+  const path = 'directMessages';
+
+  const emit = () => {
+    const threadMap = new Map<string, MessageThread & { lastMs: number }>();
+    const incomingUnreadMsgs: FirestoreRawDirectMsg[] = [];
+    const sorted = Array.from(docsById.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+    for (const m of sorted) {
+      const isMine = m.senderUid === uid || m.senderChefId === params.currentChefId;
+      const isForMe =
+        m.recipientUid === uid ||
+        m.recipientChefId === deterministicChefId ||
+        m.recipientChefId === params.currentChefId;
+
+      if (isForMe && !isMine && !m.readByRecipient) {
+        incomingUnreadMsgs.push(m);
+      }
+
+      const otherId = isMine ? m.recipientChefId : m.senderChefId;
+      const otherName = isMine ? m.recipientName : m.senderName;
+      const otherRole = isMine ? m.recipientRole : m.senderRole;
+      const otherWorkplace = isMine ? m.recipientWorkplace : m.senderWorkplace;
+      const otherAvatar = isMine ? m.recipientAvatar : m.senderAvatar;
+
+      const dm: DirectMessage = {
+        id: m.id,
+        sender: isMine ? 'me' : 'them',
+        text: m.text,
+        image: m.image || undefined,
+        time: m.time,
+        createdAtMs: m.createdAtMs,
+      };
+
+      const existing = threadMap.get(otherId);
+      if (!existing) {
+        threadMap.set(otherId, {
+          id: `thread-${otherId}`,
+          participantId: otherId,
+          participantName: otherName || 'Chef',
+          participantRole: otherRole || 'Chef',
+          participantWorkplace: otherWorkplace || 'Chefsbook Kitchen',
+          participantExperienceYears: 5,
+          participantAvatar: otherAvatar || REAL_CHEF_PHOTOS.chefJulian,
+          unread: isForMe && !isMine && !m.readByRecipient,
+          messages: [dm],
+          lastMs: m.createdAtMs,
+        });
+      } else {
+        existing.messages.push(dm);
+        if (isForMe && !isMine && !m.readByRecipient) existing.unread = true;
+        if (m.createdAtMs > existing.lastMs) {
+          existing.lastMs = m.createdAtMs;
+          if (otherAvatar) existing.participantAvatar = otherAvatar;
+          if (otherName) existing.participantName = otherName;
+        }
+      }
+    }
+
+    const result = Array.from(threadMap.values())
+      .sort((a, b) => b.lastMs - a.lastMs)
+      .map(({ lastMs: _lastMs, ...thread }) => thread);
+    params.onThreadsUpdate(result, incomingUnreadMsgs);
+  };
+
+  const ingestSnap = (docs: Array<{ id: string; data: () => Record<string, unknown> }>) => {
+    for (const d of docs) {
+      const raw = d.data();
+      docsById.set(d.id, {
+        id: String(raw.id || d.id),
+        senderUid: String(raw.senderUid || ''),
+        senderChefId: String(raw.senderChefId || ''),
+        senderName: String(raw.senderName || 'Chef'),
+        senderRole: String(raw.senderRole || 'Chef'),
+        senderWorkplace: String(raw.senderWorkplace || 'Chefsbook Kitchen'),
+        senderAvatar: String(raw.senderAvatar || ''),
+        recipientUid: String(raw.recipientUid || ''),
+        recipientChefId: String(raw.recipientChefId || ''),
+        recipientName: String(raw.recipientName || 'Chef'),
+        recipientRole: String(raw.recipientRole || 'Chef'),
+        recipientWorkplace: String(raw.recipientWorkplace || 'Chefsbook Kitchen'),
+        recipientAvatar: String(raw.recipientAvatar || ''),
+        text: String(raw.text || ''),
+        image: typeof raw.image === 'string' && raw.image ? raw.image : undefined,
+        time: String(raw.time || 'Just now'),
+        createdAtMs: typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now(),
+        readByRecipient: Boolean(raw.readByRecipient),
+      });
+    }
+    emit();
+  };
+
+  const qByRecipientUid = query(
+    collection(db, path),
+    where('recipientUid', '==', uid),
+    limit(100)
+  );
+  const qByRecipientChefId = query(
+    collection(db, path),
+    where('recipientChefId', '==', deterministicChefId),
+    limit(100)
+  );
+  const qBySenderUid = query(
+    collection(db, path),
+    where('senderUid', '==', uid),
+    limit(100)
+  );
+
+  const onErr = (err: unknown) => {
+    try {
+      handleFirestoreError(err, OperationType.LIST, path);
+    } catch {
+      // surfaced via console.error inside handleFirestoreError
+    }
+  };
+
+  const unsub1 = onSnapshot(qByRecipientUid, (s) => ingestSnap(s.docs), onErr);
+  const unsub2 = onSnapshot(qByRecipientChefId, (s) => ingestSnap(s.docs), onErr);
+  const unsub3 = onSnapshot(qBySenderUid, (s) => ingestSnap(s.docs), onErr);
+
+  return () => {
+    unsub1();
+    unsub2();
+    unsub3();
+  };
+}
+
+export async function publishFeedBroadcastToFirestore(post: CommunityPost): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const safePostId = post.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `post-${Date.now()}`;
+  const safeBroadcastId = `fb-${safePostId}`.slice(0, 120);
+  const path = `feedBroadcasts/${safeBroadcastId}`;
+  try {
+    await setDoc(doc(db, 'feedBroadcasts', safeBroadcastId), {
+      id: safeBroadcastId,
+      visibility: 'public',
+      postId: safePostId,
+      authorUid: user.uid,
+      authorChefId: (post.authorId || `chef-g-${user.uid.slice(0, 24)}`).slice(0, 128),
+      authorName: safeMinString(post.authorName, 1, 80, 'Chef'),
+      authorAvatar: safeAvatarForFirestore(post.authorAvatar, ''),
+      category: post.category,
+      title: safeMinString(post.title, 1, 180, 'New Chef Post'),
+      createdAtMs: Date.now(),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeFeedBroadcastsFromFirestore(params: {
+  onNewBroadcasts: (items: ChefNotification[]) => void;
+}): () => void {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return () => {};
+  }
+
+  const uid = user.uid;
+  const path = 'feedBroadcasts';
+  const q = query(collection(db, path), where('visibility', '==', 'public'), limit(30));
+
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      const items: ChefNotification[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const authorUid = String(d.authorUid || '');
+        if (!authorUid || authorUid === uid) return;
+        const createdAtMs = typeof d.createdAtMs === 'number' ? d.createdAtMs : Date.now();
+        const authorName = String(d.authorName || 'Chef');
+        const category = String(d.category || 'post').toLowerCase();
+        items.push({
+          id: `fs-feed-${docSnap.id}`,
+          recipientId: `chef-g-${uid.slice(0, 24)}`,
+          type: 'post',
+          actorId: String(d.authorChefId || `chef-g-${authorUid.slice(0, 24)}`),
+          actorName: authorName,
+          actorAvatar: String(d.authorAvatar || ''),
+          title: `${authorName} shared a new ${category}`,
+          body: String(d.title || 'Check out the latest post on Chefsbook'),
+          createdAt: new Date(createdAtMs).toISOString(),
+          createdAtMs,
+          read: false,
+          targetSection: 'feed',
+          targetId: String(d.postId || docSnap.id),
+        });
+      });
+      if (items.length > 0) {
+        params.onNewBroadcasts(items);
+      }
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch {
+        // logged via handleFirestoreError
+      }
+    }
+  );
+
+  return unsub;
+}
+

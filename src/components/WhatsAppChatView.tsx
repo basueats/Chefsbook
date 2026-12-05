@@ -8,6 +8,8 @@ interface WhatsAppChatViewProps {
   chefs: Chef[];
   threads: MessageThread[];
   selectedChefId?: string | null;
+  sendError?: string;
+  onClearSendError?: () => void;
   onSelectChefProfile: (chef: Chef) => void;
   onSendMessage: (recipient: Chef, text: string, image?: string) => void;
   onMarkThreadRead: (participantId: string) => void;
@@ -18,13 +20,42 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
   chefs,
   threads,
   selectedChefId,
+  sendError,
+  onClearSendError,
   onSelectChefProfile,
   onSendMessage,
   onMarkThreadRead,
 }) => {
   const otherChefs = chefs.filter((c) => c.id !== currentChef.id);
+  const contactsMap = new Map<string, Chef>();
+  for (const c of otherChefs) {
+    contactsMap.set(c.id, c);
+  }
+  for (const t of threads) {
+    if (!t.participantId || t.participantId === currentChef.id) continue;
+    if (!contactsMap.has(t.participantId)) {
+      contactsMap.set(t.participantId, {
+        id: t.participantId,
+        name: t.participantName || 'Chef Member',
+        email: '',
+        phone: '',
+        currentWorkplace: t.participantWorkplace || 'Chefsbook Kitchen',
+        title: t.participantRole || 'Chef',
+        city: 'Global',
+        country: 'International',
+        avatar: t.participantAvatar || currentChef.avatar,
+        cuisines: ['International'],
+        experienceYears: t.participantExperienceYears || 5,
+        verified: true,
+        bio: '',
+        languages: ['English'],
+      });
+    }
+  }
+  const contacts = Array.from(contactsMap.values());
+
   const [activeRecipientId, setActiveRecipientId] = useState<string>(
-    selectedChefId || threads[0]?.participantId || otherChefs[0]?.id || ''
+    selectedChefId || threads[0]?.participantId || contacts[0]?.id || ''
   );
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState('');
@@ -37,8 +68,14 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
     }
   }, [selectedChefId, currentChef.id, onMarkThreadRead]);
 
+  useEffect(() => {
+    if (!activeRecipientId && (threads[0]?.participantId || contacts[0]?.id)) {
+      setActiveRecipientId(threads[0]?.participantId || contacts[0]?.id || '');
+    }
+  }, [activeRecipientId, threads, contacts]);
+
   const activeRecipient =
-    otherChefs.find((c) => c.id === activeRecipientId) || otherChefs[0] || null;
+    contacts.find((c) => c.id === activeRecipientId) || contacts[0] || null;
 
   const activeThread = activeRecipient
     ? threads.find(
@@ -48,7 +85,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
       )
     : undefined;
 
-  const filteredContacts = otherChefs.filter((c) => {
+  const filteredContacts = contacts.filter((c) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -61,6 +98,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRecipient || (!draft.trim() && !chatImage)) return;
+    onClearSendError?.();
     onSendMessage(activeRecipient, draft.trim(), chatImage || undefined);
     setDraft('');
     setChatImage('');
@@ -82,7 +120,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                 </p>
               </div>
               <span className="font-mono text-xs text-emerald-700 font-semibold tabular-nums">
-                {otherChefs.length} Chefs
+                {contacts.length} Chefs
               </span>
             </div>
 
@@ -246,6 +284,22 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                   >
                     <X className="w-4 h-4" />
                   </button>
+                </div>
+              )}
+
+              {sendError && (
+                <div className="px-4 py-2 bg-rose-50 border-t border-rose-200 flex items-center justify-between gap-2 text-xs text-rose-800">
+                  <span>{sendError}</span>
+                  {onClearSendError && (
+                    <button
+                      type="button"
+                      onClick={onClearSendError}
+                      aria-label="Dismiss message error"
+                      className="p-1 text-rose-600 hover:text-rose-900 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               )}
 

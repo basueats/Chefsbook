@@ -15,6 +15,7 @@ import {
   getFollowSummaryForChef,
   getPublicChefs,
   getRegisteredChefCount,
+  getRegisteredChefEmailsForIds,
   getSmtpDiagnostics,
   getSmtpStatus,
   issueEmailOtp,
@@ -56,6 +57,12 @@ import {
   pushChefNotification,
   sendDirectMessageInDb,
 } from './notificationsStore.ts';
+import {
+  getVapidPublicKey,
+  removePushSubscription,
+  savePushSubscriptionForChef,
+  sendWebPushToRecipients,
+} from './pushService.ts';
 import {
   addUserCommunityPost,
   adminBoostMultiplePosts,
@@ -1042,10 +1049,13 @@ export function createApiApp(): express.Express {
       return;
     }
     if (result.following) {
+      const targetChef = findChefById(targetId);
       pushChefNotification({
         recipientIds: [targetId],
+        recipientEmails: targetChef?.email ? [targetChef.email] : undefined,
         type: 'friend',
         actorId: chef.id,
+        actorEmail: chef.email,
         actorName: chef.name,
         actorAvatar: chef.avatar || '',
         title: `${chef.name} added you as a chef friend`,
@@ -1072,7 +1082,7 @@ export function createApiApp(): express.Express {
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json(getNotificationsForChef(chef.id));
+    res.json(getNotificationsForChef(chef.id, chef.email));
   });
 
   app.patch('/api/notifications/read', (req, res) => {
@@ -1084,7 +1094,7 @@ export function createApiApp(): express.Express {
     const ids = Array.isArray(req.body?.ids)
       ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string').slice(0, 100)
       : undefined;
-    res.json(markNotificationsReadInDb(chef.id, ids));
+    res.json(markNotificationsReadInDb(chef.id, ids, chef.email));
   });
 
   app.get('/api/messages/threads', (req, res) => {
@@ -1094,7 +1104,7 @@ export function createApiApp(): express.Express {
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ threads: getMessageThreadsForChef(chef.id) });
+    res.json({ threads: getMessageThreadsForChef(chef.id, chef.email) });
   });
 
   app.post('/api/messages/send', (req, res) => {
@@ -1127,6 +1137,7 @@ export function createApiApp(): express.Express {
     const recipient = foundRecipient
       ? {
           id: foundRecipient.id,
+          email: foundRecipient.email,
           name: foundRecipient.name,
           title: foundRecipient.title,
           currentWorkplace: foundRecipient.currentWorkplace,
@@ -1135,6 +1146,7 @@ export function createApiApp(): express.Express {
         }
       : {
           id: recipientId,
+          email: typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().toLowerCase() : undefined,
           name: cleanText(body.recipientName, 80, 'Chef'),
           title: cleanText(body.recipientRole, 80, 'Chef'),
           currentWorkplace: cleanText(body.recipientWorkplace, 100, 'Chefsbook Kitchen'),
@@ -1154,7 +1166,7 @@ export function createApiApp(): express.Express {
 
     res.status(201).json({
       message: saved,
-      threads: getMessageThreadsForChef(chef.id),
+      threads: getMessageThreadsForChef(chef.id, chef.email),
     });
   });
 
@@ -1169,8 +1181,62 @@ export function createApiApp(): express.Express {
       res.status(400).json({ error: 'Participant ID required.' });
       return;
     }
-    markThreadReadInDb(chef.id, participantId);
+    markThreadReadInDb(chef.id, participantId, chef.email);
     res.json({ ok: true });
+  });
+
+  // Web Push (Lock-screen & background OS notifications)
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ publicKey: getVapidPublicKey() });
+  });
+
+  app.post('/api/push/subscribe', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to subscribe to alerts.' });
+      return;
+    }
+    const saved = savePushSubscriptionForChef({
+      chefId: chef.id,
+      chefEmail: chef.email,
+      subscription: req.body?.subscription,
+    });
+    if (!saved) {
+      res.status(400).json({ error: 'Invalid Web Push subscription payload.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/unsubscribe', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
+    if (endpoint) removePushSubscription(endpoint);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const sent = await sendWebPushToRecipients({
+      recipientIds: [chef.id],
+      recipientEmails: chef.email ? [chef.email] : undefined,
+      payload: {
+        title: 'Chefsbook Alerts Active',
+        body: 'Lock-screen notifications are enabled for messages and new feed posts.',
+        tag: `test-${chef.id}-${Date.now()}`,
+        targetSection: 'feed',
+      },
+    });
+    res.json({ ok: true, sent });
   });
 
   // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
@@ -1409,15 +1475,18 @@ export function createApiApp(): express.Express {
 
     // Notify friends/followers & community chefs automatically whenever a new post is published
     const followers = getFollowerIdsForChef(chef.id);
-    const communityChefs = getAllRegisteredChefIds(50);
+    const communityChefs = getAllRegisteredChefIds(120);
     const recipients = Array.from(new Set([...followers, ...communityChefs])).filter(
       (id) => id !== chef.id
     );
+    const recipientEmails = getRegisteredChefEmailsForIds(recipients);
     if (recipients.length > 0) {
       pushChefNotification({
         recipientIds: recipients,
+        recipientEmails,
         type: 'post',
         actorId: chef.id,
+        actorEmail: chef.email,
         actorName: chef.name,
         actorAvatar: chef.avatar || '',
         title: `${chef.name} shared a new ${category.toLowerCase()}`,
@@ -1469,11 +1538,15 @@ export function createApiApp(): express.Express {
     }
 
     if (updated.authorId && updated.authorId !== chef.id) {
+      const postAuthor = findChefById(updated.authorId);
+      const authorEmails = postAuthor?.email ? [postAuthor.email] : undefined;
       if (actionType === 'comment') {
         pushChefNotification({
           recipientIds: [updated.authorId],
+          recipientEmails: authorEmails,
           type: 'comment',
           actorId: chef.id,
+          actorEmail: chef.email,
           actorName: chef.name,
           actorAvatar: chef.avatar || '',
           title: `${chef.name} commented on your post`,
@@ -1484,8 +1557,10 @@ export function createApiApp(): express.Express {
       } else if (actionType === 'like' && updated.likedByMe) {
         pushChefNotification({
           recipientIds: [updated.authorId],
+          recipientEmails: authorEmails,
           type: 'like',
           actorId: chef.id,
+          actorEmail: chef.email,
           actorName: chef.name,
           actorAvatar: chef.avatar || '',
           title: `${chef.name} liked your post`,

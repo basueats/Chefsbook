@@ -158,6 +158,79 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: DirectMessageDoc (real-time cross-device 1-on-1 private chat)
+    function isValidDirectMessage(data) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'senderChefId', 'senderName', 'senderRole',
+          'senderWorkplace', 'senderAvatar', 'recipientUid', 'recipientChefId',
+          'recipientName', 'recipientRole', 'recipientWorkplace', 'recipientAvatar',
+          'text', 'image', 'time', 'createdAtMs', 'readByRecipient', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderUid', 'senderChefId', 'senderName', 'senderRole',
+          'senderWorkplace', 'senderAvatar', 'recipientUid', 'recipientChefId',
+          'recipientName', 'recipientRole', 'recipientWorkplace', 'recipientAvatar',
+          'text', 'image', 'time', 'createdAtMs', 'readByRecipient', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.senderUid) &&
+        isValidId(data.senderChefId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderRole is string && data.senderRole.size() <= 100 &&
+        data.senderWorkplace is string && data.senderWorkplace.size() <= 120 &&
+        data.senderAvatar is string && data.senderAvatar.size() <= 260000 &&
+        data.recipientUid is string && data.recipientUid.size() <= 128 &&
+        isValidId(data.recipientChefId) &&
+        data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 80 &&
+        data.recipientRole is string && data.recipientRole.size() <= 100 &&
+        data.recipientWorkplace is string && data.recipientWorkplace.size() <= 120 &&
+        data.recipientAvatar is string && data.recipientAvatar.size() <= 260000 &&
+        data.text is string && data.text.size() <= 1500 &&
+        data.image is string && data.image.size() <= 450000 &&
+        data.time is string && data.time.size() <= 40 &&
+        data.createdAtMs is number && data.createdAtMs > 0 &&
+        data.readByRecipient is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isMessageParticipant(data) {
+      return isVerifiedUser() && (
+        data.senderUid == request.auth.uid ||
+        data.recipientUid == request.auth.uid ||
+        (request.auth.uid.size() >= 24 && data.recipientChefId == ('chef-g-' + request.auth.uid[0:24]))
+      );
+    }
+
+    function isMessageRecipient(data) {
+      return isVerifiedUser() && (
+        data.recipientUid == request.auth.uid ||
+        (request.auth.uid.size() >= 24 && data.recipientChefId == ('chef-g-' + request.auth.uid[0:24]))
+      );
+    }
+
+    // Validation Blueprint: FeedBroadcastDoc (real-time new feed post notification pulse)
+    function isValidFeedBroadcast(data) {
+      return data.keys().hasAll([
+          'id', 'visibility', 'postId', 'authorUid', 'authorChefId',
+          'authorName', 'authorAvatar', 'category', 'title', 'createdAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'visibility', 'postId', 'authorUid', 'authorChefId',
+          'authorName', 'authorAvatar', 'category', 'title', 'createdAtMs', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.visibility == 'public' &&
+        isValidId(data.postId) &&
+        isValidId(data.authorUid) &&
+        data.authorChefId is string && data.authorChefId.size() >= 1 && data.authorChefId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorAvatar is string && data.authorAvatar.size() <= 260000 &&
+        data.category in ['Recipe', 'Book', 'Menu', 'Cooking Video', 'Photo', 'Job Posting', 'General'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.createdAtMs is number && data.createdAtMs > 0 &&
+        data.createdAt is timestamp;
+    }
+
     // Collection 1: Public Chef Profiles (zero PII; real chefs directory)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
@@ -286,7 +359,51 @@ service cloud.firestore {
         existing().followerUid == request.auth.uid;
     }
 
-    // Collection 5: Trusted Admin Role Registry (client writes permanently blocked)
+    // Collection 5: Direct Messages (strictly sender and recipient only)
+    match /directMessages/{msgId} {
+      allow get: if isValidId(msgId) && isMessageParticipant(existing());
+      allow list: if isMessageParticipant(resource.data);
+
+      allow create: if isVerifiedUser() &&
+        isValidId(msgId) &&
+        isValidDirectMessage(incoming()) &&
+        incoming().id == msgId &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().readByRecipient == false &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidId(msgId) &&
+        isValidDirectMessage(incoming()) &&
+        isMessageRecipient(existing()) &&
+        incoming().id == existing().id &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().recipientChefId == existing().recipientChefId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().readByRecipient == true &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['readByRecipient']);
+
+      allow delete: if isValidId(msgId) && isVerifiedUser() && (existing().senderUid == request.auth.uid || isAdmin());
+    }
+
+    // Collection 6: Feed Post Activity Broadcasts (notifies signed-in chefs across devices)
+    match /feedBroadcasts/{broadcastId} {
+      allow get: if isSignedIn() && isValidId(broadcastId);
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(broadcastId) &&
+        isValidFeedBroadcast(incoming()) &&
+        incoming().id == broadcastId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidId(broadcastId) && isVerifiedUser() && (isOwner(existing().authorUid) || isAdmin());
+    }
+
+    // Collection 7: Trusted Admin Role Registry (client writes permanently blocked)
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;

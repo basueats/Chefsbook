@@ -7,6 +7,7 @@ import type {
   MessageThread,
   NavSection,
 } from '../src/types.ts';
+import { sendWebPushToRecipients } from './pushService.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
 
 const NOTIFICATIONS_FILE = resolveDataFilePath('notifications-db.json');
@@ -19,12 +20,14 @@ interface NotificationsDb {
 interface StoredDirectMessage {
   id: string;
   senderId: string;
+  senderEmail?: string;
   senderName: string;
   senderRole: string;
   senderWorkplace: string;
   senderExperienceYears: number;
   senderAvatar: string;
   recipientId: string;
+  recipientEmail?: string;
   recipientName: string;
   recipientRole: string;
   recipientWorkplace: string;
@@ -80,10 +83,17 @@ function persistMessagesDb() {
   safeWriteJsonAtomicSync(MESSAGES_FILE, JSON.stringify(messagesDb));
 }
 
+function normalizeEmailKey(email?: string): string {
+  const clean = (email || '').trim().toLowerCase();
+  return clean ? `email:${clean}` : '';
+}
+
 export function pushChefNotification(params: {
   recipientIds: string[];
+  recipientEmails?: string[];
   type: ChefNotificationType;
   actorId: string;
+  actorEmail?: string;
   actorName: string;
   actorAvatar: string;
   title: string;
@@ -91,19 +101,30 @@ export function pushChefNotification(params: {
   targetSection: NavSection;
   targetId?: string;
 }): number {
-  const uniqueRecipients = Array.from(
+  const actorEmailLower = (params.actorEmail || '').trim().toLowerCase();
+  const uniqueIds = Array.from(
     new Set(params.recipientIds.map((id) => id.trim()).filter((id) => id && id !== params.actorId))
   );
-  if (uniqueRecipients.length === 0) return 0;
+  const uniqueEmailKeys = Array.from(
+    new Set(
+      (params.recipientEmails || [])
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && e !== actorEmailLower)
+        .map((e) => `email:${e}`)
+    )
+  );
+  const storageKeys = [...uniqueIds, ...uniqueEmailKeys];
+  if (storageKeys.length === 0) return 0;
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const sharedNotifId = `ntf-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
   let created = 0;
 
-  for (const recipientId of uniqueRecipients) {
+  for (const key of storageKeys) {
     const notif: ChefNotification = {
-      id: `ntf-${nowMs}-${Math.random().toString(36).slice(2, 8)}`,
-      recipientId,
+      id: sharedNotifId,
+      recipientId: key,
       type: params.type,
       actorId: params.actorId,
       actorName: params.actorName.slice(0, 80),
@@ -117,49 +138,100 @@ export function pushChefNotification(params: {
       targetId: params.targetId,
     };
 
-    const existing = Array.isArray(notificationsDb.byRecipient[recipientId])
-      ? notificationsDb.byRecipient[recipientId]
+    const existing = Array.isArray(notificationsDb.byRecipient[key])
+      ? notificationsDb.byRecipient[key]
       : [];
-    notificationsDb.byRecipient[recipientId] = [notif, ...existing].slice(0, 80);
+    notificationsDb.byRecipient[key] = [notif, ...existing].slice(0, 80);
     created += 1;
   }
 
   persistNotificationsDb();
+
+  // Also dispatch real Web Push alerts so locked phones & backgrounded apps wake up immediately
+  void sendWebPushToRecipients({
+    recipientIds: uniqueIds,
+    recipientEmails: params.recipientEmails,
+    actorId: params.actorId,
+    payload: {
+      title: params.title.slice(0, 140),
+      body: params.body.slice(0, 260),
+      tag: sharedNotifId,
+      targetSection: params.targetSection,
+      targetId: params.targetId,
+      url: '/',
+    },
+  }).catch(() => {});
+
   return created;
 }
 
-export function getNotificationsForChef(chefId: string): {
+export function getNotificationsForChef(
+  chefId: string,
+  chefEmail?: string
+): {
   notifications: ChefNotification[];
   unreadCount: number;
 } {
-  const list = Array.isArray(notificationsDb.byRecipient[chefId])
+  const byIdList = Array.isArray(notificationsDb.byRecipient[chefId])
     ? notificationsDb.byRecipient[chefId]
     : [];
+  const emailKey = normalizeEmailKey(chefEmail);
+  const byEmailList =
+    emailKey && Array.isArray(notificationsDb.byRecipient[emailKey])
+      ? notificationsDb.byRecipient[emailKey]
+      : [];
+
+  const mergedById = new Map<string, ChefNotification>();
+  for (const item of [...byIdList, ...byEmailList]) {
+    const prev = mergedById.get(item.id);
+    if (!prev) {
+      mergedById.set(item.id, item);
+    } else if (prev.read || item.read) {
+      mergedById.set(item.id, { ...prev, read: true });
+    }
+  }
+
+  const list = Array.from(mergedById.values())
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+    .slice(0, 80);
   const unreadCount = list.filter((n) => !n.read).length;
   return { notifications: list, unreadCount };
 }
 
 export function markNotificationsReadInDb(
   chefId: string,
-  notificationIds?: string[]
+  notificationIds?: string[],
+  chefEmail?: string
 ): { unreadCount: number } {
-  const list = Array.isArray(notificationsDb.byRecipient[chefId])
-    ? notificationsDb.byRecipient[chefId]
-    : [];
-  if (list.length === 0) return { unreadCount: 0 };
+  const idSet =
+    Array.isArray(notificationIds) && notificationIds.length > 0 ? new Set(notificationIds) : null;
+  const keys = [chefId];
+  const emailKey = normalizeEmailKey(chefEmail);
+  if (emailKey) keys.push(emailKey);
 
-  const idSet = Array.isArray(notificationIds) && notificationIds.length > 0 ? new Set(notificationIds) : null;
-  notificationsDb.byRecipient[chefId] = list.map((n) =>
-    !idSet || idSet.has(n.id) ? { ...n, read: true } : n
-  );
-  persistNotificationsDb();
-  return { unreadCount: notificationsDb.byRecipient[chefId].filter((n) => !n.read).length };
+  let changed = false;
+  for (const key of keys) {
+    const list = Array.isArray(notificationsDb.byRecipient[key])
+      ? notificationsDb.byRecipient[key]
+      : [];
+    if (list.length === 0) continue;
+    notificationsDb.byRecipient[key] = list.map((n) =>
+      !idSet || idSet.has(n.id) ? { ...n, read: true } : n
+    );
+    changed = true;
+  }
+
+  if (changed) {
+    persistNotificationsDb();
+  }
+  return { unreadCount: getNotificationsForChef(chefId, chefEmail).unreadCount };
 }
 
 export function sendDirectMessageInDb(params: {
   sender: Chef;
   recipient: {
     id: string;
+    email?: string;
     name: string;
     title?: string;
     currentWorkplace?: string;
@@ -171,15 +243,20 @@ export function sendDirectMessageInDb(params: {
 }): StoredDirectMessage {
   const nowMs = Date.now();
   const time = new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const senderEmail = (params.sender.email || '').trim().toLowerCase();
+  const recipientEmail = (params.recipient.email || '').trim().toLowerCase();
+
   const msg: StoredDirectMessage = {
     id: `dm-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
     senderId: params.sender.id,
+    senderEmail: senderEmail || undefined,
     senderName: params.sender.name,
     senderRole: params.sender.title || 'Chef',
     senderWorkplace: params.sender.currentWorkplace || 'Chefsbook Kitchen',
     senderExperienceYears: params.sender.experienceYears || 1,
     senderAvatar: params.sender.avatar || '',
     recipientId: params.recipient.id,
+    recipientEmail: recipientEmail || undefined,
     recipientName: params.recipient.name,
     recipientRole: params.recipient.title || 'Chef',
     recipientWorkplace: params.recipient.currentWorkplace || 'Chefsbook Kitchen',
@@ -198,11 +275,13 @@ export function sendDirectMessageInDb(params: {
   }
   persistMessagesDb();
 
-  // Always notify the recipient immediately
+  // Always notify the recipient immediately (both in-app & Web Push)
   pushChefNotification({
     recipientIds: [params.recipient.id],
+    recipientEmails: recipientEmail ? [recipientEmail] : undefined,
     type: 'message',
     actorId: params.sender.id,
+    actorEmail: senderEmail,
     actorName: params.sender.name,
     actorAvatar: params.sender.avatar || '',
     title: `New message from ${params.sender.name}`,
@@ -214,12 +293,16 @@ export function sendDirectMessageInDb(params: {
   return msg;
 }
 
-export function getMessageThreadsForChef(chefId: string): MessageThread[] {
+export function getMessageThreadsForChef(chefId: string, chefEmail?: string): MessageThread[] {
+  const cleanEmail = (chefEmail || '').trim().toLowerCase();
   const threadMap = new Map<string, MessageThread & { lastMs: number }>();
 
   for (const m of messagesDb.messages) {
-    const isMine = m.senderId === chefId;
-    const isForMe = m.recipientId === chefId;
+    const isMine =
+      m.senderId === chefId || (Boolean(cleanEmail) && m.senderEmail?.toLowerCase() === cleanEmail);
+    const isForMe =
+      m.recipientId === chefId ||
+      (Boolean(cleanEmail) && m.recipientEmail?.toLowerCase() === cleanEmail);
     if (!isMine && !isForMe) continue;
 
     const otherId = isMine ? m.recipientId : m.senderId;
@@ -235,6 +318,7 @@ export function getMessageThreadsForChef(chefId: string): MessageThread[] {
       text: m.text,
       image: m.image,
       time: m.time,
+      createdAtMs: m.createdAtMs,
     };
 
     const existing = threadMap.get(otherId);
@@ -267,10 +351,18 @@ export function getMessageThreadsForChef(chefId: string): MessageThread[] {
     .map(({ lastMs: _lastMs, ...thread }) => thread);
 }
 
-export function markThreadReadInDb(chefId: string, participantId: string): boolean {
+export function markThreadReadInDb(
+  chefId: string,
+  participantId: string,
+  chefEmail?: string
+): boolean {
+  const cleanEmail = (chefEmail || '').trim().toLowerCase();
   let changed = false;
   for (const m of messagesDb.messages) {
-    if (m.recipientId === chefId && m.senderId === participantId && !m.readByRecipient) {
+    const isForMe =
+      m.recipientId === chefId ||
+      (Boolean(cleanEmail) && m.recipientEmail?.toLowerCase() === cleanEmail);
+    if (isForMe && m.senderId === participantId && !m.readByRecipient) {
       m.readByRecipient = true;
       changed = true;
     }
