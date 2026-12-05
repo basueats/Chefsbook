@@ -1,13 +1,21 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import zlib from 'zlib';
 import type express from 'express';
 import type { CommunityGroup, CommunityPost } from '../src/types.ts';
 import { REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
 import { getExternalFeeds } from './contentSync.ts';
-import { resolveDataFilePath, safeWriteJsonAtomicAsync } from './storagePaths.ts';
+import {
+  getDataDir,
+  IS_SERVERLESS,
+  resolveDataFilePath,
+  safeWriteJsonAtomicAsync,
+  safeWriteJsonAtomicSync,
+} from './storagePaths.ts';
 
 const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
+const FEED_MEDIA_DIR = path.resolve(getDataDir(), 'feed-media');
 
 export const SHARD_COUNT = 64;
 
@@ -72,19 +80,78 @@ export const DEFAULT_COMMUNITIES: CommunityGroup[] = [
   },
 ];
 
+interface PersistedPostInteraction {
+  likes?: number;
+  views?: number;
+  upvotes?: number;
+  boostScore?: number;
+  isBoosted?: boolean;
+  likedByMe?: boolean;
+  userVote?: -1 | 0 | 1;
+  savedByMe?: boolean;
+  comments?: { id: string; author: string; text: string; time: string }[];
+}
+
 interface PersistedFeedMutations {
   userPosts: CommunityPost[];
-  interactions: Record<
-    string,
-    {
-      likes?: number;
-      upvotes?: number;
-      likedByMe?: boolean;
-      userVote?: -1 | 0 | 1;
-      savedByMe?: boolean;
-      comments?: { id: string; author: string; text: string; time: string }[];
+  interactions: Record<string, PersistedPostInteraction>;
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+function persistOversizedBase64ImageToDisk(
+  postId: string,
+  rawImage?: string
+): string | undefined {
+  if (!rawImage || typeof rawImage !== 'string') return rawImage;
+  const trimmed = rawImage.trim();
+  if (!trimmed.startsWith('data:image/')) return trimmed;
+  // Keep compact <= 360KB compressed images inline so Firestore + browser caches always have them,
+  // and extract multi-megabyte legacy images (like early raw uploads) to fast disk-served media files.
+  if (trimmed.length <= 360_000) return trimmed;
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed);
+  if (!match) return trimmed;
+  try {
+    if (!fs.existsSync(FEED_MEDIA_DIR)) {
+      fs.mkdirSync(FEED_MEDIA_DIR, { recursive: true });
     }
-  >;
+    const ext = MIME_TO_EXT[match[1].toLowerCase()] || '.jpg';
+    const safeId = postId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `img-${Date.now()}`;
+    const filename = `feed-${safeId}${ext}`;
+    const targetPath = path.resolve(FEED_MEDIA_DIR, filename);
+    if (!targetPath.startsWith(FEED_MEDIA_DIR + path.sep)) return trimmed;
+    const buf = Buffer.from(match[2], 'base64');
+    fs.writeFileSync(targetPath, buf);
+    return `/api/feed/media/${filename}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function resolveFeedMediaFile(filename: string): { filePath: string; contentType: string } | null {
+  if (!/^feed-[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp|gif)$/.test(filename)) {
+    return null;
+  }
+  const target = path.resolve(FEED_MEDIA_DIR, filename);
+  if (!target.startsWith(FEED_MEDIA_DIR + path.sep) || !fs.existsSync(target)) {
+    return null;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const contentType =
+    ext === '.png'
+      ? 'image/png'
+      : ext === '.webp'
+      ? 'image/webp'
+      : ext === '.gif'
+      ? 'image/gif'
+      : 'image/jpeg';
+  return { filePath: target, contentType };
 }
 
 function loadFeedMutations(): PersistedFeedMutations {
@@ -94,11 +161,28 @@ function loadFeedMutations(): PersistedFeedMutations {
   try {
     const raw = fs.readFileSync(FEED_STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedFeedMutations>;
-    return {
-      userPosts: Array.isArray(parsed.userPosts) ? parsed.userPosts : [],
+    let migrated = false;
+    const userPosts = Array.isArray(parsed.userPosts)
+      ? parsed.userPosts.map((p) => {
+          const nextImg = persistOversizedBase64ImageToDisk(p.id, p.image);
+          if (nextImg !== p.image) migrated = true;
+          return {
+            ...p,
+            image: nextImg,
+            isUserPost: true,
+            views: typeof p.views === 'number' ? p.views : 1,
+          };
+        })
+      : [];
+    const result: PersistedFeedMutations = {
+      userPosts,
       interactions:
         parsed.interactions && typeof parsed.interactions === 'object' ? parsed.interactions : {},
     };
+    if (migrated) {
+      safeWriteJsonAtomicSync(FEED_STORE_FILE, result);
+    }
+    return result;
   } catch {
     return { userPosts: [], interactions: {} };
   }
@@ -110,7 +194,16 @@ const feedMutations: PersistedFeedMutations = loadFeedMutations();
 let feedFlushTimer: NodeJS.Timeout | null = null;
 let feedFlushPending = false;
 
-function scheduleFeedPersist() {
+function scheduleFeedPersist(immediate = false) {
+  if (immediate || IS_SERVERLESS) {
+    feedFlushPending = false;
+    if (feedFlushTimer) {
+      clearTimeout(feedFlushTimer);
+      feedFlushTimer = null;
+    }
+    safeWriteJsonAtomicSync(FEED_STORE_FILE, feedMutations);
+    return;
+  }
   feedFlushPending = true;
   if (feedFlushTimer) return;
   feedFlushTimer = setTimeout(() => {
@@ -123,18 +216,89 @@ function scheduleFeedPersist() {
   }, 200);
 }
 
-function applySavedInteractions(post: CommunityPost): CommunityPost {
+function defaultBaselineViews(post: CommunityPost): number {
+  if (typeof post.views === 'number' && post.views >= 0) return post.views;
+  if (typeof post.playCount === 'number' && post.playCount > 0) return post.playCount;
+  if (post.isUserPost) return Math.max(1, (post.likes || 0) * 8);
+  return Math.max(24, ((post.likes || 1) + (post.upvotes || 1)) * 6);
+}
+
+export function applySavedInteractions(post: CommunityPost): CommunityPost {
   const patch = feedMutations.interactions[post.id];
-  if (!patch) return post;
+  const baseViews = defaultBaselineViews(post);
+  if (!patch) {
+    return {
+      ...post,
+      views: baseViews,
+      boostScore: post.boostScore ?? 0,
+      isBoosted: Boolean(post.isBoosted),
+    };
+  }
   return {
     ...post,
     likes: typeof patch.likes === 'number' ? patch.likes : post.likes,
+    views: typeof patch.views === 'number' ? patch.views : baseViews,
     upvotes: typeof patch.upvotes === 'number' ? patch.upvotes : post.upvotes,
+    boostScore: typeof patch.boostScore === 'number' ? patch.boostScore : post.boostScore ?? 0,
+    isBoosted: typeof patch.isBoosted === 'boolean' ? patch.isBoosted : Boolean(post.isBoosted),
     likedByMe: typeof patch.likedByMe === 'boolean' ? patch.likedByMe : post.likedByMe,
     userVote: patch.userVote ?? post.userVote,
     savedByMe: typeof patch.savedByMe === 'boolean' ? patch.savedByMe : post.savedByMe,
     comments: Array.isArray(patch.comments) ? patch.comments : post.comments,
   };
+}
+
+function inferPostCreatedAtMs(post: CommunityPost, indexHint = 0): number {
+  if (typeof post.createdAtMs === 'number' && post.createdAtMs > 0) {
+    return post.createdAtMs;
+  }
+  const idMatch = /(\d{12,14})/.exec(post.id);
+  if (idMatch) {
+    const num = Number(idMatch[1]);
+    if (num > 1_600_000_000_000 && num < 2_100_000_000_000) return num;
+  }
+  const now = Date.now();
+  if (post.timestamp === 'Just now') return now - 30_000;
+  return now - (indexHint + 1) * 3_600_000;
+}
+
+export function computeAlgorithmScore(
+  post: CommunityPost,
+  followedAuthorIds: Set<string>,
+  nowMs: number,
+  indexHint = 0
+): number {
+  const likes = Math.max(0, Number(post.likes) || 0);
+  const views = Math.max(0, Number(post.views) || 0);
+  const commentsCount = Array.isArray(post.comments) ? post.comments.length : 0;
+  const upvotes = Math.max(0, Number(post.upvotes) || 0);
+  const boostScore = Number(post.boostScore) || 0;
+  const isBoosted = Boolean(post.isBoosted);
+
+  // Facebook EdgeRank + Instagram Feed ranking score:
+  // Engagement (comments x6, likes x2.5, upvotes x2, log10(views) x8, save +6)
+  // + Affinity (+38 if viewer follows the author, +45 if real chef community post)
+  // * Time Decay (gravity curve) + Admin Boost override weight
+  const engagement =
+    likes * 2.5 +
+    commentsCount * 6.0 +
+    upvotes * 2.0 +
+    Math.log10(Math.max(10, views + 10)) * 8.0 +
+    (post.savedByMe ? 6 : 0);
+
+  const affinity =
+    (followedAuthorIds.has(post.authorId) ? 38 : 0) + (post.isUserPost ? 45 : 0);
+
+  const createdMs = inferPostCreatedAtMs(post, indexHint);
+  const ageHours = Math.max(0.15, (nowMs - createdMs) / 3_600_000);
+  const recencyMultiplier = 1 / Math.pow(ageHours + 2, 0.62);
+
+  const rawScore =
+    (engagement + affinity + 16) * recencyMultiplier +
+    (isBoosted ? 180 : 0) +
+    boostScore;
+
+  return Math.round(rawScore * 100) / 100;
 }
 
 // Build 500+ 100% REAL embedded posts (ZERO fake chefs, ZERO fake generated posts, ZERO repeated images):
@@ -189,8 +353,9 @@ export function queryCommunityFeed(params: {
   limit: number;
   category?: string;
   communityId?: string;
-  sort?: 'new' | 'top';
+  sort?: 'algorithm' | 'new' | 'top';
   q?: string;
+  followedAuthorIds?: string[];
 }): {
   posts: CommunityPost[];
   total: number;
@@ -205,8 +370,11 @@ export function queryCommunityFeed(params: {
   const allPosts = buildLiveRealFeedPosts();
   const category = (params.category || 'All').trim();
   const communityId = (params.communityId || 'all').trim();
-  const sort = params.sort === 'top' ? 'top' : 'new';
+  const sort: 'algorithm' | 'new' | 'top' =
+    params.sort === 'top' ? 'top' : params.sort === 'new' ? 'new' : 'algorithm';
   const q = (params.q || '').trim().toLowerCase();
+  const followedSet = new Set(params.followedAuthorIds || []);
+  const nowMs = Date.now();
 
   const categoryCounts: Record<string, number> = {
     All: allPosts.length,
@@ -222,18 +390,18 @@ export function queryCommunityFeed(params: {
   const communityCounts: Record<string, number> = {};
   const filtered: CommunityPost[] = [];
 
-  for (const post of allPosts) {
+  allPosts.forEach((post, idx) => {
     categoryCounts[post.category] = (categoryCounts[post.category] || 0) + 1;
     if (post.savedByMe) categoryCounts.Saved += 1;
     if (post.communityId) {
       communityCounts[post.communityId] = (communityCounts[post.communityId] || 0) + 1;
     }
 
-    if (communityId !== 'all' && post.communityId !== communityId) continue;
+    if (communityId !== 'all' && post.communityId !== communityId) return;
     if (category === 'Saved') {
-      if (!post.savedByMe) continue;
+      if (!post.savedByMe) return;
     } else if (category !== 'All' && post.category !== category) {
-      continue;
+      return;
     }
     if (q) {
       const matchesQuery =
@@ -242,16 +410,22 @@ export function queryCommunityFeed(params: {
         post.authorName.toLowerCase().includes(q) ||
         post.city.toLowerCase().includes(q) ||
         (post.communityName || '').toLowerCase().includes(q);
-      if (!matchesQuery) continue;
+      if (!matchesQuery) return;
     }
-    filtered.push(post);
-  }
+    filtered.push({
+      ...post,
+      algorithmScore: computeAlgorithmScore(post, followedSet, nowMs, idx),
+    });
+  });
 
-  // Always keep real user-published posts FIRST even if sorting by top
-  if (sort === 'top') {
-    const userOnly = filtered.filter((p) => p.isUserPost);
-    const others = filtered.filter((p) => !p.isUserPost).sort((a, b) => b.upvotes - a.upvotes);
-    filtered.splice(0, filtered.length, ...userOnly, ...others);
+  if (sort === 'algorithm') {
+    filtered.sort((a, b) => (b.algorithmScore || 0) - (a.algorithmScore || 0));
+  } else if (sort === 'top') {
+    filtered.sort(
+      (a, b) =>
+        (b.likes + b.upvotes + (b.boostScore || 0)) -
+        (a.likes + a.upvotes + (a.boostScore || 0))
+    );
   }
 
   const start = (params.page - 1) * params.limit;
@@ -266,21 +440,38 @@ export function queryCommunityFeed(params: {
     totalAllPosts: allPosts.length,
     categoryCounts,
     communityCounts,
-    shardRouted: computeShardId(`${communityId}:${category}:${params.page}`),
+    shardRouted: computeShardId(`${communityId}:${category}:${sort}:${params.page}`),
   };
 }
 
 export function addUserCommunityPost(post: CommunityPost): CommunityPost {
-  const stamped: CommunityPost = { ...post, isUserPost: true };
-  // Deduplicate if the same post ID is re-synced, always placing newest at index 0
-  const idx = feedMutations.userPosts.findIndex((p) => p.id === stamped.id);
-  if (idx !== -1) {
-    feedMutations.userPosts.splice(idx, 1);
+  const safeImage = persistOversizedBase64ImageToDisk(post.id, post.image);
+  const existingIdx = feedMutations.userPosts.findIndex((p) => p.id === post.id);
+  const existing = existingIdx !== -1 ? feedMutations.userPosts[existingIdx] : undefined;
+  const stamped: CommunityPost = {
+    ...post,
+    image: safeImage || existing?.image,
+    video: post.video || existing?.video,
+    isUserPost: true,
+    createdAtMs: post.createdAtMs || existing?.createdAtMs || Date.now(),
+    views: post.views ?? existing?.views ?? 1,
+    boostScore: post.boostScore ?? existing?.boostScore ?? 0,
+    isBoosted: post.isBoosted ?? existing?.isBoosted ?? false,
+  };
+  if (existingIdx !== -1) {
+    feedMutations.userPosts.splice(existingIdx, 1);
   }
   feedMutations.userPosts.unshift(stamped);
   invalidateReadCache();
-  scheduleFeedPersist();
-  return stamped;
+  scheduleFeedPersist(true);
+  return applySavedInteractions(stamped);
+}
+
+function findAnyPostIncludingReels(postId: string): CommunityPost | undefined {
+  const inFeed = buildLiveRealFeedPosts().find((p) => p.id === postId);
+  if (inFeed) return inFeed;
+  const reels = (getExternalFeeds().reels || []).map(applySavedInteractions);
+  return reels.find((r) => r.id === postId);
 }
 
 export function mutateCommunityPost(
@@ -288,11 +479,11 @@ export function mutateCommunityPost(
   action:
     | { type: 'vote'; dir: 1 | -1 }
     | { type: 'like' }
+    | { type: 'view' }
     | { type: 'save' }
     | { type: 'comment'; author: string; text: string }
 ): CommunityPost | null {
-  const allPosts = buildLiveRealFeedPosts();
-  const target = allPosts.find((p) => p.id === postId);
+  const target = findAnyPostIncludingReels(postId);
   if (!target) return null;
 
   const updated: CommunityPost = { ...target, comments: [...target.comments] };
@@ -305,6 +496,8 @@ export function mutateCommunityPost(
   } else if (action.type === 'like') {
     updated.likedByMe = !updated.likedByMe;
     updated.likes = updated.likedByMe ? updated.likes + 1 : Math.max(0, updated.likes - 1);
+  } else if (action.type === 'view') {
+    updated.views = (updated.views || 0) + 1;
   } else if (action.type === 'save') {
     updated.savedByMe = !updated.savedByMe;
   } else if (action.type === 'comment') {
@@ -320,20 +513,203 @@ export function mutateCommunityPost(
   }
 
   feedMutations.interactions[postId] = {
+    ...(feedMutations.interactions[postId] || {}),
     likes: updated.likes,
+    views: updated.views,
     upvotes: updated.upvotes,
     likedByMe: updated.likedByMe,
     userVote: updated.userVote,
     savedByMe: updated.savedByMe,
     comments: updated.comments,
+    boostScore: updated.boostScore,
+    isBoosted: updated.isBoosted,
   };
   invalidateReadCache();
   scheduleFeedPersist();
   return updated;
 }
 
+export function queryAllPostsForAdmin(params: {
+  q?: string;
+  scope?: 'user' | 'feed' | 'reels' | 'all';
+  limit?: number;
+}): { posts: CommunityPost[]; total: number; userPostsCount: number } {
+  const ext = getExternalFeeds();
+  const reels = (ext.reels || []).map(applySavedInteractions);
+  const feedPosts = buildLiveRealFeedPosts();
+  const scope = params.scope || 'all';
+  const q = (params.q || '').trim().toLowerCase();
+  const limit = Math.min(200, Math.max(1, Number(params.limit) || 80));
+
+  let pool: CommunityPost[];
+  if (scope === 'user') {
+    pool = feedPosts.filter((p) => p.isUserPost);
+  } else if (scope === 'reels') {
+    pool = reels;
+  } else if (scope === 'feed') {
+    pool = feedPosts;
+  } else {
+    const seen = new Set<string>();
+    pool = [];
+    for (const p of [...feedPosts, ...reels]) {
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        pool.push(p);
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const emptyFollow = new Set<string>();
+  const matched = pool
+    .filter((p) => {
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.authorName.toLowerCase().includes(q) ||
+        p.body.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q)
+      );
+    })
+    .map((p, idx) => ({
+      ...p,
+      algorithmScore: computeAlgorithmScore(p, emptyFollow, nowMs, idx),
+    }));
+
+  // Keep chef-uploaded posts (e.g. Supritam Basu) visible right at top, then boosted/high-rank posts
+  matched.sort((a, b) => {
+    if (Boolean(a.isUserPost) !== Boolean(b.isUserPost)) {
+      return a.isUserPost ? -1 : 1;
+    }
+    return (b.algorithmScore || 0) - (a.algorithmScore || 0);
+  });
+
+  return {
+    posts: matched.slice(0, limit),
+    total: matched.length,
+    userPostsCount: feedMutations.userPosts.length,
+  };
+}
+
+export interface AdminBoostInput {
+  addLikes?: number;
+  setLikes?: number;
+  addViews?: number;
+  setViews?: number;
+  boostScore?: number;
+  addBoostScore?: number;
+  isBoosted?: boolean;
+  addComment?: { author: string; text: string };
+}
+
+function applyAdminBoostToTarget(target: CommunityPost, input: AdminBoostInput): CommunityPost {
+  const updated: CommunityPost = { ...target, comments: [...target.comments] };
+
+  if (typeof input.setLikes === 'number' && Number.isFinite(input.setLikes)) {
+    updated.likes = Math.max(0, Math.min(10_000_000, Math.round(input.setLikes)));
+  } else if (typeof input.addLikes === 'number' && Number.isFinite(input.addLikes)) {
+    updated.likes = Math.max(0, Math.min(10_000_000, (updated.likes || 0) + Math.round(input.addLikes)));
+  }
+
+  if (typeof input.setViews === 'number' && Number.isFinite(input.setViews)) {
+    updated.views = Math.max(0, Math.min(100_000_000, Math.round(input.setViews)));
+  } else if (typeof input.addViews === 'number' && Number.isFinite(input.addViews)) {
+    updated.views = Math.max(0, Math.min(100_000_000, (updated.views || 0) + Math.round(input.addViews)));
+  }
+
+  if (typeof input.boostScore === 'number' && Number.isFinite(input.boostScore)) {
+    updated.boostScore = Math.max(0, Math.min(100_000, Math.round(input.boostScore)));
+  } else if (typeof input.addBoostScore === 'number' && Number.isFinite(input.addBoostScore)) {
+    updated.boostScore = Math.max(
+      0,
+      Math.min(100_000, (updated.boostScore || 0) + Math.round(input.addBoostScore))
+    );
+  }
+
+  if (typeof input.isBoosted === 'boolean') {
+    updated.isBoosted = input.isBoosted;
+  } else if ((updated.boostScore || 0) > 0) {
+    updated.isBoosted = true;
+  }
+
+  if (input.addComment && input.addComment.text.trim()) {
+    updated.comments.push({
+      id: `c-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      author: input.addComment.author.trim().slice(0, 80) || 'Chefsbook Culinary Team',
+      text: input.addComment.text.trim().slice(0, 600),
+      time: 'Just now',
+    });
+  }
+
+  feedMutations.interactions[updated.id] = {
+    ...(feedMutations.interactions[updated.id] || {}),
+    likes: updated.likes,
+    views: updated.views,
+    upvotes: updated.upvotes,
+    likedByMe: updated.likedByMe,
+    userVote: updated.userVote,
+    savedByMe: updated.savedByMe,
+    comments: updated.comments,
+    boostScore: updated.boostScore,
+    isBoosted: updated.isBoosted,
+  };
+
+  if (updated.isUserPost) {
+    feedMutations.userPosts = feedMutations.userPosts.map((p) =>
+      p.id === updated.id
+        ? {
+            ...p,
+            likes: updated.likes,
+            views: updated.views,
+            boostScore: updated.boostScore,
+            isBoosted: updated.isBoosted,
+            comments: updated.comments,
+          }
+        : p
+    );
+  }
+
+  return {
+    ...updated,
+    algorithmScore: computeAlgorithmScore(updated, new Set(), Date.now(), 0),
+  };
+}
+
+export function adminBoostPost(postId: string, input: AdminBoostInput): CommunityPost | null {
+  const target = findAnyPostIncludingReels(postId);
+  if (!target) return null;
+  const updated = applyAdminBoostToTarget(target, input);
+  invalidateReadCache();
+  scheduleFeedPersist(true);
+  return updated;
+}
+
+export function adminBoostMultiplePosts(params: {
+  scope: 'user' | 'feed' | 'reels' | 'all';
+  addLikes?: number;
+  addViews?: number;
+  addBoostScore?: number;
+  setBoosted?: boolean;
+}): { updatedCount: number; samplePosts: CommunityPost[] } {
+  const { posts } = queryAllPostsForAdmin({ scope: params.scope, limit: 200 });
+  const updatedList: CommunityPost[] = [];
+  for (const target of posts) {
+    updatedList.push(
+      applyAdminBoostToTarget(target, {
+        addLikes: params.addLikes,
+        addViews: params.addViews,
+        addBoostScore: params.addBoostScore,
+        isBoosted: params.setBoosted,
+      })
+    );
+  }
+  invalidateReadCache();
+  scheduleFeedPersist(true);
+  return { updatedCount: updatedList.length, samplePosts: updatedList.slice(0, 30) };
+}
+
 export function getUserUploadedPosts(): CommunityPost[] {
-  return [...feedMutations.userPosts];
+  return feedMutations.userPosts.map(applySavedInteractions);
 }
 
 // ============================================================================

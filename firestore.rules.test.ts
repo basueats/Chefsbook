@@ -85,11 +85,11 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
   },
   {
     id: 'DD-09',
-    description: 'Oversized bio string exceeding 500 chars',
+    description: 'Oversized bio string exceeding 1200 chars',
     collectionPath: '/chefsPublic/chefA',
     operation: 'update',
     auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
-    payload: { bio: 'A'.repeat(1200) },
+    payload: { bio: 'A'.repeat(1300) },
     expected: 'PERMISSION_DENIED',
   },
   {
@@ -117,6 +117,24 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     operation: 'update',
     auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
     payload: { uid: 'chefZ' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-13',
+    description: 'Forged followerUid on chefFollows create',
+    collectionPath: '/chefFollows/chefB_chefC',
+    operation: 'create',
+    auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
+    payload: { id: 'chefB_chefC', followerUid: 'chefB', targetChefId: 'chefC' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-14',
+    description: 'Non-admin modifying boostScore on communityPosts update',
+    collectionPath: '/communityPosts/post1',
+    operation: 'update',
+    auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
+    payload: { boostScore: 9999, isBoosted: true },
     expected: 'PERMISSION_DENIED',
   },
 ];

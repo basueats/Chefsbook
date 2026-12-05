@@ -49,8 +49,12 @@
         "avatar": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 500,
-          "description": "HTTPS photo URL."
+          "maxLength": 260000,
+          "description": "HTTPS photo URL or bounded compressed JPEG data URL."
+        },
+        "avatarLocked": {
+          "type": "boolean",
+          "description": "Locks a chef's custom uploaded portrait against automatic fallback overwrites."
         },
         "cuisines": {
           "type": "array",
@@ -66,12 +70,57 @@
         },
         "bio": {
           "type": "string",
-          "maxLength": 500,
-          "description": "Short culinary biography."
+          "maxLength": 1200,
+          "description": "Chef culinary biography and profile description."
         },
         "languages": {
           "type": "array",
           "description": "Bounded list of 1 to 10 spoken languages."
+        },
+        "headline": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Optional short culinary tagline to boost directory visibility."
+        },
+        "certifications": {
+          "type": "array",
+          "description": "Optional bounded list of up to 12 culinary certificates and accreditations."
+        },
+        "learning": {
+          "type": "array",
+          "description": "Optional bounded list of up to 12 culinary degrees, schools, stages, and courses."
+        },
+        "skills": {
+          "type": "array",
+          "description": "Optional bounded list of up to 16 specialized culinary techniques and kitchen skills."
+        },
+        "awards": {
+          "type": "array",
+          "description": "Optional bounded list of up to 10 culinary awards and recognitions."
+        },
+        "availability": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional collaboration, consulting, or hiring availability badge."
+        },
+        "websiteUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional portfolio, restaurant, or culinary profile HTTPS URL."
+        },
+        "introVideoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional intro or kitchen reel video URL strictly under 2 minutes."
+        },
+        "introVideoDurationSec": {
+          "type": "number",
+          "description": "Verified video duration in seconds (strictly 0 to 120)."
+        },
+        "introVideoTitle": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Optional short title for the chef intro video reel."
         },
         "createdAt": {
           "type": "string",
@@ -206,7 +255,7 @@
         },
         "authorAvatar": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 260000
         },
         "city": {
           "type": "string",
@@ -228,11 +277,23 @@
         },
         "image": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 450000
         },
         "externalUrl": {
           "type": "string",
           "maxLength": 500
+        },
+        "likes": {
+          "type": "number"
+        },
+        "views": {
+          "type": "number"
+        },
+        "boostScore": {
+          "type": "number"
+        },
+        "isBoosted": {
+          "type": "boolean"
         },
         "createdAt": {
           "type": "string",
@@ -261,6 +322,36 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChefFollowEdge": {
+      "title": "ChefFollowEdge",
+      "description": "Immutable owner-bound Instagram-style follow edge between an authenticated chef and a target chef profile.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetChefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "followerUid", "targetChefId", "createdAt"]
     },
     "AdminRole": {
       "title": "AdminRole",
@@ -292,7 +383,11 @@
     },
     "/communityPosts/{postId}": {
       "schema": { "$ref": "#/entities/CommunityPostDoc" },
-      "description": "Permanent chef-published community posts displayed first at the top of the Feed."
+      "description": "Permanent chef-published community posts displayed in the Feed."
+    },
+    "/chefFollows/{edgeId}": {
+      "schema": { "$ref": "#/entities/ChefFollowEdge" },
+      "description": "Instagram-style follow edges scoped strictly to the authenticated follower."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },

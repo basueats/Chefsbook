@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { Chef, CommunityGroup, CommunityPost, ExternalFeedMeta } from '../types';
+import { compressFeedImageForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 
 interface EmbeddedRecipeDetail {
@@ -882,14 +883,19 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const f = e.target.files?.[0];
                     if (!f) return;
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      if (typeof reader.result === 'string') setImageData(reader.result);
-                    };
-                    reader.readAsDataURL(f);
+                    try {
+                      const compressed = await compressFeedImageForCloud(f);
+                      setImageData(compressed);
+                    } catch {
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') setImageData(reader.result);
+                      };
+                      reader.readAsDataURL(f);
+                    }
                   }}
                   className="hidden"
                 />

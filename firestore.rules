@@ -35,6 +35,7 @@ service cloud.firestore {
     function isBootstrappedAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'basueats@gmail.com' ||
+        request.auth.token.email == 'supritambasu@gmail.com' ||
         request.auth.token.email == 'supritamone@gmail.com'
       );
     }
@@ -55,8 +56,10 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
-          'avatar', 'cuisines', 'experienceYears', 'verified', 'bio',
-          'languages', 'createdAt', 'updatedAt'
+          'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'verified', 'bio',
+          'languages', 'headline', 'certifications', 'learning', 'skills', 'awards',
+          'availability', 'websiteUrl', 'introVideoUrl', 'introVideoDurationSec',
+          'introVideoTitle', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.isPublic is bool && data.isPublic == true &&
@@ -65,14 +68,25 @@ service cloud.firestore {
         data.currentWorkplace is string && data.currentWorkplace.size() >= 2 && data.currentWorkplace.size() <= 120 &&
         data.city is string && data.city.size() >= 2 && data.city.size() <= 60 &&
         data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
-        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 500 &&
+        data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 260000 &&
+        (!('avatarLocked' in data) || data.avatarLocked is bool) &&
         data.cuisines is list && data.cuisines.size() >= 1 && data.cuisines.size() <= 12 &&
         data.cuisines[0] is string && data.cuisines[0].size() <= 60 &&
         data.experienceYears is number && data.experienceYears >= 1 && data.experienceYears <= 60 &&
         data.verified is bool &&
-        data.bio is string && data.bio.size() <= 500 &&
+        data.bio is string && data.bio.size() <= 1200 &&
         data.languages is list && data.languages.size() >= 1 && data.languages.size() <= 10 &&
         data.languages[0] is string && data.languages[0].size() <= 40 &&
+        (!('headline' in data) || (data.headline is string && data.headline.size() <= 140)) &&
+        (!('certifications' in data) || (data.certifications is list && data.certifications.size() <= 12 && (data.certifications.size() == 0 || (data.certifications[0] is string && data.certifications[0].size() <= 160)))) &&
+        (!('learning' in data) || (data.learning is list && data.learning.size() <= 12 && (data.learning.size() == 0 || (data.learning[0] is string && data.learning[0].size() <= 160)))) &&
+        (!('skills' in data) || (data.skills is list && data.skills.size() <= 16 && (data.skills.size() == 0 || (data.skills[0] is string && data.skills[0].size() <= 60)))) &&
+        (!('awards' in data) || (data.awards is list && data.awards.size() <= 10 && (data.awards.size() == 0 || (data.awards[0] is string && data.awards[0].size() <= 140)))) &&
+        (!('availability' in data) || (data.availability is string && data.availability.size() <= 80)) &&
+        (!('websiteUrl' in data) || (data.websiteUrl is string && data.websiteUrl.size() <= 300)) &&
+        (!('introVideoUrl' in data) || (data.introVideoUrl is string && data.introVideoUrl.size() <= 500)) &&
+        (!('introVideoDurationSec' in data) || (data.introVideoDurationSec is number && data.introVideoDurationSec >= 0 && data.introVideoDurationSec <= 120)) &&
+        (!('introVideoTitle' in data) || (data.introVideoTitle is string && data.introVideoTitle.size() <= 140)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -108,7 +122,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'authorUid', 'visibility', 'authorName', 'authorRole', 'authorWorkplace',
           'authorExperienceYears', 'authorAvatar', 'city', 'category', 'title', 'body',
-          'image', 'externalUrl', 'createdAt', 'updatedAt'
+          'image', 'externalUrl', 'likes', 'views', 'boostScore', 'isBoosted',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.authorUid) &&
@@ -117,15 +132,30 @@ service cloud.firestore {
         data.authorRole is string && data.authorRole.size() <= 100 &&
         data.authorWorkplace is string && data.authorWorkplace.size() <= 120 &&
         data.authorExperienceYears is number && data.authorExperienceYears >= 1 && data.authorExperienceYears <= 60 &&
-        data.authorAvatar is string && data.authorAvatar.size() <= 500 &&
+        data.authorAvatar is string && data.authorAvatar.size() <= 260000 &&
         data.city is string && data.city.size() <= 100 &&
         data.category in ['Recipe', 'Book', 'Menu', 'Cooking Video', 'Photo', 'Job Posting', 'General'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 3000 &&
-        data.image is string && data.image.size() <= 500 &&
+        data.image is string && data.image.size() <= 450000 &&
         data.externalUrl is string && data.externalUrl.size() <= 500 &&
+        (!('likes' in data) || (data.likes is number && data.likes >= 0 && data.likes <= 10000000)) &&
+        (!('views' in data) || (data.views is number && data.views >= 0 && data.views <= 100000000)) &&
+        (!('boostScore' in data) || (data.boostScore is number && data.boostScore >= 0 && data.boostScore <= 1000000)) &&
+        (!('isBoosted' in data) || data.isBoosted is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ChefFollowEdge (Instagram-style follow edges)
+    function isValidChefFollow(data) {
+      return data.keys().hasAll(['id', 'followerUid', 'targetChefId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'followerUid', 'targetChefId', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.followerUid) &&
+        data.targetChefId is string && data.targetChefId.size() >= 1 && data.targetChefId.size() <= 80 &&
+        data.targetChefId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is timestamp;
     }
 
     // Collection 1: Public Chef Profiles (zero PII; real chefs directory)
@@ -153,7 +183,10 @@ service cloud.firestore {
             incoming().verified == existing().verified &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
-              'avatar', 'cuisines', 'experienceYears', 'bio', 'languages', 'updatedAt'
+              'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'bio', 'languages',
+              'headline', 'certifications', 'learning', 'skills', 'awards',
+              'availability', 'websiteUrl', 'introVideoUrl', 'introVideoDurationSec',
+              'introVideoTitle', 'updatedAt'
             ])
           ) ||
           (
@@ -201,7 +234,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
     }
 
-    // Collection 3: Permanent Chef Community Posts (shown first at top of Feed)
+    // Collection 3: Permanent Chef Community Posts (with bounded boost fields)
     match /communityPosts/{postId} {
       allow get: if isSignedIn() && isValidId(postId);
       allow list: if isSignedIn() && resource.data.visibility == 'public';
@@ -225,7 +258,7 @@ service cloud.firestore {
           (
             isOwner(existing().authorUid) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'body', 'category', 'image', 'externalUrl', 'updatedAt'
+              'title', 'body', 'category', 'image', 'authorAvatar', 'externalUrl', 'updatedAt'
             ])
           ) ||
           isAdmin()
@@ -234,7 +267,26 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(postId) && (isOwner(existing().authorUid) || isAdmin());
     }
 
-    // Collection 4: Trusted Admin Role Registry (client writes permanently blocked)
+    // Collection 4: Instagram-style Chef Follow Edges (owner-scoped)
+    match /chefFollows/{edgeId} {
+      allow get: if isSignedIn() && isValidId(edgeId) && existing().followerUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.followerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(edgeId) &&
+        isValidChefFollow(incoming()) &&
+        incoming().id == edgeId &&
+        incoming().followerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(edgeId) &&
+        existing().followerUid == request.auth.uid;
+    }
+
+    // Collection 5: Trusted Admin Role Registry (client writes permanently blocked)
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;

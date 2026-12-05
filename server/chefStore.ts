@@ -11,6 +11,7 @@ import {
   invalidateReadCache,
 } from './scaleEngine.ts';
 import {
+  getDataDir,
   getSharedServerSecret,
   IS_SERVERLESS,
   resolveDataFilePath,
@@ -22,6 +23,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DB_FILE = resolveDataFilePath('chefs-db.json');
+const FOLLOWS_FILE = resolveDataFilePath('chef-follows.json');
 
 const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '..', 'firebase-applet-config.json');
 let FIREBASE_PROJECT_ID = '';
@@ -57,6 +59,213 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 const DEFAULT_CHEF_AVATAR = REAL_CHEF_PHOTOS.chefJulian;
+
+interface PersistedFollowStore {
+  followingByChef: Record<string, string[]>;
+  followerBoostByChef: Record<string, number>;
+}
+
+function loadFollowStore(): PersistedFollowStore {
+  if (!fs.existsSync(FOLLOWS_FILE)) {
+    return { followingByChef: {}, followerBoostByChef: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(FOLLOWS_FILE, 'utf8')) as Partial<PersistedFollowStore>;
+    return {
+      followingByChef:
+        parsed.followingByChef && typeof parsed.followingByChef === 'object'
+          ? parsed.followingByChef
+          : {},
+      followerBoostByChef:
+        parsed.followerBoostByChef && typeof parsed.followerBoostByChef === 'object'
+          ? parsed.followerBoostByChef
+          : {},
+    };
+  } catch {
+    return { followingByChef: {}, followerBoostByChef: {} };
+  }
+}
+
+const followStore: PersistedFollowStore = loadFollowStore();
+let followFlushTimer: NodeJS.Timeout | null = null;
+let followFlushQueued = false;
+
+function persistFollowStore() {
+  if (IS_SERVERLESS) {
+    safeWriteJsonAtomicSync(FOLLOWS_FILE, followStore);
+    return;
+  }
+  followFlushQueued = true;
+  if (followFlushTimer) return;
+  followFlushTimer = setTimeout(() => {
+    followFlushTimer = null;
+    if (!followFlushQueued) return;
+    followFlushQueued = false;
+    safeWriteJsonAtomicAsync(FOLLOWS_FILE, followStore).catch((err) => {
+      console.error('[ChefStore] Follow store flush failed:', err);
+    });
+  }, 150);
+}
+
+export function isCustomUploadedAvatar(raw?: string | null): boolean {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return false;
+  if (
+    s.startsWith('data:image/') ||
+    s.startsWith('/api/chefs/avatar/') ||
+    s.startsWith('/api/feed/media/')
+  ) {
+    return true;
+  }
+  if (/lh3\.googleusercontent\.com|googleusercontent\.com\/a\/|wikimedia\.org|REAL_CHEF_PHOTOS/i.test(s)) {
+    return false;
+  }
+  return s.startsWith('https://');
+}
+
+function pickBestAvatar(
+  candidates: Array<string | undefined | null>,
+  fallback = ''
+): {
+  avatar: string;
+  avatarLocked: boolean;
+} {
+  for (const c of candidates) {
+    const clean = typeof c === 'string' ? c.trim() : '';
+    if (clean && isCustomUploadedAvatar(clean)) {
+      return { avatar: clean, avatarLocked: true };
+    }
+  }
+  for (const c of candidates) {
+    const clean = typeof c === 'string' ? c.trim() : '';
+    if (clean && !/wikimedia\.org/i.test(clean)) {
+      return { avatar: clean, avatarLocked: false };
+    }
+  }
+  for (const c of candidates) {
+    const clean = typeof c === 'string' ? c.trim() : '';
+    if (clean) {
+      return { avatar: clean, avatarLocked: false };
+    }
+  }
+  return { avatar: fallback, avatarLocked: false };
+}
+
+export function getChefFollowerCount(chefId: string): number {
+  let count = Math.max(0, Number(followStore.followerBoostByChef[chefId]) || 0);
+  for (const list of Object.values(followStore.followingByChef)) {
+    if (Array.isArray(list) && list.includes(chefId)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function getChefFollowingCount(chefId: string): number {
+  const list = followStore.followingByChef[chefId];
+  return Array.isArray(list) ? list.length : 0;
+}
+
+export function getFollowSummaryForChef(viewerChefId: string): {
+  followingIds: string[];
+  countsByChefId: Record<string, { followersCount: number; followingCount: number }>;
+} {
+  const followingIds = Array.isArray(followStore.followingByChef[viewerChefId])
+    ? [...followStore.followingByChef[viewerChefId]]
+    : [];
+  const countsByChefId: Record<string, { followersCount: number; followingCount: number }> = {};
+  for (const c of chefsDb) {
+    countsByChefId[c.id] = {
+      followersCount: getChefFollowerCount(c.id),
+      followingCount: getChefFollowingCount(c.id),
+    };
+  }
+  for (const list of Object.values(followStore.followingByChef)) {
+    if (!Array.isArray(list)) continue;
+    for (const targetId of list) {
+      if (!countsByChefId[targetId]) {
+        countsByChefId[targetId] = {
+          followersCount: getChefFollowerCount(targetId),
+          followingCount: getChefFollowingCount(targetId),
+        };
+      }
+    }
+  }
+  return { followingIds, countsByChefId };
+}
+
+export function toggleFollowChefInDb(
+  followerChefId: string,
+  targetChefId: string
+):
+  | {
+      ok: true;
+      following: boolean;
+      followersCount: number;
+      followingCount: number;
+      followingIds: string[];
+    }
+  | { ok: false; status: number; error: string } {
+  const cleanFollower = followerChefId.trim();
+  const cleanTarget = targetChefId.trim();
+  if (!cleanFollower || !cleanTarget) {
+    return { ok: false, status: 400, error: 'Invalid chef profile identifier.' };
+  }
+  if (cleanFollower === cleanTarget) {
+    return { ok: false, status: 400, error: 'You cannot follow your own profile.' };
+  }
+
+  const currentList = Array.isArray(followStore.followingByChef[cleanFollower])
+    ? [...followStore.followingByChef[cleanFollower]]
+    : [];
+  const alreadyFollowing = currentList.includes(cleanTarget);
+  const nextList = alreadyFollowing
+    ? currentList.filter((id) => id !== cleanTarget)
+    : [cleanTarget, ...currentList];
+
+  followStore.followingByChef[cleanFollower] = nextList;
+  invalidateReadCache();
+  persistFollowStore();
+
+  return {
+    ok: true,
+    following: !alreadyFollowing,
+    followersCount: getChefFollowerCount(cleanTarget),
+    followingCount: getChefFollowingCount(cleanTarget),
+    followingIds: nextList,
+  };
+}
+
+export function boostChefFollowersInDb(
+  targetChefId: string,
+  opts: { addFollowers?: number; setFollowers?: number }
+): { chefId: string; followersCount: number } {
+  const cleanTarget = targetChefId.trim();
+  let realFollowers = 0;
+  for (const list of Object.values(followStore.followingByChef)) {
+    if (Array.isArray(list) && list.includes(cleanTarget)) realFollowers += 1;
+  }
+  const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[cleanTarget]) || 0);
+  let nextBoost = currentBoost;
+  if (typeof opts.setFollowers === 'number' && Number.isFinite(opts.setFollowers)) {
+    nextBoost = Math.max(0, Math.min(500_000, Math.round(opts.setFollowers) - realFollowers));
+  } else if (typeof opts.addFollowers === 'number' && Number.isFinite(opts.addFollowers)) {
+    nextBoost = Math.max(0, Math.min(500_000, currentBoost + Math.round(opts.addFollowers)));
+  }
+  followStore.followerBoostByChef[cleanTarget] = nextBoost;
+  invalidateReadCache();
+  persistFollowStore();
+  return { chefId: cleanTarget, followersCount: realFollowers + nextBoost };
+}
+
+function enrichChefWithFollows(chef: Chef): Chef {
+  return {
+    ...chef,
+    avatarLocked: Boolean(chef.avatarLocked || isCustomUploadedAvatar(chef.avatar)),
+    followersCount: getChefFollowerCount(chef.id),
+    followingCount: getChefFollowingCount(chef.id),
+  };
+}
 
 const LEGACY_AVATAR_UPGRADES: Record<string, string> = {
   '/src/assets/images/chef_portrait_julian_1795764960922.jpg': REAL_CHEF_PHOTOS.chefJulian,
@@ -299,13 +508,13 @@ export function getRegisteredChefCount(): number {
 }
 
 export function getAllChefsAdmin(): Chef[] {
-  return [...chefsDb];
+  return chefsDb.map(enrichChefWithFollows);
 }
 
 export function getPublicChefs(limit = 36): Chef[] {
   return chefsDb
     .slice(0, Math.max(1, limit))
-    .map((c) => ({ ...c, phone: '', email: '' }));
+    .map((c) => enrichChefWithFollows({ ...c, phone: '', email: '' }));
 }
 
 export function queryChefsPaginated(params: {
@@ -347,7 +556,7 @@ export function queryChefsPaginated(params: {
   const startOffset = (page - 1) * limit;
   const sliced = matched
     .slice(startOffset, startOffset + limit)
-    .map((c) => (includePrivate ? c : { ...c, phone: '', email: '' }));
+    .map((c) => enrichChefWithFollows(includePrivate ? c : { ...c, phone: '', email: '' }));
 
   const registeredVerifiedCount = chefsDb.filter((c) => c.emailVerified).length;
   return {
@@ -399,11 +608,20 @@ export function mergeCloudChefIntoDb(
 
   // Never let an unprivileged cloud sync overwrite an already-complete real chef profile
   if (existing && isChefProfileComplete(existing) && !allowOverwriteComplete) {
-    return existing;
+    return enrichChefWithFollows(existing);
   }
 
-  const incomingAvatar = sanitizeAvatarUrl(incoming.avatar);
-  const safeAvatar = incomingAvatar || existing?.avatar || DEFAULT_CHEF_AVATAR;
+  const rawIncomingAvatar = sanitizeAvatarUrl(incoming.avatar);
+  const incomingAvatar =
+    rawIncomingAvatar && rawIncomingAvatar.startsWith('data:image/')
+      ? persistChefAvatarDataUrl(existing?.id || cleanId, rawIncomingAvatar)
+      : rawIncomingAvatar;
+  // Protect uploaded custom portrait photos: never replace an uploaded photo with a Google/Wikimedia fallback
+  const existingHasCustom = Boolean(existing && isCustomUploadedAvatar(existing.avatar));
+  const chosenAvatar = existingHasCustom && !isCustomUploadedAvatar(incomingAvatar)
+    ? { avatar: existing!.avatar, avatarLocked: true }
+    : pickBestAvatar([incomingAvatar, existing?.avatar], existing?.avatar || '');
+  const safeAvatar = chosenAvatar.avatar;
   const nowIso = new Date().toISOString();
 
   const incomingPhone =
@@ -433,6 +651,7 @@ export function mergeCloudChefIntoDb(
         ? incoming.country.trim().slice(0, 60)
         : existing?.country || 'International',
     avatar: safeAvatar,
+    avatarLocked: chosenAvatar.avatarLocked || Boolean(existing?.avatarLocked),
     cuisines:
       Array.isArray(incoming.cuisines) && incoming.cuisines.length > 0
         ? incoming.cuisines.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
@@ -450,7 +669,7 @@ export function mergeCloudChefIntoDb(
     lastLoginAt: existing?.lastLoginAt || incoming.lastLoginAt || nowIso,
     bio:
       typeof incoming.bio === 'string' && incoming.bio.trim()
-        ? incoming.bio.trim().slice(0, 500)
+        ? incoming.bio.trim().slice(0, 1200)
         : existing?.bio || '',
     languages:
       Array.isArray(incoming.languages) && incoming.languages.length > 0
@@ -458,6 +677,44 @@ export function mergeCloudChefIntoDb(
         : existing?.languages?.length
         ? existing.languages
         : ['English'],
+    headline:
+      typeof incoming.headline === 'string' && incoming.headline.trim()
+        ? incoming.headline.trim().slice(0, 140)
+        : existing?.headline,
+    certifications:
+      Array.isArray(incoming.certifications) && incoming.certifications.length > 0
+        ? incoming.certifications.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
+        : existing?.certifications,
+    learning:
+      Array.isArray(incoming.learning) && incoming.learning.length > 0
+        ? incoming.learning.map((l) => String(l).trim()).filter(Boolean).slice(0, 12)
+        : existing?.learning,
+    skills:
+      Array.isArray(incoming.skills) && incoming.skills.length > 0
+        ? incoming.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 16)
+        : existing?.skills,
+    awards:
+      Array.isArray(incoming.awards) && incoming.awards.length > 0
+        ? incoming.awards.map((a) => String(a).trim()).filter(Boolean).slice(0, 10)
+        : existing?.awards,
+    availability:
+      typeof incoming.availability === 'string' && incoming.availability.trim()
+        ? incoming.availability.trim().slice(0, 80)
+        : existing?.availability,
+    websiteUrl:
+      sanitizeWebsiteUrl(incoming.websiteUrl) || existing?.websiteUrl,
+    introVideoUrl:
+      sanitizeChefVideoUrl(incoming.introVideoUrl) || existing?.introVideoUrl,
+    introVideoDurationSec:
+      typeof incoming.introVideoDurationSec === 'number' &&
+      incoming.introVideoDurationSec > 0 &&
+      incoming.introVideoDurationSec <= 120
+        ? Math.round(incoming.introVideoDurationSec)
+        : existing?.introVideoDurationSec,
+    introVideoTitle:
+      typeof incoming.introVideoTitle === 'string' && incoming.introVideoTitle.trim()
+        ? incoming.introVideoTitle.trim().slice(0, 140)
+        : existing?.introVideoTitle,
   };
   merged.profileCompleted = existing?.profileCompleted ? true : isChefProfileComplete(merged);
 
@@ -466,7 +723,7 @@ export function mergeCloudChefIntoDb(
   } else {
     saveDb([merged, ...chefsDb]);
   }
-  return merged;
+  return enrichChefWithFollows(merged);
 }
 
 export function toggleChefVerifiedInDb(chefId: string): Chef | null {
@@ -493,8 +750,12 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
   if (trimmed.startsWith('/src/assets/images/')) {
     return LEGACY_AVATAR_UPGRADES[trimmed] || DEFAULT_CHEF_AVATAR;
   }
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-    if (trimmed.length <= 6_000_000) return trimmed;
+  if (/^\/api\/(chefs\/avatar|feed\/media)\/[a-zA-Z0-9._-]+$/.test(trimmed) && trimmed.length <= 240) {
+    return trimmed;
+  }
+  const compactData = trimmed.replace(/\s+/g, '');
+  if (/^data:image\/[a-z0-9.+-]+(?:;charset=[^;,]+)?;base64,[A-Za-z0-9+/=]+$/i.test(compactData)) {
+    if (compactData.length <= 6_000_000) return compactData;
   }
   try {
     const parsed = new URL(trimmed);
@@ -513,6 +774,192 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
     // ignore malformed URLs
   }
   return null;
+}
+
+export function sanitizeWebsiteUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 300) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
+export function sanitizeChefVideoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  if (/^\/api\/chefs\/video\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return undefined;
+}
+
+function sanitizeBoundedStringList(raw: unknown, maxItems: number, maxItemLen: number): string[] {
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+    ? raw.split(',')
+    : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    if (typeof item !== 'string') continue;
+    const clean = item.replace(/\s+/g, ' ').trim().slice(0, maxItemLen);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+const CHEF_AVATAR_DIR = path.resolve(getDataDir(), 'chef-avatars');
+const CHEF_VIDEO_DIR = path.resolve(getDataDir(), 'chef-videos');
+const ALLOWED_VIDEO_MIME_EXT: Record<string, string> = {
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-m4v': '.mp4',
+};
+
+export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): string {
+  const match = /^data:image\/([a-z0-9.+-]+)(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=]+)$/i.exec(
+    dataUrl.replace(/\s+/g, '')
+  );
+  if (!match) return dataUrl;
+  const rawSubtype = match[1].toLowerCase();
+  const ext =
+    rawSubtype === 'png'
+      ? '.png'
+      : rawSubtype === 'webp'
+      ? '.webp'
+      : rawSubtype === 'gif'
+      ? '.gif'
+      : '.jpg';
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length < 64 || buf.length > 5 * 1024 * 1024) return dataUrl;
+
+  const safeChefSlug = chefId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'chef';
+  const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+  const filename = `avatar-${safeChefSlug}-${hash}${ext}`;
+
+  try {
+    if (!fs.existsSync(CHEF_AVATAR_DIR)) {
+      fs.mkdirSync(CHEF_AVATAR_DIR, { recursive: true });
+    }
+    const targetPath = path.resolve(CHEF_AVATAR_DIR, filename);
+    if (!targetPath.startsWith(CHEF_AVATAR_DIR + path.sep)) {
+      return dataUrl;
+    }
+    if (!fs.existsSync(targetPath)) {
+      fs.writeFileSync(targetPath, buf);
+    }
+    return `/api/chefs/avatar/${filename}`;
+  } catch (err) {
+    console.warn('[ChefStore] Could not write avatar file to disk, keeping inline data URL:', err);
+    return dataUrl;
+  }
+}
+
+export function resolveChefAvatarFile(
+  filename: string
+): { filePath: string; contentType: string } | null {
+  if (!/^avatar-[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp|gif)$/.test(filename)) {
+    return null;
+  }
+  const target = path.resolve(CHEF_AVATAR_DIR, filename);
+  if (!target.startsWith(CHEF_AVATAR_DIR + path.sep) || !fs.existsSync(target)) {
+    return null;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const contentType =
+    ext === '.png'
+      ? 'image/png'
+      : ext === '.webp'
+      ? 'image/webp'
+      : ext === '.gif'
+      ? 'image/gif'
+      : 'image/jpeg';
+  return { filePath: target, contentType };
+}
+
+export function saveUploadedChefVideo(params: {
+  chefId: string;
+  buffer: Buffer;
+  contentType: string;
+  durationSec: number;
+}): { ok: true; videoUrl: string; durationSec: number } | { ok: false; status: number; error: string } {
+  const { chefId, buffer, contentType, durationSec } = params;
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Could not verify video length. Please select a valid MP4 or WebM video under 2 minutes.',
+    };
+  }
+  if (durationSec > 120) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Video must be under 2 minutes (120 seconds maximum). Please trim your video and try again.',
+    };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length < 1024) {
+    return { ok: false, status: 400, error: 'Uploaded video file is empty or invalid.' };
+  }
+  if (buffer.length > 35 * 1024 * 1024) {
+    return { ok: false, status: 413, error: 'Video file must be 35 MB or smaller.' };
+  }
+  const cleanMime = contentType.split(';')[0].trim().toLowerCase();
+  const ext = ALLOWED_VIDEO_MIME_EXT[cleanMime] || '.mp4';
+  const safeChefSlug = chefId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'chef';
+  const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 12);
+  const filename = `vid-${safeChefSlug}-${Date.now()}-${hash}${ext}`;
+
+  if (!fs.existsSync(CHEF_VIDEO_DIR)) {
+    fs.mkdirSync(CHEF_VIDEO_DIR, { recursive: true });
+  }
+  const targetPath = path.resolve(CHEF_VIDEO_DIR, filename);
+  if (!targetPath.startsWith(CHEF_VIDEO_DIR + path.sep)) {
+    return { ok: false, status: 400, error: 'Invalid video filename.' };
+  }
+  fs.writeFileSync(targetPath, buffer);
+  return {
+    ok: true,
+    videoUrl: `/api/chefs/video/${filename}`,
+    durationSec: Math.max(1, Math.min(120, Math.round(durationSec))),
+  };
+}
+
+export function resolveChefVideoFile(filename: string): { filePath: string; contentType: string } | null {
+  if (!/^vid-[a-zA-Z0-9._-]+\.(mp4|webm|mov)$/.test(filename)) {
+    return null;
+  }
+  const target = path.resolve(CHEF_VIDEO_DIR, filename);
+  if (!target.startsWith(CHEF_VIDEO_DIR + path.sep) || !fs.existsSync(target)) {
+    return null;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const contentType =
+    ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4';
+  return { filePath: target, contentType };
 }
 
 export interface ValidatedRegistrationInput {
@@ -619,7 +1066,7 @@ export function validateRegistrationPayload(
       cuisines,
       avatar,
       bio:
-        rawBio.slice(0, 500) ||
+        rawBio.slice(0, 1200) ||
         `Chef ${name} working at ${currentWorkplace} with ${experienceYears} years of culinary experience.`,
     },
   };
@@ -1014,11 +1461,10 @@ export function createSessionToken(
 ): { token: string; exp: number; remembered: boolean } {
   const remembered = Boolean(rememberFor30Days);
   const exp = Date.now() + (remembered ? REMEMBER_SESSION_TTL_MS : SESSION_TTL_MS);
+  // Never replace a custom base64 portrait with DEFAULT_CHEF_AVATAR in the session token
   const compactAvatar =
     chef.avatar && !chef.avatar.startsWith('data:') && chef.avatar.length <= 320
       ? chef.avatar
-      : chef.avatar
-      ? DEFAULT_CHEF_AVATAR
       : '';
   const profileCompleted = isChefProfileComplete(chef);
   const payload = Buffer.from(
@@ -1078,10 +1524,10 @@ export function verifySessionTokenWithMeta(
     if (!parsed.chefId || !parsed.exp || Date.now() > parsed.exp) return null;
     const found = findChefById(parsed.chefId) || (parsed.email ? findChefByEmail(parsed.email) : undefined);
     if (found) {
-      const normalizedChef: Chef = {
+      const normalizedChef: Chef = enrichChefWithFollows({
         ...found,
         profileCompleted: isChefProfileComplete(found),
-      };
+      });
       return { chef: normalizedChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
     }
     // Serverless cold-start fallback: reconstruct verified Chef from HMAC-signed session token
@@ -1097,7 +1543,8 @@ export function verifySessionTokenWithMeta(
         title: parsed.title || (restoredCompleted ? 'Chef' : ''),
         city: parsed.city || (restoredCompleted ? 'Global' : ''),
         country: parsed.country || (restoredCompleted ? 'International' : ''),
-        avatar: parsed.avatar || (restoredCompleted ? DEFAULT_CHEF_AVATAR : ''),
+        avatar: parsed.avatar || '',
+        avatarLocked: isCustomUploadedAvatar(parsed.avatar),
         cuisines:
           Array.isArray(parsed.cuisines) && parsed.cuisines.length > 0
             ? parsed.cuisines
@@ -1123,7 +1570,11 @@ export function verifySessionTokenWithMeta(
       ) {
         saveDb([restoredChef, ...chefsDb]);
       }
-      return { chef: restoredChef, exp: parsed.exp, remembered: Boolean(parsed.remembered) };
+      return {
+        chef: enrichChefWithFollows(restoredChef),
+        exp: parsed.exp,
+        remembered: Boolean(parsed.remembered),
+      };
     }
     return null;
   } catch {
@@ -1230,8 +1681,12 @@ export function verifyEmailOtpAndAuthenticate(params: {
     if (findChefByEmail(email)) {
       return { ok: false, status: 409, error: 'This email is already registered.' };
     }
+    const newChefId = `chef-${Date.now()}`;
+    const persistedRegAvatar = record.registrationData.avatar.startsWith('data:image/')
+      ? persistChefAvatarDataUrl(newChefId, record.registrationData.avatar)
+      : record.registrationData.avatar;
     const newChef: Chef = {
-      id: `chef-${Date.now()}`,
+      id: newChefId,
       name: record.registrationData.name,
       email: record.registrationData.email,
       phone: record.registrationData.phone,
@@ -1239,7 +1694,8 @@ export function verifyEmailOtpAndAuthenticate(params: {
       title: record.registrationData.title,
       city: record.registrationData.city,
       country: record.registrationData.country,
-      avatar: record.registrationData.avatar,
+      avatar: persistedRegAvatar,
+      avatarLocked: isCustomUploadedAvatar(persistedRegAvatar),
       cuisines: record.registrationData.cuisines,
       experienceYears: record.registrationData.experienceYears,
       verified: true,
@@ -1252,10 +1708,11 @@ export function verifyEmailOtpAndAuthenticate(params: {
       languages: ['English'],
     };
     saveDb([newChef, ...chefsDb]);
-    const session = createSessionToken(newChef, rememberFor30Days);
+    const enrichedNew = enrichChefWithFollows(newChef);
+    const session = createSessionToken(enrichedNew, rememberFor30Days);
     return {
       ok: true,
-      chef: newChef,
+      chef: enrichedNew,
       token: session.token,
       exp: session.exp,
       remembered: session.remembered,
@@ -1272,10 +1729,11 @@ export function verifyEmailOtpAndAuthenticate(params: {
       lastLoginAt: nowIso,
     };
     saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
-    const session = createSessionToken(updatedChef, rememberFor30Days);
+    const enrichedExisting = enrichChefWithFollows(updatedChef);
+    const session = createSessionToken(enrichedExisting, rememberFor30Days);
     return {
       ok: true,
-      chef: updatedChef,
+      chef: enrichedExisting,
       token: session.token,
       exp: session.exp,
       remembered: session.remembered,
@@ -1377,11 +1835,27 @@ async function fetchChefProfileFromFirestoreRest(params: {
     const restoredTitle = readFsString(pub, 'title');
     const restoredCity = readFsString(pub, 'city');
     const restoredCountry = readFsString(pub, 'country');
-    const restoredAvatar = sanitizeAvatarUrl(readFsString(pub, 'avatar')) || params.fallbackPhoto || DEFAULT_CHEF_AVATAR;
+    const rawFsAvatar = sanitizeAvatarUrl(readFsString(pub, 'avatar'));
+    const restoredAvatar =
+      (rawFsAvatar && rawFsAvatar.startsWith('data:image/')
+        ? persistChefAvatarDataUrl(`chef-g-${params.uid.slice(0, 24)}`, rawFsAvatar)
+        : rawFsAvatar) ||
+      params.fallbackPhoto ||
+      '';
     const restoredCuisines = readFsStringArray(pub, 'cuisines');
     const restoredExp = readFsNumber(pub, 'experienceYears');
     const restoredBio = readFsString(pub, 'bio');
     const restoredLanguages = readFsStringArray(pub, 'languages');
+    const restoredHeadline = readFsString(pub, 'headline');
+    const restoredCertifications = readFsStringArray(pub, 'certifications');
+    const restoredLearning = readFsStringArray(pub, 'learning');
+    const restoredSkills = readFsStringArray(pub, 'skills');
+    const restoredAwards = readFsStringArray(pub, 'awards');
+    const restoredAvailability = readFsString(pub, 'availability');
+    const restoredWebsiteUrl = sanitizeWebsiteUrl(readFsString(pub, 'websiteUrl'));
+    const restoredIntroVideoUrl = sanitizeChefVideoUrl(readFsString(pub, 'introVideoUrl'));
+    const restoredIntroDuration = readFsNumber(pub, 'introVideoDurationSec');
+    const restoredIntroVideoTitle = readFsString(pub, 'introVideoTitle');
     const restoredCreatedAt = readFsString(pub, 'createdAt') || readFsString(priv, 'createdAt') || params.nowIso;
 
     const restoredChef: Chef = {
@@ -1402,8 +1876,21 @@ async function fetchChefProfileFromFirestoreRest(params: {
       emailVerifiedAt: restoredCreatedAt,
       registeredAt: restoredCreatedAt,
       lastLoginAt: params.nowIso,
-      bio: restoredBio.slice(0, 500),
+      bio: restoredBio.slice(0, 1200),
       languages: restoredLanguages.length > 0 ? restoredLanguages.slice(0, 10) : ['English'],
+      headline: restoredHeadline ? restoredHeadline.slice(0, 140) : undefined,
+      certifications: restoredCertifications.length > 0 ? restoredCertifications.slice(0, 12) : undefined,
+      learning: restoredLearning.length > 0 ? restoredLearning.slice(0, 12) : undefined,
+      skills: restoredSkills.length > 0 ? restoredSkills.slice(0, 16) : undefined,
+      awards: restoredAwards.length > 0 ? restoredAwards.slice(0, 10) : undefined,
+      availability: restoredAvailability ? restoredAvailability.slice(0, 80) : undefined,
+      websiteUrl: restoredWebsiteUrl,
+      introVideoUrl: restoredIntroVideoUrl,
+      introVideoDurationSec:
+        restoredIntroVideoUrl && restoredIntroDuration > 0 && restoredIntroDuration <= 120
+          ? Math.round(restoredIntroDuration)
+          : undefined,
+      introVideoTitle: restoredIntroVideoTitle ? restoredIntroVideoTitle.slice(0, 140) : undefined,
     };
     restoredChef.profileCompleted = isChefProfileComplete(restoredChef);
     return restoredChef;
@@ -1506,6 +1993,11 @@ export async function authenticateWithFirebaseGoogle(params: {
 
     if (existing || cloudRestored) {
       const base = existing || cloudRestored!;
+      // Always prefer a chef's custom uploaded portrait over any Google photoURL or Wikimedia default
+      const chosenAvatar = pickBestAvatar(
+        [existing?.avatar, cloudRestored?.avatar, safeGooglePhoto],
+        safeGooglePhoto || ''
+      );
       const mergedChef: Chef = {
         id: existing?.id || cloudRestored?.id || deterministicId,
         name: existing?.name?.trim() || cloudRestored?.name?.trim() || displayName,
@@ -1516,7 +2008,8 @@ export async function authenticateWithFirebaseGoogle(params: {
         title: existing?.title?.trim() || cloudRestored?.title?.trim() || '',
         city: existing?.city?.trim() || cloudRestored?.city?.trim() || '',
         country: existing?.country?.trim() || cloudRestored?.country?.trim() || '',
-        avatar: existing?.avatar?.trim() || cloudRestored?.avatar?.trim() || safeGooglePhoto,
+        avatar: chosenAvatar.avatar,
+        avatarLocked: chosenAvatar.avatarLocked || Boolean(existing?.avatarLocked || cloudRestored?.avatarLocked),
         cuisines:
           existing?.cuisines && existing.cuisines.length > 0
             ? existing.cuisines
@@ -1538,6 +2031,19 @@ export async function authenticateWithFirebaseGoogle(params: {
             : cloudRestored?.languages?.length
             ? cloudRestored.languages
             : ['English'],
+        headline: existing?.headline || cloudRestored?.headline,
+        certifications: existing?.certifications?.length
+          ? existing.certifications
+          : cloudRestored?.certifications,
+        learning: existing?.learning?.length ? existing.learning : cloudRestored?.learning,
+        skills: existing?.skills?.length ? existing.skills : cloudRestored?.skills,
+        awards: existing?.awards?.length ? existing.awards : cloudRestored?.awards,
+        availability: existing?.availability || cloudRestored?.availability,
+        websiteUrl: existing?.websiteUrl || cloudRestored?.websiteUrl,
+        introVideoUrl: existing?.introVideoUrl || cloudRestored?.introVideoUrl,
+        introVideoDurationSec:
+          existing?.introVideoDurationSec ?? cloudRestored?.introVideoDurationSec,
+        introVideoTitle: existing?.introVideoTitle || cloudRestored?.introVideoTitle,
       };
       const completed = isChefProfileComplete(mergedChef);
       mergedChef.profileCompleted = completed;
@@ -1548,10 +2054,11 @@ export async function authenticateWithFirebaseGoogle(params: {
         saveDb([mergedChef, ...chefsDb]);
       }
 
-      const session = createSessionToken(mergedChef, rememberFor30Days);
+      const enriched = enrichChefWithFollows(mergedChef);
+      const session = createSessionToken(enriched, rememberFor30Days);
       return {
         ok: true,
-        chef: mergedChef,
+        chef: enriched,
         token: session.token,
         exp: session.exp,
         remembered: session.remembered,
@@ -1625,8 +2132,13 @@ export function completeChefProfileInDb(params: {
   const nowIso = new Date().toISOString();
   const existing = findChefById(params.chef.id) || findChefByEmail(lockedEmail);
 
+  const targetId = existing?.id || params.chef.id;
+  const persistedAvatar = validation.data.avatar.startsWith('data:image/')
+    ? persistChefAvatarDataUrl(targetId, validation.data.avatar)
+    : validation.data.avatar;
+
   const completedChef: Chef = {
-    id: existing?.id || params.chef.id,
+    id: targetId,
     name: validation.data.name,
     email: lockedEmail,
     phone: validation.data.phone,
@@ -1634,7 +2146,8 @@ export function completeChefProfileInDb(params: {
     title: validation.data.title,
     city: validation.data.city,
     country: validation.data.country,
-    avatar: validation.data.avatar,
+    avatar: persistedAvatar,
+    avatarLocked: isCustomUploadedAvatar(persistedAvatar),
     cuisines: validation.data.cuisines,
     experienceYears: validation.data.experienceYears,
     verified: true,
@@ -1653,10 +2166,256 @@ export function completeChefProfileInDb(params: {
     saveDb([completedChef, ...chefsDb]);
   }
 
-  const session = createSessionToken(completedChef, Boolean(params.rememberFor30Days));
+  const enriched = enrichChefWithFollows(completedChef);
+  const session = createSessionToken(enriched, Boolean(params.rememberFor30Days));
   return {
     ok: true,
-    chef: completedChef,
+    chef: enriched,
+    token: session.token,
+    exp: session.exp,
+    remembered: session.remembered,
+  };
+}
+
+export function updateChefProfileInDb(params: {
+  chef: Chef;
+  body: Record<string, unknown>;
+  rememberFor30Days?: boolean;
+}):
+  | { ok: true; chef: Chef; token: string; exp: number; remembered: boolean }
+  | { ok: false; status: number; error: string } {
+  const lockedEmail = normalizeEmail(params.chef.email);
+  const existing = findChefById(params.chef.id) || (lockedEmail ? findChefByEmail(lockedEmail) : undefined);
+  const current = existing || params.chef;
+
+  const nameRaw =
+    typeof params.body.fullName === 'string'
+      ? params.body.fullName
+      : typeof params.body.name === 'string'
+      ? params.body.name
+      : current.name;
+  const name = nameRaw.replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (name.length < 2 || !/[A-Za-z\u00C0-\u024F\u0600-\u06FF]/.test(name)) {
+    return { ok: false, status: 400, error: 'Please enter a valid full name (at least 2 letters).' };
+  }
+
+  const phoneRaw = typeof params.body.phone === 'string' ? params.body.phone.trim() : current.phone;
+  const phone = phoneRaw.slice(0, 30);
+  if (phone) {
+    const digitsOnly = phone.replace(/\D/g, '');
+    if (!/^[+\d\s().-]+$/.test(phone) || digitsOnly.length < 7 || digitsOnly.length > 15) {
+      return { ok: false, status: 400, error: 'Please enter a valid phone number (7 to 15 digits).' };
+    }
+  }
+
+  const workplaceRaw =
+    typeof params.body.workplace === 'string'
+      ? params.body.workplace
+      : typeof params.body.currentWorkplace === 'string'
+      ? params.body.currentWorkplace
+      : current.currentWorkplace;
+  const currentWorkplace = workplaceRaw.replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (currentWorkplace.length < 2) {
+    return { ok: false, status: 400, error: 'Please enter your current restaurant, hotel, or kitchen.' };
+  }
+
+  const title = (typeof params.body.title === 'string' ? params.body.title : current.title)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+  if (title.length < 2) {
+    return { ok: false, status: 400, error: 'Please enter your culinary title or role.' };
+  }
+
+  const city = (typeof params.body.city === 'string' ? params.body.city : current.city)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  const country = (typeof params.body.country === 'string' ? params.body.country : current.country)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  if (city.length < 2 || country.length < 2) {
+    return { ok: false, status: 400, error: 'Please enter a valid city and country.' };
+  }
+
+  const experienceYears = Math.round(Number(params.body.experienceYears ?? current.experienceYears));
+  if (!Number.isFinite(experienceYears) || experienceYears < 1 || experienceYears > 60) {
+    return { ok: false, status: 400, error: 'Years of experience must be between 1 and 60.' };
+  }
+
+  const cuisines =
+    params.body.cuisines !== undefined
+      ? sanitizeBoundedStringList(params.body.cuisines, 12, 60)
+      : current.cuisines;
+  if (cuisines.length === 0) {
+    return { ok: false, status: 400, error: 'Please select at least one cuisine or specialty.' };
+  }
+
+  const languages =
+    params.body.languages !== undefined
+      ? sanitizeBoundedStringList(params.body.languages, 10, 40)
+      : current.languages;
+
+  let avatar = current.avatar;
+  if (params.body.avatar !== undefined) {
+    const rawAvatarStr = typeof params.body.avatar === 'string' ? params.body.avatar.trim() : '';
+    if (rawAvatarStr) {
+      const sanitized = sanitizeAvatarUrl(rawAvatarStr);
+      if (!sanitized) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Could not save that portrait format. Please upload a JPG, PNG, or WebP photo.',
+        };
+      }
+      avatar = sanitized.startsWith('data:image/')
+        ? persistChefAvatarDataUrl(existing?.id || current.id, sanitized)
+        : sanitized;
+    }
+  }
+  if (!avatar) {
+    return { ok: false, status: 400, error: 'Please upload or keep a valid chef portrait picture.' };
+  }
+
+  const bio =
+    typeof params.body.bio === 'string'
+      ? params.body.bio.replace(/\s+/g, ' ').trim().slice(0, 1200)
+      : current.bio;
+
+  const headline =
+    params.body.headline !== undefined
+      ? (typeof params.body.headline === 'string'
+          ? params.body.headline.replace(/\s+/g, ' ').trim().slice(0, 140)
+          : '') || undefined
+      : current.headline;
+
+  const certifications =
+    params.body.certifications !== undefined
+      ? sanitizeBoundedStringList(params.body.certifications, 12, 160)
+      : current.certifications;
+
+  const learning =
+    params.body.learning !== undefined
+      ? sanitizeBoundedStringList(params.body.learning, 12, 160)
+      : current.learning;
+
+  const skills =
+    params.body.skills !== undefined
+      ? sanitizeBoundedStringList(params.body.skills, 16, 60)
+      : current.skills;
+
+  const awards =
+    params.body.awards !== undefined
+      ? sanitizeBoundedStringList(params.body.awards, 10, 140)
+      : current.awards;
+
+  const availability =
+    params.body.availability !== undefined
+      ? (typeof params.body.availability === 'string'
+          ? params.body.availability.replace(/\s+/g, ' ').trim().slice(0, 80)
+          : '') || undefined
+      : current.availability;
+
+  const websiteUrl =
+    params.body.websiteUrl !== undefined
+      ? typeof params.body.websiteUrl === 'string' && params.body.websiteUrl.trim()
+        ? sanitizeWebsiteUrl(params.body.websiteUrl)
+        : undefined
+      : current.websiteUrl;
+
+  if (
+    params.body.websiteUrl !== undefined &&
+    typeof params.body.websiteUrl === 'string' &&
+    params.body.websiteUrl.trim() &&
+    !websiteUrl
+  ) {
+    return { ok: false, status: 400, error: 'Please enter a valid website or Instagram URL (https://...).' };
+  }
+
+  let introVideoUrl = current.introVideoUrl;
+  let introVideoDurationSec = current.introVideoDurationSec;
+  let introVideoTitle = current.introVideoTitle;
+
+  if (params.body.introVideoUrl !== undefined) {
+    const rawVideo = typeof params.body.introVideoUrl === 'string' ? params.body.introVideoUrl.trim() : '';
+    if (!rawVideo) {
+      introVideoUrl = undefined;
+      introVideoDurationSec = undefined;
+      introVideoTitle = undefined;
+    } else {
+      const cleanVideo = sanitizeChefVideoUrl(rawVideo);
+      if (!cleanVideo) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Please upload a valid video file or paste an HTTPS video URL.',
+        };
+      }
+      const durationNum = Number(params.body.introVideoDurationSec);
+      if (!Number.isFinite(durationNum) || durationNum <= 0 || durationNum > 120) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Chef profile video must be strictly under 2 minutes (1 to 120 seconds).',
+        };
+      }
+      introVideoUrl = cleanVideo;
+      introVideoDurationSec = Math.round(durationNum);
+      introVideoTitle =
+        typeof params.body.introVideoTitle === 'string' && params.body.introVideoTitle.trim()
+          ? params.body.introVideoTitle.replace(/\s+/g, ' ').trim().slice(0, 140)
+          : 'Chef Intro Reel';
+    }
+  } else if (params.body.introVideoTitle !== undefined && introVideoUrl) {
+    introVideoTitle =
+      typeof params.body.introVideoTitle === 'string' && params.body.introVideoTitle.trim()
+        ? params.body.introVideoTitle.replace(/\s+/g, ' ').trim().slice(0, 140)
+        : introVideoTitle;
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedChef: Chef = {
+    ...current,
+    id: existing?.id || current.id,
+    name,
+    email: current.email || lockedEmail,
+    phone,
+    currentWorkplace,
+    title,
+    city,
+    country,
+    avatar,
+    avatarLocked: isCustomUploadedAvatar(avatar) || Boolean(current.avatarLocked),
+    cuisines,
+    experienceYears,
+    bio,
+    languages: languages.length > 0 ? languages : ['English'],
+    headline,
+    certifications: certifications && certifications.length > 0 ? certifications : undefined,
+    learning: learning && learning.length > 0 ? learning : undefined,
+    skills: skills && skills.length > 0 ? skills : undefined,
+    awards: awards && awards.length > 0 ? awards : undefined,
+    availability,
+    websiteUrl,
+    introVideoUrl,
+    introVideoDurationSec,
+    introVideoTitle,
+    profileCompleted: true,
+    lastLoginAt: nowIso,
+  };
+
+  if (existing && chefsById.has(existing.id)) {
+    saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
+  } else {
+    saveDb([updatedChef, ...chefsDb]);
+  }
+
+  const enriched = enrichChefWithFollows(updatedChef);
+  const session = createSessionToken(enriched, Boolean(params.rememberFor30Days));
+  return {
+    ok: true,
+    chef: enriched,
     token: session.token,
     exp: session.exp,
     remembered: session.remembered,
@@ -1674,8 +2433,12 @@ export function createChefRecordInDb(
     return { ok: false, status: 409, error: 'A chef with this email already exists.' };
   }
   const nowIso = new Date().toISOString();
+  const newChefId = `chef-${Date.now()}`;
+  const persistedAdminAvatar = validation.data.avatar.startsWith('data:image/')
+    ? persistChefAvatarDataUrl(newChefId, validation.data.avatar)
+    : validation.data.avatar;
   const newChef: Chef = {
-    id: `chef-${Date.now()}`,
+    id: newChefId,
     name: validation.data.name,
     email: validation.data.email,
     phone: validation.data.phone,
@@ -1683,7 +2446,8 @@ export function createChefRecordInDb(
     title: validation.data.title,
     city: validation.data.city,
     country: validation.data.country,
-    avatar: validation.data.avatar,
+    avatar: persistedAdminAvatar,
+    avatarLocked: isCustomUploadedAvatar(persistedAdminAvatar),
     cuisines: validation.data.cuisines,
     experienceYears: validation.data.experienceYears,
     verified: false,

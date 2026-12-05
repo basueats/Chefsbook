@@ -1,21 +1,30 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowBigUp,
   Bookmark,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
   ExternalLink,
   Heart,
   ImagePlus,
   MessageCircle,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Share2,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { Chef, CommunityPost, ExternalFeedMeta } from '../types';
 import { ASSETS } from '../data/seedData';
+import { compressFeedImageForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 
 declare global {
@@ -165,6 +174,12 @@ interface MediaGalleryViewProps {
   chefs: Chef[];
   posts: CommunityPost[];
   externalMedia: CommunityPost[];
+  externalVideos?: CommunityPost[];
+  reels?: CommunityPost[];
+  reelsMeta?: ExternalFeedMeta;
+  isSyncingReels?: boolean;
+  onSyncReels?: () => void;
+  onOpenFullReels?: () => void;
   externalMeta: ExternalFeedMeta;
   isSyncingExternal: boolean;
   onSyncExternal: () => void;
@@ -182,6 +197,11 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   chefs,
   posts,
   externalMedia,
+  externalVideos = [],
+  reels = [],
+  isSyncingReels = false,
+  onSyncReels,
+  onOpenFullReels,
   externalMeta,
   isSyncingExternal,
   onSyncExternal,
@@ -199,6 +219,15 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   const [visibleCount, setVisibleCount] = useState(24);
   const [selectedIgHandle, setSelectedIgHandle] = useState<string>('all');
   const [embedReloadKey, setEmbedReloadKey] = useState(0);
+
+  // Side-by-Side Video + Live Reel Stage State
+  const [selectedVideoIdx, setSelectedVideoIdx] = useState(0);
+  const [playingFeaturedEmbed, setPlayingFeaturedEmbed] = useState(false);
+  const [activeReelIdx, setActiveReelIdx] = useState(0);
+  const [reelMuted, setReelMuted] = useState(true);
+  const [reelPaused, setReelPaused] = useState(false);
+  const [reelCommentInput, setReelCommentInput] = useState('');
+  const [reelShareCopied, setReelShareCopied] = useState(false);
 
   // Embedded Lightbox & Comment State
   const [activeLightboxId, setActiveLightboxId] = useState<string | null>(null);
@@ -220,6 +249,30 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
 
   // Real embedded photos (only items with actual direct image URLs!)
   const realEmbeddedPhotos = externalMedia.filter((p) => Boolean(p.image));
+
+  // Featured Videos list for the Left side of the Videos + Reels Split Stage
+  const featuredVideos = useMemo(() => {
+    const uploadedVids = posts.filter(
+      (p) => Boolean(p.video) || Boolean(p.embedUrl) || p.category === 'Cooking Video'
+    );
+    const combined = [...uploadedVids, ...externalVideos];
+    if (combined.length > 0) return combined.slice(0, 12);
+    return realEmbeddedPhotos.slice(0, 6);
+  }, [posts, externalVideos, realEmbeddedPhotos]);
+
+  const activeFeaturedVideo =
+    featuredVideos[selectedVideoIdx] || featuredVideos[0] || null;
+  const activeStageReel = reels[activeReelIdx] || reels[0] || null;
+
+  useEffect(() => {
+    setPlayingFeaturedEmbed(false);
+  }, [activeFeaturedVideo?.id]);
+
+  useEffect(() => {
+    if (activeReelIdx >= reels.length && reels.length > 0) {
+      setActiveReelIdx(0);
+    }
+  }, [activeReelIdx, reels.length]);
 
   const topicTabs = [
     'All',
@@ -258,22 +311,34 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
       ? INSTAGRAM_PAGES
       : INSTAGRAM_PAGES.filter((acc) => acc.username === selectedIgHandle);
 
-  const handleFile = (file: File | undefined) => {
+  const handleFile = async (file: File | undefined) => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      if (file.type.startsWith('video/')) {
+    if (file.type.startsWith('video/')) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') return;
         setVideoData(reader.result);
         setImageData('');
         setMediaKind('Cooking Video');
-      } else {
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+    try {
+      const compressed = await compressFeedImageForCloud(file);
+      setImageData(compressed);
+      setVideoData('');
+      setMediaKind('Photo');
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') return;
         setImageData(reader.result);
         setVideoData('');
         setMediaKind('Photo');
-      }
-    };
-    reader.readAsDataURL(file);
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleUploadSubmit = (e: React.FormEvent) => {
@@ -352,6 +417,492 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Side-by-Side Featured Video + Live Chef Reels Engagement Stage */}
+      {(activeFeaturedVideo || activeStageReel) && (
+        <section
+          aria-label="Videos and Live Chef Reels Side by Side"
+          className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
+        >
+          {/* LEFT (7 cols): Featured Cooking Video Player */}
+          {activeFeaturedVideo && (
+            <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Video className="w-4 h-4 text-[#E86F24] shrink-0" />
+                  <h2 className="text-sm font-semibold text-slate-900 truncate">
+                    Featured Kitchen Video
+                  </h2>
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {selectedVideoIdx + 1}/{featuredVideos.length}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedVideoIdx((prev) =>
+                        prev > 0 ? prev - 1 : Math.max(0, featuredVideos.length - 1)
+                      )
+                    }
+                    aria-label="Previous featured video"
+                    className="w-8 h-8 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedVideoIdx((prev) =>
+                        featuredVideos.length > 0 ? (prev + 1) % featuredVideos.length : 0
+                      )
+                    }
+                    aria-label="Next featured video"
+                    className="w-8 h-8 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative aspect-video bg-slate-950 overflow-hidden">
+                {activeFeaturedVideo.video ? (
+                  <video
+                    key={activeFeaturedVideo.id}
+                    src={activeFeaturedVideo.video}
+                    poster={activeFeaturedVideo.image}
+                    controls
+                    playsInline
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : activeFeaturedVideo.embedUrl ? (
+                  playingFeaturedEmbed ? (
+                    <iframe
+                      title={activeFeaturedVideo.title}
+                      src={`${activeFeaturedVideo.embedUrl}${
+                        activeFeaturedVideo.embedUrl.includes('?') ? '&' : '?'
+                      }autoplay=1`}
+                      className="w-full h-full border-0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPlayingFeaturedEmbed(true)}
+                      className="relative w-full h-full block group cursor-pointer"
+                    >
+                      <ResilientImage
+                        src={activeFeaturedVideo.image || ASSETS.dishFeast}
+                        alt={activeFeaturedVideo.title}
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute inset-0 bg-black/35 group-hover:bg-black/45 transition-colors flex items-center justify-center">
+                        <span className="w-16 h-16 rounded-full bg-[#E86F24] text-white flex items-center justify-center shadow-xl">
+                          <Play className="w-7 h-7 fill-white ml-0.5" />
+                        </span>
+                      </span>
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveLightboxId(activeFeaturedVideo.id)}
+                    className="w-full h-full block cursor-pointer"
+                  >
+                    <ResilientImage
+                      src={activeFeaturedVideo.image || ASSETS.dishFeast}
+                      alt={activeFeaturedVideo.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                )}
+              </div>
+
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ResilientImage
+                        src={activeFeaturedVideo.authorAvatar}
+                        alt={activeFeaturedVideo.authorName}
+                        className="w-8 h-8 rounded-full object-cover object-top shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate">
+                          {activeFeaturedVideo.authorName}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {activeFeaturedVideo.sourceLabel || activeFeaturedVideo.city}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs text-slate-600 tabular-nums shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onToggleLikePost(activeFeaturedVideo.id)}
+                        className="inline-flex items-center gap-1 hover:text-[#E86F24] cursor-pointer"
+                      >
+                        <Heart
+                          className={`w-4 h-4 ${
+                            activeFeaturedVideo.likedByMe ? 'fill-[#E86F24] text-[#E86F24]' : ''
+                          }`}
+                        />
+                        {activeFeaturedVideo.likes}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onToggleSavePost(activeFeaturedVideo.id)}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                      >
+                        <Bookmark
+                          className={`w-4 h-4 ${
+                            activeFeaturedVideo.savedByMe ? 'fill-slate-900 text-slate-900' : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                  <h3 className="font-editorial text-lg font-semibold text-slate-900 line-clamp-1">
+                    {activeFeaturedVideo.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                    {activeFeaturedVideo.body}
+                  </p>
+                </div>
+
+                {/* Quick Video Queue Selector */}
+                {featuredVideos.length > 1 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-slate-100">
+                    {featuredVideos.slice(0, 6).map((vid, idx) => (
+                      <button
+                        key={vid.id}
+                        type="button"
+                        onClick={() => setSelectedVideoIdx(idx)}
+                        className={`shrink-0 w-28 rounded-lg overflow-hidden border text-left cursor-pointer transition-colors ${
+                          idx === selectedVideoIdx
+                            ? 'border-[#E86F24] ring-1 ring-[#E86F24]'
+                            : 'border-slate-200 hover:border-slate-400'
+                        }`}
+                      >
+                        <div className="relative aspect-video bg-slate-900">
+                          <ResilientImage
+                            src={vid.image || ASSETS.dishFeast}
+                            alt={vid.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center">
+                            <Play className="w-2.5 h-2.5 fill-white ml-0.5" />
+                          </span>
+                        </div>
+                        <p className="px-1.5 py-1 text-[10px] font-medium text-slate-700 truncate bg-white">
+                          {vid.title}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* RIGHT (5 cols): Live Chef Reel Directly Beside Video for Instant Engagement */}
+          <div className="lg:col-span-5 bg-slate-950 text-white border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clapperboard className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <h2 className="text-sm font-semibold text-white truncate">
+                  Live Chef Reels
+                </h2>
+                {reels.length > 0 && (
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {activeReelIdx + 1}/{reels.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onSyncReels && (
+                  <button
+                    type="button"
+                    onClick={onSyncReels}
+                    disabled={isSyncingReels}
+                    aria-label="Sync chef reels"
+                    className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingReels ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                {onOpenFullReels && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullReels}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                  >
+                    Full Reels
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {activeStageReel ? (
+              <div className="p-4 flex-1 flex flex-col justify-between gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-stretch">
+                  {/* Playable 9:16 Vertical Reel */}
+                  <div className="sm:col-span-6 relative aspect-[9/15] max-h-[340px] mx-auto w-full max-w-[220px] sm:max-w-none rounded-xl overflow-hidden bg-black border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setReelPaused((p) => !p)}
+                      aria-label={reelPaused ? 'Play reel' : 'Pause reel'}
+                      className="w-full h-full block cursor-pointer"
+                    >
+                      {activeStageReel.video ? (
+                        <video
+                          key={`beside-reel-${activeStageReel.id}`}
+                          src={activeStageReel.video}
+                          poster={activeStageReel.image}
+                          playsInline
+                          loop
+                          muted={reelMuted}
+                          autoPlay={!reelPaused}
+                          ref={(el) => {
+                            if (!el) return;
+                            if (reelPaused) {
+                              el.pause();
+                            } else {
+                              el.play().catch(() => {});
+                            }
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <ResilientImage
+                          src={activeStageReel.image || activeStageReel.authorAvatar}
+                          alt={activeStageReel.title}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      {reelPaused && (
+                        <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                          <span className="w-11 h-11 rounded-full bg-black/70 text-white flex items-center justify-center">
+                            <Play className="w-5 h-5 fill-white ml-0.5" />
+                          </span>
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setReelMuted((m) => !m)}
+                      aria-label={reelMuted ? 'Unmute reel' : 'Mute reel'}
+                      className="absolute top-2 right-2 w-8 h-8 rounded-lg bg-black/60 text-white flex items-center justify-center cursor-pointer"
+                    >
+                      {reelMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                    </button>
+
+                    <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none">
+                      <p className="text-[11px] font-semibold text-white truncate flex items-center gap-1">
+                        {activeStageReel.authorName}
+                        {activeStageReel.verifiedAuthor && (
+                          <CheckCircle2 className="w-3 h-3 text-sky-400 shrink-0" />
+                        )}
+                      </p>
+                      <p className="text-[10px] text-white/80 line-clamp-1">
+                        {activeStageReel.title}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Direct Reel Engagement & Comments Beside the Video */}
+                  <div className="sm:col-span-6 flex flex-col justify-between gap-2.5 min-w-0">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ResilientImage
+                            src={activeStageReel.authorAvatar}
+                            alt={activeStageReel.authorName}
+                            className="w-7 h-7 rounded-full object-cover border border-slate-700 shrink-0"
+                          />
+                          <span className="text-xs font-semibold text-white truncate">
+                            {activeStageReel.authorName}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveReelIdx((prev) =>
+                                prev > 0 ? prev - 1 : Math.max(0, reels.length - 1)
+                              )
+                            }
+                            aria-label="Previous reel"
+                            className="w-7 h-7 rounded-md bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveReelIdx((prev) => (prev + 1) % reels.length)
+                            }
+                            aria-label="Next reel"
+                            className="w-7 h-7 rounded-md bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
+                        {activeStageReel.body || activeStageReel.title}
+                      </p>
+
+                      {/* Interactive Like, Comment Count, Save, Share Row */}
+                      <div className="flex items-center justify-between gap-1 py-2 border-y border-slate-800 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => onToggleLikePost(activeStageReel.id)}
+                          className="inline-flex items-center gap-1.5 text-slate-200 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${
+                              activeStageReel.likedByMe ? 'fill-rose-500 text-rose-500' : ''
+                            }`}
+                          />
+                          <span className="font-mono tabular-nums">{activeStageReel.likes}</span>
+                        </button>
+                        <span className="inline-flex items-center gap-1 text-slate-300 font-mono tabular-nums">
+                          <MessageCircle className="w-4 h-4" />
+                          {activeStageReel.comments.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onToggleSavePost(activeStageReel.id)}
+                          aria-label="Save reel"
+                          className="text-slate-200 hover:text-amber-400 cursor-pointer"
+                        >
+                          <Bookmark
+                            className={`w-4 h-4 ${
+                              activeStageReel.savedByMe ? 'fill-amber-400 text-amber-400' : ''
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = activeStageReel.externalUrl || window.location.href;
+                            navigator.clipboard?.writeText(url).catch(() => {});
+                            setReelShareCopied(true);
+                            window.setTimeout(() => setReelShareCopied(false), 1800);
+                          }}
+                          aria-label="Share reel"
+                          className="inline-flex items-center gap-1 text-slate-200 hover:text-white cursor-pointer"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          {reelShareCopied && <span className="text-[10px]">Copied</span>}
+                        </button>
+                      </div>
+
+                      {/* Live Reel Comments List */}
+                      <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                        {activeStageReel.comments.length === 0 ? (
+                          <p className="text-[11px] text-slate-500">
+                            Leave a quick chef note on this reel.
+                          </p>
+                        ) : (
+                          activeStageReel.comments.slice(-3).map((c) => (
+                            <div key={c.id} className="text-[11px] bg-slate-900 rounded-md px-2 py-1.5">
+                              <span className="font-semibold text-white">{c.author}</span>{' '}
+                              <span className="text-slate-300">{c.text}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const text = reelCommentInput.trim();
+                        if (!text) return;
+                        onAddComment(activeStageReel.id, currentChef.name, text);
+                        setReelCommentInput('');
+                      }}
+                      className="flex items-center gap-1.5 pt-1"
+                    >
+                      <input
+                        type="text"
+                        value={reelCommentInput}
+                        onChange={(e) => setReelCommentInput(e.target.value)}
+                        placeholder="Comment on reel..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-white placeholder:text-slate-500 focus:outline-none focus:border-[#E86F24]"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="Post reel comment"
+                        className="px-2.5 py-1.5 rounded-lg bg-[#E86F24] hover:bg-[#C85814] text-white cursor-pointer shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </div>
+                </div>
+
+                {/* Mini Reel Strip Switcher */}
+                {reels.length > 1 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-slate-800">
+                    {reels.slice(0, 8).map((r, idx) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveReelIdx(idx);
+                          setReelPaused(false);
+                        }}
+                        className={`relative shrink-0 w-12 h-16 rounded-lg overflow-hidden border-2 cursor-pointer ${
+                          idx === activeReelIdx
+                            ? 'border-[#E86F24]'
+                            : 'border-transparent opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <ResilientImage
+                          src={r.image || r.authorAvatar}
+                          alt={r.title}
+                          className="w-full h-full object-cover"
+                        />
+                        {idx === activeReelIdx && (
+                          <span className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                            {reelPaused ? (
+                              <Play className="w-3 h-3 text-white fill-white" />
+                            ) : (
+                              <Pause className="w-3 h-3 text-white fill-white" />
+                            )}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-6 flex-1 flex flex-col items-center justify-center text-center gap-3">
+                <p className="text-xs text-slate-400">
+                  Sync live chef reels from Instagram to watch and engage right beside videos.
+                </p>
+                {onSyncReels && (
+                  <button
+                    type="button"
+                    onClick={onSyncReels}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                  >
+                    Load Live Reels
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Source Tabs & Search */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">

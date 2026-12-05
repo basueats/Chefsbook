@@ -1,13 +1,89 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ImagePlus, MessageCircle, Plus, Search, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Award,
+  BookOpen,
+  Camera,
+  CheckCircle2,
+  Clapperboard,
+  ExternalLink,
+  Globe,
+  GraduationCap,
+  Grid3X3,
+  Heart,
+  ImagePlus,
+  MessageCircle,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  UserCheck,
+  UserPlus,
+  Video,
+  X,
+} from 'lucide-react';
 import { Chef, CommunityPost } from '../types';
-import { compressChefImageFile } from '../utils/imageUpload';
+import { compressPortraitForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { ChefProfileCard } from './ChefProfileCard';
+import { EditChefProfileModal } from './EditChefProfileModal';
 import { CHEF_CUISINE_OPTIONS, SpecialtyTabPicker } from './SpecialtyTabPicker';
 
+function getEmbedVideoUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.slice(1).split('/')[0];
+      return id ? `https://www.youtube-nocookie.com/embed/${id}` : null;
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      if (parsed.pathname.startsWith('/shorts/')) {
+        const id = parsed.pathname.split('/')[2];
+        return id ? `https://www.youtube-nocookie.com/embed/${id}` : null;
+      }
+      if (parsed.pathname.startsWith('/embed/')) {
+        return parsed.href;
+      }
+      const v = parsed.searchParams.get('v');
+      return v ? `https://www.youtube-nocookie.com/embed/${v}` : null;
+    }
+    if (host === 'vimeo.com') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      return id ? `https://player.vimeo.com/video/${id}` : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function formatDurationLabel(seconds?: number): string {
+  if (!seconds || seconds <= 0) return 'Under 2 min';
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')} · Under 2 min`;
+}
+
+function buildHandle(chef: Chef): string {
+  if (chef.email && chef.email.includes('@')) {
+    return chef.email
+      .split('@')[0]
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '');
+  }
+  return chef.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 24) || 'chef';
+}
+
 interface ChefsViewProps {
+  currentChef: Chef;
+  authToken: string;
   chefs: Chef[];
+  followingIds: string[];
   totalChefsCount: number;
   chefsPage: number;
   chefsHasMore: boolean;
@@ -18,7 +94,15 @@ interface ChefsViewProps {
   posts: CommunityPost[];
   selectedChef: Chef | null;
   onSelectChef: (chef: Chef | null) => void;
+  onToggleFollowChef: (chef: Chef) => void;
   onOpenPrivateChat: (chef: Chef) => void;
+  onProfileUpdated: (payload: {
+    token: string;
+    chef: Chef;
+    chefs: Chef[];
+    totalChefsCapacity?: number;
+    uploadedAvatarDataUrl?: string;
+  }) => void;
   showRegisterModal: boolean;
   onSetShowRegisterModal: (open: boolean) => void;
   onRegisterChef: (payload: {
@@ -48,7 +132,10 @@ const DIRECTORY_CUISINE_TABS = [
 ];
 
 export const ChefsView: React.FC<ChefsViewProps> = ({
+  currentChef,
+  authToken,
   chefs,
+  followingIds,
   totalChefsCount,
   chefsPage,
   chefsHasMore,
@@ -59,7 +146,9 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   posts,
   selectedChef,
   onSelectChef,
+  onToggleFollowChef,
   onOpenPrivateChat,
+  onProfileUpdated,
   showRegisterModal,
   onSetShowRegisterModal,
   onRegisterChef,
@@ -67,6 +156,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
+  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [profileTab, setProfileTab] = useState<'posts' | 'reel' | 'credentials'>('posts');
 
   // Chef Registration Form State
   const [name, setName] = useState('');
@@ -89,7 +180,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
     setPhotoProcessing(true);
     setFormError('');
     try {
-      const compressed = await compressChefImageFile(file, 640, 0.84);
+      const compressed = await compressPortraitForCloud(file);
       setAvatarData(compressed);
     } catch {
       setFormError('Could not process selected photo. Please try a JPG, PNG, or WebP image.');
@@ -146,83 +237,603 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   };
 
   if (selectedChef) {
-    const chefPosts = posts.filter((p) => p.authorId === selectedChef.id);
+    const isOwnProfile =
+      selectedChef.id === currentChef.id ||
+      (Boolean(currentChef.email) &&
+        Boolean(selectedChef.email) &&
+        selectedChef.email.toLowerCase() === currentChef.email.toLowerCase());
+    const displayedChef = isOwnProfile ? { ...selectedChef, ...currentChef } : selectedChef;
+    const isFollowingThisChef = followingIds.includes(displayedChef.id);
+    const chefPosts = posts.filter(
+      (p) =>
+        p.authorId === displayedChef.id ||
+        (!p.isExtracted &&
+          p.authorName.trim().toLowerCase() === displayedChef.name.trim().toLowerCase())
+    );
+    const embedUrl = displayedChef.introVideoUrl
+      ? getEmbedVideoUrl(displayedChef.introVideoUrl)
+      : null;
+    const certifications = displayedChef.certifications || [];
+    const learning = displayedChef.learning || [];
+    const skills = displayedChef.skills || [];
+    const awards = displayedChef.awards || [];
+    const hasVisibilityExtras =
+      certifications.length > 0 ||
+      learning.length > 0 ||
+      skills.length > 0 ||
+      awards.length > 0 ||
+      Boolean(displayedChef.introVideoUrl);
+
+    const followersDisplay =
+      displayedChef.followersCount ?? (isFollowingThisChef ? 1 : 0);
+    const followingDisplay = isOwnProfile
+      ? Math.max(displayedChef.followingCount ?? 0, followingIds.length)
+      : (displayedChef.followingCount ?? 0);
+    const handle = buildHandle(displayedChef);
+
+    const highlights = [
+      {
+        id: 'posts' as const,
+        label: `Dishes (${chefPosts.length})`,
+        image: chefPosts.find((p) => p.image)?.image || displayedChef.avatar,
+        active: profileTab === 'posts',
+      },
+      {
+        id: 'reel' as const,
+        label: displayedChef.introVideoUrl ? 'Kitchen Reel' : 'Add Reel',
+        icon: Clapperboard,
+        active: profileTab === 'reel',
+      },
+      {
+        id: 'credentials' as const,
+        label: `Certificates (${certifications.length})`,
+        icon: Award,
+        active: profileTab === 'credentials',
+      },
+      {
+        id: 'credentials' as const,
+        label: `Learning (${learning.length})`,
+        icon: GraduationCap,
+        active: false,
+      },
+      {
+        id: 'credentials' as const,
+        label: `Awards (${skills.length + awards.length})`,
+        icon: Sparkles,
+        active: false,
+      },
+    ];
+
     return (
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-        <button
-          type="button"
-          onClick={() => onSelectChef(null)}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to All Chefs
-        </button>
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-7 sm:py-10 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onSelectChef(null)}
+            className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to All Chefs
+          </button>
 
-        {/* Screenshot-7-matched Hero Profile Layout */}
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 md:grid-cols-12">
-          <div className="md:col-span-5 aspect-[4/3] md:aspect-auto md:min-h-[340px] bg-slate-100">
-            <ResilientImage
-              src={selectedChef.avatar}
-              alt={selectedChef.name}
-              className="w-full h-full object-cover object-top"
-            />
-          </div>
-          <div className="md:col-span-7 p-6 sm:p-8 flex flex-col justify-between space-y-6">
-            <div className="space-y-2.5">
-              <p className="text-xs text-slate-500 tabular-nums">
-                {selectedChef.city}, {selectedChef.country} · {selectedChef.experienceYears} yrs exp
-              </p>
-              <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-slate-900">
-                {selectedChef.name}
-              </h1>
-              <p className="text-base font-medium text-slate-700">{selectedChef.title}</p>
-              <p className="text-sm text-[#C85814] font-medium">{selectedChef.currentWorkplace}</p>
-              <p className="text-xs text-slate-500">{selectedChef.cuisines.join(' · ')}</p>
-              <p className="text-sm text-slate-600 leading-relaxed pt-2">{selectedChef.bio}</p>
-              <p className="text-xs text-slate-500 pt-1">
-                Languages: {selectedChef.languages.join(' · ')}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => onOpenPrivateChat(selectedChef)}
-                className="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center gap-2 cursor-pointer"
-              >
-                <MessageCircle className="w-4 h-4" />
-                Private Chat (WhatsApp)
-              </button>
-            </div>
-          </div>
+          {isOwnProfile && (
+            <button
+              type="button"
+              onClick={() => setShowEditProfileModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer shadow-xs"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Edit Profile &amp; Media
+            </button>
+          )}
         </div>
 
-        <section className="space-y-4">
-          <h2 className="font-editorial text-2xl text-slate-900">
-            Shared Recipes, Books, Menus &amp; Media ({chefPosts.length})
-          </h2>
-          {chefPosts.length === 0 ? (
-            <p className="text-sm text-slate-500">No posts shared by this chef yet.</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {chefPosts.map((post) => (
-                <article
-                  key={post.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5"
+        {/* Instagram-Style Profile Header Card */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-5 sm:gap-9">
+            {/* Left Circular Avatar */}
+            <div className="relative self-start shrink-0">
+              <div className="w-24 h-24 sm:w-36 sm:h-36 rounded-full p-1 bg-white ring-2 ring-slate-200 overflow-hidden">
+                <ResilientImage
+                  src={displayedChef.avatar}
+                  alt={displayedChef.name}
+                  className="w-full h-full rounded-full object-cover object-top"
+                />
+              </div>
+              {isOwnProfile && (
+                <button
+                  type="button"
+                  onClick={() => setShowEditProfileModal(true)}
+                  aria-label="Change profile photo"
+                  className="absolute bottom-1 right-1 w-9 h-9 rounded-full bg-slate-900 hover:bg-slate-800 text-white border-2 border-white flex items-center justify-center shadow-md cursor-pointer"
                 >
-                  <div className="flex items-center justify-between text-xs text-slate-500">
-                    <span className="font-semibold text-[#C85814]">{post.category}</span>
-                    <span>{post.timestamp}</span>
-                  </div>
-                  <h3 className="font-editorial text-lg font-semibold text-slate-900">
-                    {post.title}
-                  </h3>
-                  <p className="text-sm text-slate-600 line-clamp-3">{post.body}</p>
-                </article>
-              ))}
+                  <Camera className="w-4 h-4" />
+                </button>
+              )}
             </div>
-          )}
+
+            {/* Right Identity, Stats, Bio & Link */}
+            <div className="flex-1 min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+                  {handle}
+                </h1>
+                {displayedChef.verified && (
+                  <CheckCircle2
+                    className="w-4 h-4 text-[#0095F6] shrink-0"
+                    aria-label="Verified chef account"
+                  />
+                )}
+                {displayedChef.availability && (
+                  <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                    {displayedChef.availability}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-0.5">
+                <p className="text-sm sm:text-base font-semibold text-slate-900">
+                  {displayedChef.name}
+                </p>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  {displayedChef.title} ·{' '}
+                  <span className="text-[#C85814] font-medium">
+                    {displayedChef.currentWorkplace}
+                  </span>{' '}
+                  · {displayedChef.city}, {displayedChef.country} ({displayedChef.experienceYears} yrs
+                  exp)
+                </p>
+              </div>
+
+              {/* Instagram Inline Stats Row: X posts  Y followers  Z following */}
+              <div className="flex flex-wrap items-center gap-5 pt-0.5 text-sm text-slate-900 tabular-nums">
+                <span>
+                  <strong className="font-semibold">{chefPosts.length}</strong>{' '}
+                  <span className="text-slate-600">posts</span>
+                </span>
+                <span>
+                  <strong className="font-semibold">
+                    {followersDisplay.toLocaleString()}
+                  </strong>{' '}
+                  <span className="text-slate-600">followers</span>
+                </span>
+                <span>
+                  <strong className="font-semibold">
+                    {followingDisplay.toLocaleString()}
+                  </strong>{' '}
+                  <span className="text-slate-600">following</span>
+                </span>
+              </div>
+
+              {displayedChef.headline && (
+                <p className="text-xs sm:text-sm font-medium text-slate-800">
+                  {displayedChef.headline}
+                </p>
+              )}
+
+              {displayedChef.bio && (
+                <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                  {displayedChef.bio}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                <span>{displayedChef.cuisines.join(' · ')}</span>
+                <span>Languages: {displayedChef.languages.join(', ')}</span>
+              </div>
+
+              {displayedChef.websiteUrl && (
+                <a
+                  href={displayedChef.websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#00376B] hover:underline break-all"
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>{displayedChef.websiteUrl.replace(/^https?:\/\//, '')}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              )}
+            </div>
+          </div>
+
+          {/* Instagram Side-by-Side Primary Action Buttons */}
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            {isOwnProfile ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowEditProfileModal(true)}
+                  className="min-h-[42px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#0095F6] hover:bg-[#1877F2] text-white inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Pencil className="w-4 h-4" />
+                  Edit Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowEditProfileModal(true)}
+                  className="min-h-[42px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-900 inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <Sparkles className="w-4 h-4 text-[#E86F24]" />
+                  Boost Visibility
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onToggleFollowChef(displayedChef)}
+                  className={`min-h-[42px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                    isFollowingThisChef
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200'
+                      : 'bg-[#0095F6] hover:bg-[#1877F2] text-white'
+                  }`}
+                >
+                  {isFollowingThisChef ? (
+                    <>
+                      <UserCheck className="w-4 h-4" />
+                      Following
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-4 h-4" />
+                      Follow
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPrivateChat(displayedChef)}
+                  className="min-h-[42px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-900 inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 text-emerald-700" />
+                  Message
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Instagram Circular Culinary Highlights Strip */}
+          <div className="flex items-start gap-5 sm:gap-7 overflow-x-auto pt-2 pb-1">
+            {highlights.map((hl) => {
+              const Icon = hl.icon;
+              return (
+                <button
+                  key={hl.label}
+                  type="button"
+                  onClick={() => setProfileTab(hl.id)}
+                  className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer group"
+                >
+                  <span
+                    className={`w-16 h-16 sm:w-[74px] sm:h-[74px] rounded-full p-0.5 flex items-center justify-center border transition-colors ${
+                      hl.active
+                        ? 'border-[#E86F24] ring-2 ring-[#E86F24]/25'
+                        : 'border-slate-300 group-hover:border-slate-500'
+                    }`}
+                  >
+                    {hl.image ? (
+                      <ResilientImage
+                        src={hl.image}
+                        alt={hl.label}
+                        className="w-full h-full rounded-full object-cover object-top"
+                      />
+                    ) : Icon ? (
+                      <span className="w-full h-full rounded-full bg-slate-50 flex items-center justify-center text-slate-700">
+                        <Icon className="w-6 h-6" />
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                    {hl.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Instagram Profile Tab Switcher */}
+          <div className="grid grid-cols-3 border-t border-slate-200 -mx-5 sm:-mx-8 -mb-5 sm:-mb-8">
+            <button
+              type="button"
+              onClick={() => setProfileTab('posts')}
+              className={`py-3 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-wider border-t-2 cursor-pointer transition-colors ${
+                profileTab === 'posts'
+                  ? 'border-slate-900 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Grid3X3 className="w-4 h-4" />
+              <span className="hidden sm:inline">Posts</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileTab('reel')}
+              className={`py-3 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-wider border-t-2 cursor-pointer transition-colors ${
+                profileTab === 'reel'
+                  ? 'border-slate-900 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Video className="w-4 h-4" />
+              <span className="hidden sm:inline">Kitchen Reel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setProfileTab('credentials')}
+              className={`py-3 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-wider border-t-2 cursor-pointer transition-colors ${
+                profileTab === 'credentials'
+                  ? 'border-slate-900 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Award className="w-4 h-4" />
+              <span className="hidden sm:inline">Credentials</span>
+            </button>
+          </div>
         </section>
+
+        {/* Own-profile prompt when visibility sections are empty */}
+        {isOwnProfile && !hasVisibilityExtras && (
+          <div className="bg-orange-50/60 border border-orange-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-[#E86F24]" />
+                Boost Your Chefsbook Profile Visibility
+              </p>
+              <p className="text-xs text-slate-600">
+                Add your culinary certificates, degrees or learning, kitchen skills, and a short
+                intro video (under 2 minutes) to stand out to head chefs and hospitality teams.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowEditProfileModal(true)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg whitespace-nowrap cursor-pointer shrink-0"
+            >
+              Add Certificates, Learning &amp; Video
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: Posts Grid + Stories */}
+        {profileTab === 'posts' && (
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-editorial text-2xl text-slate-900">
+                Shared Recipes, Books, Menus &amp; Media ({chefPosts.length})
+              </h2>
+            </div>
+            {chefPosts.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+                <p className="text-sm text-slate-500">No posts shared by this chef yet.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {chefPosts.map((post) => (
+                  <article
+                    key={post.id}
+                    className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                  >
+                    {post.image && (
+                      <div className="aspect-[4/3] bg-slate-100 border-b border-slate-200 overflow-hidden">
+                        <ResilientImage
+                          src={post.image}
+                          alt={post.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    {post.video && !post.image && (
+                      <video src={post.video} controls className="w-full max-h-64 bg-black" />
+                    )}
+                    <div className="p-5 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="font-semibold text-[#C85814]">{post.category}</span>
+                        <span>{post.timestamp}</span>
+                      </div>
+                      <h3 className="font-editorial text-lg font-semibold text-slate-900">
+                        {post.title}
+                      </h3>
+                      <p className="text-sm text-slate-600 line-clamp-3">{post.body}</p>
+                      <div className="pt-2 flex items-center gap-4 text-xs text-slate-500 tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Heart className="w-3.5 h-3.5 text-[#E86F24]" />
+                          {post.likes}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          {post.comments.length}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 2: Under-2-Minute Chef Intro Video Section */}
+        {profileTab === 'reel' && (
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            {displayedChef.introVideoUrl ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <h2 className="font-editorial text-2xl text-slate-900 flex items-center gap-2">
+                      <Video className="w-5 h-5 text-[#E86F24]" />
+                      {displayedChef.introVideoTitle || 'Chef Kitchen Reel & Introduction'}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Short-form culinary showcase (
+                      {formatDurationLabel(displayedChef.introVideoDurationSec)})
+                    </p>
+                  </div>
+                  {isOwnProfile && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEditProfileModal(true)}
+                      className="text-xs font-semibold text-[#C85814] hover:underline cursor-pointer"
+                    >
+                      Replace Video
+                    </button>
+                  )}
+                </div>
+
+                {embedUrl ? (
+                  <div className="aspect-video w-full rounded-lg overflow-hidden bg-black border border-slate-200">
+                    <iframe
+                      src={embedUrl}
+                      title={displayedChef.introVideoTitle || `${displayedChef.name} Chef Video`}
+                      className="w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-lg overflow-hidden bg-black border border-slate-200">
+                    <video
+                      src={displayedChef.introVideoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full max-h-[460px] mx-auto"
+                    />
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="py-8 text-center space-y-3">
+                <Play className="w-10 h-10 text-slate-300 mx-auto" />
+                <p className="text-sm text-slate-600">
+                  No kitchen intro video uploaded yet (clips under 2 minutes supported).
+                </p>
+                {isOwnProfile && (
+                  <button
+                    type="button"
+                    onClick={() => setShowEditProfileModal(true)}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                  >
+                    Upload Kitchen Video (&lt; 2 min)
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: Certificates, Learning, Skills & Awards Grid */}
+        {profileTab === 'credentials' && (
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {certifications.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h2 className="font-editorial text-xl font-semibold text-slate-900 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-[#E86F24]" />
+                  Certificates &amp; Accreditations
+                </h2>
+                <ul className="space-y-2">
+                  {certifications.map((cert, idx) => (
+                    <li
+                      key={`${cert}-${idx}`}
+                      className="text-sm text-slate-700 pl-3 border-l-2 border-[#E86F24]"
+                    >
+                      {cert}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {learning.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h2 className="font-editorial text-xl font-semibold text-slate-900 flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-[#E86F24]" />
+                  Culinary Learning &amp; Education
+                </h2>
+                <ul className="space-y-2">
+                  {learning.map((item, idx) => (
+                    <li
+                      key={`${item}-${idx}`}
+                      className="text-sm text-slate-700 pl-3 border-l-2 border-slate-300"
+                    >
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {skills.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h2 className="font-editorial text-xl font-semibold text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-[#E86F24]" />
+                  Kitchen Skills &amp; Techniques
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {skills.map((skill, idx) => (
+                    <span
+                      key={`${skill}-${idx}`}
+                      className="px-2.5 py-1 text-xs font-medium bg-slate-100 text-slate-800 rounded-md"
+                    >
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {awards.length > 0 && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <h2 className="font-editorial text-xl font-semibold text-slate-900 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#E86F24]" />
+                  Awards &amp; Recognition
+                </h2>
+                <ul className="space-y-2">
+                  {awards.map((award, idx) => (
+                    <li
+                      key={`${award}-${idx}`}
+                      className="text-sm text-slate-700 pl-3 border-l-2 border-amber-400"
+                    >
+                      {award}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {certifications.length === 0 &&
+              learning.length === 0 &&
+              skills.length === 0 &&
+              awards.length === 0 && (
+                <div className="md:col-span-2 bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+                  <p className="text-sm text-slate-600">
+                    No certificates, learning history, or awards added yet.
+                  </p>
+                  {isOwnProfile && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEditProfileModal(true)}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                    >
+                      Add Certificates &amp; Learning
+                    </button>
+                  )}
+                </div>
+              )}
+          </section>
+        )}
+
+        {showEditProfileModal && isOwnProfile && (
+          <EditChefProfileModal
+            chef={displayedChef}
+            authToken={authToken}
+            onClose={() => setShowEditProfileModal(false)}
+            onSaved={(payload) => {
+              onProfileUpdated(payload);
+              setShowEditProfileModal(false);
+            }}
+          />
+        )}
       </main>
     );
   }
@@ -238,8 +849,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
             Verified Chefs ({totalChefsCount.toLocaleString()})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Real registered culinary professionals on Chefsbook. Connect and start direct private
-            conversations.
+            Real registered culinary professionals on Chefsbook. Follow fellow chefs or start a
+            direct private conversation.
           </p>
         </div>
 
@@ -290,14 +901,27 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
       ) : (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredChefs.map((chef) => (
-              <ChefProfileCard
-                key={chef.id}
-                chef={chef}
-                onViewProfile={(c) => onSelectChef(c)}
-                onPrivateChat={onOpenPrivateChat}
-              />
-            ))}
+            {filteredChefs.map((chef) => {
+              const isSelf =
+                chef.id === currentChef.id ||
+                (Boolean(currentChef.email) &&
+                  Boolean(chef.email) &&
+                  chef.email.toLowerCase() === currentChef.email.toLowerCase());
+              return (
+                <ChefProfileCard
+                  key={chef.id}
+                  chef={chef}
+                  isOwnProfile={isSelf}
+                  isFollowing={followingIds.includes(chef.id)}
+                  onToggleFollow={onToggleFollowChef}
+                  onViewProfile={(c) => {
+                    setProfileTab('posts');
+                    onSelectChef(c);
+                  }}
+                  onPrivateChat={onOpenPrivateChat}
+                />
+              );
+            })}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">

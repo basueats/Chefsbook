@@ -16,12 +16,15 @@ export function queryFallbackCommunityFeed(params: {
   limit: number;
   category: string;
   communityId: string;
-  sort: 'new' | 'top';
+  sort: 'algorithm' | 'new' | 'top';
   q: string;
   userPosts?: CommunityPost[];
 }) {
   const realUserPosts = params.userPosts || [];
-  const all = [...realUserPosts, ...getFallbackCommunityPosts()];
+  const all = [...realUserPosts, ...getFallbackCommunityPosts()].map((p) => ({
+    ...p,
+    views: p.views ?? (p.isUserPost ? Math.max(1, p.likes * 8) : Math.max(24, (p.likes + p.upvotes) * 6)),
+  }));
   const categoryCounts: Record<string, number> = {
     All: all.length,
     Recipe: 0,

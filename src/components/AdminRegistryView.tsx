@@ -1,19 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   CheckCircle2,
   Download,
   Eye,
   EyeOff,
+  Flame,
+  Heart,
   KeyRound,
   Lock,
   LogOut,
   Mail,
+  MessageSquare,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  UserPlus,
+  Users,
 } from 'lucide-react';
-import { Chef, CommunityGroup, CulinaryJob } from '../types';
+import { Chef, CommunityGroup, CommunityPost, CulinaryJob } from '../types';
 import { ResilientImage } from './ResilientImage';
 
 interface AdminRegistryViewProps {
@@ -41,6 +50,9 @@ interface AdminRegistryViewProps {
   onRefreshDatabase: () => void;
   onToggleChefVerified: (chefId: string) => void;
   onSelectChef: (chef: Chef) => void;
+  onPostBoosted?: (post: CommunityPost) => void;
+  onBulkBoosted?: () => void;
+  onFollowersBoosted?: (chefs: Chef[]) => void;
 }
 
 function formatIsoShort(iso?: string): string {
@@ -67,6 +79,12 @@ async function parseJsonSafely(res: Response): Promise<Record<string, unknown>> 
   }
 }
 
+const QUICK_COMMENTS = [
+  'Outstanding culinary execution and plating.',
+  'Great kitchen leadership — inspiring chefs worldwide.',
+  'True hospitality craft. Saved this to our brigade notes.',
+];
+
 export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   adminToken,
   adminEmail,
@@ -76,7 +94,6 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   emailVerifiedCount,
   adminPage,
   adminHasMore,
-  adminScope,
   adminSearch,
   onAdminQueryChange,
   communities,
@@ -88,7 +105,12 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onRefreshDatabase,
   onToggleChefVerified,
   onSelectChef,
+  onPostBoosted,
+  onBulkBoosted,
+  onFollowersBoosted,
 }) => {
+  // Active console tab: Boost & Algorithm controls first
+  const [consoleTab, setConsoleTab] = useState<'boost' | 'chefs'>('boost');
 
   // Admin Login & Forgot/Reset Password with Email OTP state
   const [authView, setAuthView] = useState<'login' | 'forgot-email' | 'forgot-reset'>('login');
@@ -105,6 +127,22 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
 
+  // Boost & Algorithm state
+  const [boostFilter, setBoostFilter] = useState<'all' | 'user' | 'feed' | 'reels'>('all');
+  const [boostSearch, setBoostSearch] = useState('');
+  const [boostPosts, setBoostPosts] = useState<CommunityPost[]>([]);
+  const [boostLoading, setBoostLoading] = useState(false);
+  const [boostingPostId, setBoostingPostId] = useState<string | null>(null);
+  const [bulkBoosting, setBulkBoosting] = useState(false);
+  const [bulkLikesAdd, setBulkLikesAdd] = useState(50);
+  const [bulkViewsAdd, setBulkViewsAdd] = useState(1000);
+  const [bulkAlgoAdd, setBulkAlgoAdd] = useState(250);
+  const [bulkFeatured, setBulkFeatured] = useState(true);
+  const [boostNotice, setBoostNotice] = useState<string>('');
+  const [commentAuthorByPost, setCommentAuthorByPost] = useState<Record<string, string>>({});
+  const [commentTextByPost, setCommentTextByPost] = useState<Record<string, string>>({});
+  const [boostingChefId, setBoostingChefId] = useState<string | null>(null);
+
   useEffect(() => {
     if (cooldownSec <= 0) return;
     const t = window.setInterval(() => {
@@ -112,6 +150,142 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     }, 1000);
     return () => window.clearInterval(t);
   }, [cooldownSec]);
+
+  const fetchBoostPosts = useCallback(async () => {
+    if (!adminToken) return;
+    setBoostLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        filter: boostFilter,
+        q: boostSearch.trim(),
+      });
+      const res = await fetch(`/api/admin/posts?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { posts?: CommunityPost[] };
+        if (Array.isArray(data.posts)) {
+          setBoostPosts(data.posts);
+        }
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setBoostLoading(false);
+    }
+  }, [adminToken, boostFilter, boostSearch]);
+
+  useEffect(() => {
+    if (adminToken && consoleTab === 'boost') {
+      void fetchBoostPosts();
+    }
+  }, [adminToken, consoleTab, fetchBoostPosts]);
+
+  const handleBoostSinglePost = async (
+    postId: string,
+    payload: {
+      addLikes?: number;
+      setLikes?: number;
+      addViews?: number;
+      setViews?: number;
+      boostScore?: number;
+      addBoostScore?: number;
+      isBoosted?: boolean;
+      addComment?: { author: string; text: string };
+    },
+    successMsg: string
+  ) => {
+    if (!adminToken) return;
+    setBoostingPostId(postId);
+    setBoostNotice('');
+    try {
+      const res = await fetch(`/api/admin/posts/${encodeURIComponent(postId)}/boost`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok && data.post) {
+        const updatedPost = data.post as CommunityPost;
+        setBoostPosts((prev) => prev.map((p) => (p.id === updatedPost.id ? updatedPost : p)));
+        onPostBoosted?.(updatedPost);
+        setBoostNotice(successMsg);
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not apply boost.');
+      }
+    } catch {
+      setBoostNotice('Network error while boosting post.');
+    } finally {
+      setBoostingPostId(null);
+    }
+  };
+
+  const handleBulkBoostAll = async () => {
+    if (!adminToken) return;
+    setBulkBoosting(true);
+    setBoostNotice('');
+    try {
+      const res = await fetch('/api/admin/posts/boost-all', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          filter: boostFilter,
+          q: boostSearch.trim(),
+          addLikes: bulkLikesAdd,
+          addViews: bulkViewsAdd,
+          addBoostScore: bulkAlgoAdd,
+          isBoosted: bulkFeatured,
+        }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        await fetchBoostPosts();
+        onBulkBoosted?.();
+        setBoostNotice(
+          `Boosted ${Number(data.updatedCount || boostPosts.length).toLocaleString()} posts across Likes, Views, and Algorithm Rank.`
+        );
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Bulk boost failed.');
+      }
+    } catch {
+      setBoostNotice('Network error during bulk boost.');
+    } finally {
+      setBulkBoosting(false);
+    }
+  };
+
+  const handleBoostChefFollowers = async (chefId: string, addFollowers: number) => {
+    if (!adminToken) return;
+    setBoostingChefId(chefId);
+    try {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/followers-boost`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ addFollowers }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        onRefreshDatabase();
+        if (Array.isArray(data.chefs)) {
+          onFollowersBoosted?.(data.chefs as Chef[]);
+        }
+        setBoostNotice(`Added +${addFollowers} followers to chef profile.`);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setBoostingChefId(null);
+    }
+  };
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -247,7 +421,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             </h1>
             <p className="text-xs text-slate-500">
               {authView === 'login'
-                ? 'Sign in with your Chefsbook Admin email ID and password to access verified chef records.'
+                ? 'Sign in with your Chefsbook Admin email ID and password to access Boost Controls and chef records.'
                 : authView === 'forgot-email'
                 ? 'Enter your previous or registered Admin email ID to receive a 6-digit Email OTP.'
                 : `Enter the 6-digit OTP sent to ${resetEmail} and set a new password.`}
@@ -503,30 +677,32 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6 sm:space-y-8">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <p className="text-sm font-medium text-[#C85814]">
             Chefsbook Admin Console · Signed in as {adminEmail}
           </p>
-          <h1 className="font-editorial text-4xl text-slate-900 mt-1">
-            Global Chef Data Registry
+          <h1 className="font-editorial text-3xl sm:text-4xl text-slate-900 mt-1">
+            Boost Engine, Algorithm &amp; Chef Registry
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Complete verified records of real registered chefs: full name, phone number, verified
-            email, workplace, title, and timestamps.
+            Boost Likes, Views, Comments, Followers, and Facebook/Instagram EdgeRank algorithm priority across all posts and chef reels.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            disabled={loading}
-            onClick={onRefreshDatabase}
+            disabled={loading || boostLoading}
+            onClick={() => {
+              onRefreshDatabase();
+              void fetchBoostPosts();
+            }}
             className="px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh Database
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || boostLoading ? 'animate-spin' : ''}`} />
+            Refresh Console
           </button>
           <button
             type="button"
@@ -534,7 +710,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             className="px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-2 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            Export Current Page CSV
+            Export Chefs CSV
           </button>
           <button
             type="button"
@@ -548,160 +724,601 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       </div>
 
       {/* Focused Network Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-1">
           <p className="text-xs text-slate-500">Registered Chefs</p>
-          <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="font-mono text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">
             {totalChefsCount.toLocaleString()}
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-1">
           <p className="text-xs text-slate-500">Verified Accounts</p>
-          <p className="font-mono text-2xl font-semibold text-emerald-700 tabular-nums">
+          <p className="font-mono text-xl sm:text-2xl font-semibold text-emerald-700 tabular-nums">
             {registeredChefsCount.toLocaleString()} ({emailVerifiedCount.toLocaleString()} verified)
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-1">
           <p className="text-xs text-slate-500">Communities &amp; Feed Posts</p>
-          <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="font-mono text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">
             {communities.length} / {totalFeedPosts.toLocaleString()}
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-1">
           <p className="text-xs text-slate-500">Active Global Jobs</p>
-          <p className="font-mono text-2xl font-semibold text-slate-900 tabular-nums">
+          <p className="font-mono text-xl sm:text-2xl font-semibold text-slate-900 tabular-nums">
             {jobs.length}
           </p>
         </div>
       </div>
 
-      {/* Searchable All Chefs Data Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-sm font-semibold text-slate-900 tabular-nums">
-              Registered Chef Records ({registeredChefsCount.toLocaleString()})
-            </h2>
-          </div>
-
-          <div className="relative w-full lg:w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={adminSearch}
-              onChange={(e) => onAdminQueryChange({ q: e.target.value, page: 1 })}
-              placeholder="Search name, phone, email, or workplace..."
-              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
-                <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
-                <th className="py-3 px-4 font-semibold">Phone Number</th>
-                <th className="py-3 px-4 font-semibold">Verified Email</th>
-                <th className="py-3 px-4 font-semibold">Current Workplace</th>
-                <th className="py-3 px-4 font-semibold">Location &amp; Exp</th>
-                <th className="py-3 px-4 font-semibold">Registered / Last Login</th>
-                <th className="py-3 px-4 font-semibold text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {filteredChefs.map((chef) => (
-                <tr key={chef.id} className="hover:bg-slate-50/70">
-                  <td className="py-3.5 px-4">
-                    <button
-                      type="button"
-                      onClick={() => onSelectChef(chef)}
-                      className="flex items-center gap-3 text-left cursor-pointer group"
-                    >
-                      <ResilientImage
-                        src={chef.avatar}
-                        alt={chef.name}
-                        className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                      />
-                      <div>
-                        <p className="font-semibold text-slate-900 group-hover:text-[#C85814]">
-                          {chef.name}
-                        </p>
-                        <p className="text-xs text-slate-500">{chef.title}</p>
-                      </div>
-                    </button>
-                  </td>
-                  <td className="py-3.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
-                    {chef.phone || '—'}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-slate-700">
-                    <div className="space-y-0.5">
-                      <p className="font-medium text-slate-900">{chef.email || '—'}</p>
-                      <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700">
-                        <CheckCircle2 className="w-3 h-3" />
-                        {chef.emailVerified ? 'Email OTP Verified' : 'Pending OTP'}
-                      </p>
-                    </div>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs font-medium text-slate-800">
-                    <div>
-                      <p>{chef.currentWorkplace}</p>
-                      <p className="text-[11px] text-slate-500 font-normal">
-                        {chef.cuisines.join(' · ')}
-                      </p>
-                    </div>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                    {chef.city}, {chef.country} · {chef.experienceYears} yrs exp
-                  </td>
-                  <td className="py-3.5 px-4 text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-                    <p>Reg: {formatIsoShort(chef.registeredAt)}</p>
-                    <p>Login: {formatIsoShort(chef.lastLoginAt)}</p>
-                  </td>
-                  <td className="py-3.5 px-4 text-right">
-                    <button
-                      type="button"
-                      onClick={() => onToggleChefVerified(chef.id)}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                        chef.verified
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-amber-50 text-amber-800 border border-amber-200'
-                      }`}
-                    >
-                      {chef.verified ? 'Verified' : 'Verify'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="px-5 py-3.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50/70">
-          <p className="text-xs text-slate-600 tabular-nums">
-            Page {adminPage.toLocaleString()} · Showing {filteredChefs.length} rows of{' '}
-            {totalChefsCount.toLocaleString()} matching records
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={adminPage <= 1 || loading}
-              onClick={() => onAdminQueryChange({ page: Math.max(1, adminPage - 1) })}
-              className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-40"
-            >
-              Previous
-            </button>
-            <button
-              type="button"
-              disabled={!adminHasMore || loading}
-              onClick={() => onAdminQueryChange({ page: adminPage + 1 })}
-              className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-40"
-            >
-              Next Page
-            </button>
-          </div>
-        </div>
+      {/* Mode Switcher Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+        <button
+          type="button"
+          onClick={() => setConsoleTab('boost')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+            consoleTab === 'boost'
+              ? 'bg-[#E86F24] text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4" />
+          Boost &amp; Feed Algorithm ({boostPosts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setConsoleTab('chefs')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+            consoleTab === 'chefs'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          Verified Chefs &amp; Followers ({registeredChefsCount.toLocaleString()})
+        </button>
       </div>
+
+      {boostNotice && (
+        <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+            {boostNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setBoostNotice('')}
+            className="text-emerald-700 hover:text-emerald-950 font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {consoleTab === 'boost' && (
+        <div className="space-y-5">
+          {/* Bulk Boost & Algorithm Controls */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-[#E86F24]" />
+                  Bulk Boost Visible Posts &amp; Instagram/Facebook Algorithm Rank
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Apply instant Likes, Views, Algorithm Rank weight, and Featured placement across all posts matching your current filter below.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkBoosting || boostPosts.length === 0}
+                onClick={handleBulkBoostAll}
+                className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Sparkles className="w-4 h-4" />
+                {bulkBoosting
+                  ? 'Boosting All Posts...'
+                  : `Boost All Visible (${boostPosts.length})`}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Likes per post</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={bulkLikesAdd}
+                  onChange={(e) => setBulkLikesAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Views per post</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500000}
+                  value={bulkViewsAdd}
+                  onChange={(e) => setBulkViewsAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Algorithm Weight</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={bulkAlgoAdd}
+                  onChange={(e) => setBulkAlgoAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="flex items-center gap-2 pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkFeatured}
+                  onChange={(e) => setBulkFeatured(e.target.checked)}
+                  className="w-4 h-4 accent-[#E86F24]"
+                />
+                <span className="text-xs font-medium text-slate-800">Mark as Featured</span>
+              </label>
+            </div>
+
+            {/* Filter + Search Bar */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all', label: 'All Posts & Reels' },
+                  { id: 'user', label: 'Chef Uploads' },
+                  { id: 'feed', label: 'Community Feed' },
+                  { id: 'reels', label: 'Instagram Reels' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setBoostFilter(tab.id as 'all' | 'user' | 'feed' | 'reels')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                      boostFilter === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={boostSearch}
+                  onChange={(e) => setBoostSearch(e.target.value)}
+                  placeholder="Search by chef (e.g. Supritam Basu) or title..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Post Boost Cards */}
+          {boostLoading ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              Loading feed posts, chef uploads, and reels for boost controls...
+            </div>
+          ) : boostPosts.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              No posts matched your current filter. Try switching to &ldquo;All Posts &amp; Reels&rdquo;.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {boostPosts.map((post) => {
+                const isSupritam = post.authorName.toLowerCase().includes('supritam');
+                const busy = boostingPostId === post.id;
+                const commentAuthor =
+                  commentAuthorByPost[post.id] ?? 'Supritam Basu';
+                const commentText = commentTextByPost[post.id] ?? '';
+
+                return (
+                  <article
+                    key={post.id}
+                    className={`bg-white border rounded-xl p-4 sm:p-5 space-y-4 ${
+                      isSupritam || post.isUserPost
+                        ? 'border-orange-300 ring-1 ring-orange-100'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        {post.image ? (
+                          <ResilientImage
+                            src={post.image}
+                            alt={post.title}
+                            className="w-20 h-20 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <ResilientImage
+                            src={post.authorAvatar}
+                            alt={post.authorName}
+                            className="w-12 h-12 rounded-full object-cover object-top border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {post.authorName}
+                            </span>
+                            {(post.isUserPost || isSupritam) && (
+                              <span className="px-2 py-0.5 text-[10px] font-semibold bg-orange-100 text-[#C85814] rounded">
+                                {isSupritam ? 'Supritam Basu · Chef Upload' : 'Chef Upload'}
+                              </span>
+                            )}
+                            {post.isBoosted && (
+                              <span className="px-2 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded inline-flex items-center gap-1">
+                                <Award className="w-3 h-3" />
+                                Featured
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-500">
+                              {post.category} · {post.timestamp}
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-semibold text-slate-900 line-clamp-1">
+                            {post.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 line-clamp-2">{post.body}</p>
+                        </div>
+                      </div>
+
+                      {/* Live Metrics Summary */}
+                      <div className="grid grid-cols-4 sm:flex sm:items-center gap-2 sm:gap-3 shrink-0 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
+                        <div>
+                          <p className="text-[10px] text-slate-500">Likes</p>
+                          <p className="font-mono text-xs font-semibold text-rose-700 tabular-nums">
+                            {post.likes.toLocaleString()}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Views</p>
+                          <p className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {(post.views ?? 0).toLocaleString()}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Comments</p>
+                          <p className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {post.comments.length}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Algo</p>
+                          <p className="font-mono text-xs font-semibold text-[#C85814] tabular-nums">
+                            {Math.round(post.boostScore ?? 0).toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* One-Click Boost Controls */}
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addLikes: 25, addBoostScore: 60 },
+                            `Added +25 likes & boosted "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Heart className="w-3.5 h-3.5" />
+                        +25 Likes
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addLikes: 150, addBoostScore: 150 },
+                            `Added +150 likes & boosted "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Heart className="w-3.5 h-3.5" />
+                        +150 Likes
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addViews: 500, addBoostScore: 40 },
+                            `Added +500 views on "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200 hover:bg-slate-200 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        +500 Views
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addViews: 2500, addBoostScore: 120 },
+                            `Added +2,500 views on "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        +2,500 Views
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addBoostScore: 400, isBoosted: true },
+                            `Promoted "${post.title.slice(0, 28)}" in For You algorithm`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-orange-50 text-[#C85814] border border-orange-200 hover:bg-orange-100 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <TrendingUp className="w-3.5 h-3.5" />
+                        +400 Algo Rank
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { isBoosted: !post.isBoosted },
+                            `${!post.isBoosted ? 'Featured' : 'Unfeatured'} "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                          post.isBoosted
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {post.isBoosted ? 'Featured ON' : 'Feature Post'}
+                      </button>
+                    </div>
+
+                    {/* Add Boosted Comment */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={commentAuthor}
+                          onChange={(e) =>
+                            setCommentAuthorByPost((prev) => ({
+                              ...prev,
+                              [post.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Chef Author Name"
+                          className="sm:w-44 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                        <input
+                          type="text"
+                          value={commentText}
+                          onChange={(e) =>
+                            setCommentTextByPost((prev) => ({
+                              ...prev,
+                              [post.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Write a comment to boost engagement..."
+                          className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !commentText.trim()}
+                          onClick={() => {
+                            const text = commentText.trim();
+                            if (!text) return;
+                            setCommentTextByPost((prev) => ({ ...prev, [post.id]: '' }));
+                            void handleBoostSinglePost(
+                              post.id,
+                              {
+                                addComment: {
+                                  author: commentAuthor.trim() || 'Chefsbook Chef',
+                                  text,
+                                },
+                                addBoostScore: 80,
+                              },
+                              `Added comment on "${post.title.slice(0, 28)}"`
+                            );
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Post Comment
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500 inline-flex items-center gap-1 mr-1">
+                          <MessageSquare className="w-3 h-3" />
+                          Quick praise:
+                        </span>
+                        {QUICK_COMMENTS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              setCommentTextByPost((prev) => ({ ...prev, [post.id]: preset }))
+                            }
+                            className="text-[11px] text-slate-700 bg-white border border-slate-200 hover:border-slate-400 px-2 py-0.5 rounded cursor-pointer"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {consoleTab === 'chefs' && (
+        /* Searchable Verified Chefs Data & Follower Boost Table */
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-sm font-semibold text-slate-900 tabular-nums">
+                Registered Chef Records ({registeredChefsCount.toLocaleString()})
+              </h2>
+            </div>
+
+            <div className="relative w-full lg:w-80">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={adminSearch}
+                onChange={(e) => onAdminQueryChange({ q: e.target.value, page: 1 })}
+                placeholder="Search name, phone, email, or workplace..."
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
+                  <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
+                  <th className="py-3 px-4 font-semibold">Phone Number</th>
+                  <th className="py-3 px-4 font-semibold">Verified Email</th>
+                  <th className="py-3 px-4 font-semibold">Current Workplace</th>
+                  <th className="py-3 px-4 font-semibold">Followers</th>
+                  <th className="py-3 px-4 font-semibold">Registered / Last Login</th>
+                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredChefs.map((chef) => (
+                  <tr key={chef.id} className="hover:bg-slate-50/70">
+                    <td className="py-3.5 px-4">
+                      <button
+                        type="button"
+                        onClick={() => onSelectChef(chef)}
+                        className="flex items-center gap-3 text-left cursor-pointer group"
+                      >
+                        <ResilientImage
+                          src={chef.avatar}
+                          alt={chef.name}
+                          className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                        />
+                        <div>
+                          <p className="font-semibold text-slate-900 group-hover:text-[#C85814]">
+                            {chef.name}
+                          </p>
+                          <p className="text-xs text-slate-500">{chef.title}</p>
+                        </div>
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                      {chef.phone || '—'}
+                    </td>
+                    <td className="py-3.5 px-4 text-xs text-slate-700">
+                      <div className="space-y-0.5">
+                        <p className="font-medium text-slate-900">{chef.email || '—'}</p>
+                        <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {chef.emailVerified ? 'Email OTP Verified' : 'Pending OTP'}
+                        </p>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-medium text-slate-800">
+                      <div>
+                        <p>{chef.currentWorkplace}</p>
+                        <p className="text-[11px] text-slate-500 font-normal">
+                          {chef.city}, {chef.country}
+                        </p>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-xs font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                      {(chef.followersCount ?? 0).toLocaleString()}
+                    </td>
+                    <td className="py-3.5 px-4 text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                      <p>Reg: {formatIsoShort(chef.registeredAt)}</p>
+                      <p>Login: {formatIsoShort(chef.lastLoginAt)}</p>
+                    </td>
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={boostingChefId === chef.id}
+                          onClick={() => void handleBoostChefFollowers(chef.id, 25)}
+                          className="px-2.5 py-1 text-xs font-semibold rounded-md bg-[#0095F6]/10 text-[#0095F6] border border-[#0095F6]/30 hover:bg-[#0095F6]/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <UserPlus className="w-3 h-3" />
+                          +25 Followers
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleChefVerified(chef.id)}
+                          className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                            chef.verified
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          }`}
+                        >
+                          {chef.verified ? 'Verified' : 'Verify'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="px-5 py-3.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50/70">
+            <p className="text-xs text-slate-600 tabular-nums">
+              Page {adminPage.toLocaleString()} · Showing {filteredChefs.length} rows of{' '}
+              {totalChefsCount.toLocaleString()} matching records
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={adminPage <= 1 || loading}
+                onClick={() => onAdminQueryChange({ page: Math.max(1, adminPage - 1) })}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={!adminHasMore || loading}
+                onClick={() => onAdminQueryChange({ page: adminPage + 1 })}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                Next Page
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

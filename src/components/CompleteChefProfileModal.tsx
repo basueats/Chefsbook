@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ImagePlus, LogOut, Phone, ShieldCheck } from 'lucide-react';
 import { Chef } from '../types';
-import { compressChefImageFile } from '../utils/imageUpload';
+import { compressPortraitForCloud } from '../utils/imageUpload';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
 
 interface CompleteChefProfileModalProps {
@@ -12,6 +12,7 @@ interface CompleteChefProfileModalProps {
     chef: Chef;
     chefs: Chef[];
     totalChefsCapacity?: number;
+    uploadedAvatarDataUrl?: string;
   }) => void;
   onSignOut: () => void;
 }
@@ -60,7 +61,7 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
     setPhotoProcessing(true);
     setErrorMsg('');
     try {
-      const compressed = await compressChefImageFile(file, 640, 0.84);
+      const compressed = await compressPortraitForCloud(file);
       setAvatarData(compressed);
     } catch {
       setErrorMsg('Could not read that photo. Please upload a JPG, PNG, or WebP image.');
@@ -157,6 +158,7 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
         chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
         totalChefsCapacity:
           typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+        uploadedAvatarDataUrl: avatarData.startsWith('data:image/') ? avatarData : undefined,
       });
     } catch {
       setErrorMsg('Could not reach the server. Please check your connection and try again.');

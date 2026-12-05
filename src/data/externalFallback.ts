@@ -331,6 +331,7 @@ export const FALLBACK_EXTERNAL_FEEDS: ExternalFeedsResponse = {
       comments: [],
     },
   ],
+  reels: [],
   meta: {
     media: {
       lastSyncedAt: null,
@@ -351,6 +352,11 @@ export const FALLBACK_EXTERNAL_FEEDS: ExternalFeedsResponse = {
       lastSyncedAt: null,
       error: null,
       sourceUrls: ['https://chefest.supritamone.com/'],
+    },
+    reels: {
+      lastSyncedAt: null,
+      error: null,
+      sourceUrls: ['https://www.instagram.com/popular/chef-reels/?hl=en'],
     },
   },
 };

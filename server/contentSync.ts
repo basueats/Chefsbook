@@ -25,6 +25,26 @@ export const EXTERNAL_SOURCE_URLS = {
     'https://www.youtube.com/@JKenjiLopezAlt',
     'https://www.youtube.com/@ChefSteps',
   ],
+  reels: [
+    'https://www.instagram.com/popular/chef-reels/?hl=en',
+    'https://www.instagram.com/popular/chefreels/?hl=en',
+    'https://www.instagram.com/popular/chef-life-reels/?hl=en',
+    'https://www.instagram.com/popular/chef-cooking/?hl=en',
+    'https://www.instagram.com/popular/chef-videos/?hl=en',
+    'https://www.instagram.com/popular/masterchef-reels/?hl=en',
+    'https://www.instagram.com/popular/chef-plating/?hl=en',
+    'https://www.instagram.com/popular/pastry-chef/?hl=en',
+    'https://www.instagram.com/popular/line-cook/?hl=en',
+    'https://www.instagram.com/popular/cooking-reels/?hl=en',
+    'https://www.instagram.com/popular/chef-kitchen/?hl=en',
+    'https://www.instagram.com/popular/chef-knife-skills/?hl=en',
+    'https://www.instagram.com/popular/michelin-chef/?hl=en',
+    'https://www.instagram.com/popular/culinary-reels/?hl=en',
+    'https://www.instagram.com/popular/sushi-chef/?hl=en',
+    'https://www.instagram.com/popular/finedining-chef/?hl=en',
+    'https://www.instagram.com/popular/cheflife/?hl=en',
+    'https://www.instagram.com/popular/chef-recipes/?hl=en',
+  ],
 };
 
 function isSafeHttpUrl(raw: unknown): raw is string {
@@ -93,11 +113,13 @@ function loadCachedFeeds(): ExternalFeedsResponse {
     recipes: [],
     books: [],
     videos: [],
+    reels: [],
     meta: {
       media: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.media },
       recipes: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.recipes },
       books: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.books },
       videos: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.videos },
+      reels: { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.reels },
     },
   };
   if (!fs.existsSync(FEEDS_CACHE_FILE)) return empty;
@@ -109,11 +131,13 @@ function loadCachedFeeds(): ExternalFeedsResponse {
       recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
       books: Array.isArray(parsed.books) ? parsed.books : [],
       videos: Array.isArray(parsed.videos) ? parsed.videos : [],
+      reels: Array.isArray(parsed.reels) ? parsed.reels : [],
       meta: {
         media: parsed.meta?.media || empty.meta.media,
         recipes: parsed.meta?.recipes || empty.meta.recipes,
         books: parsed.meta?.books || empty.meta.books,
         videos: parsed.meta?.videos || empty.meta.videos,
+        reels: parsed.meta?.reels || empty.meta.reels,
       },
     };
   } catch {
@@ -985,7 +1009,267 @@ export async function syncVideosFeed(): Promise<ExternalFeedsResponse> {
   return videosSyncPromise;
 }
 
+interface ExtractedInstagramReel {
+  code: string;
+  username: string;
+  profilePicUrl?: string;
+  isVerified: boolean;
+  caption: string;
+  displayUri?: string;
+  videoUrl: string;
+  playCount: number;
+  sourcePage: string;
+}
+
+const IG_MOBILE_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+
+function extractInstagramReelsFromHtml(
+  html: string,
+  sourcePage: string
+): ExtractedInstagramReel[] {
+  const results: ExtractedInstagramReel[] = [];
+  const scripts = [...html.matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/g)];
+
+  const walk = (obj: unknown) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (Array.isArray(obj)) {
+      for (const item of obj) walk(item);
+      return;
+    }
+    const rec = obj as Record<string, unknown>;
+    const popularInfo = rec.xig_logged_out_popular_search_media_info as
+      | { edges?: Array<{ node?: Record<string, unknown> }> }
+      | undefined;
+
+    if (popularInfo && Array.isArray(popularInfo.edges)) {
+      for (const edge of popularInfo.edges) {
+        const node = edge?.node;
+        if (!node || typeof node !== 'object') continue;
+        const code = typeof node.code === 'string' ? node.code.trim() : '';
+        if (!code || !/^[A-Za-z0-9_-]{5,30}$/.test(code)) continue;
+
+        const versions = Array.isArray(node.video_versions)
+          ? (node.video_versions as Array<{ url?: unknown }>)
+          : [];
+        const videoUrl = versions
+          .map((v) => (typeof v?.url === 'string' ? v.url.trim() : ''))
+          .find((u) => isSafeHttpUrl(u));
+        if (!videoUrl) continue;
+
+        const userObj = (node.user && typeof node.user === 'object' ? node.user : {}) as {
+          username?: unknown;
+          profile_pic_url?: unknown;
+          is_verified?: unknown;
+        };
+        const username =
+          typeof userObj.username === 'string' && userObj.username.trim()
+            ? userObj.username.trim()
+            : 'chef';
+        const profilePicUrl = isSafeHttpUrl(userObj.profile_pic_url)
+          ? userObj.profile_pic_url.trim()
+          : undefined;
+        const displayUri = isSafeHttpUrl(node.display_uri)
+          ? node.display_uri.trim()
+          : undefined;
+
+        const capObj = (node.caption && typeof node.caption === 'object' ? node.caption : {}) as {
+          text?: unknown;
+        };
+        const caption = cleanPlainText(
+          typeof capObj.text === 'string' ? capObj.text : '',
+          420,
+          `Chef Reel by @${username} on Instagram`
+        );
+        const playCount =
+          typeof node.play_count === 'number' && Number.isFinite(node.play_count)
+            ? node.play_count
+            : 0;
+
+        results.push({
+          code,
+          username,
+          profilePicUrl,
+          isVerified: Boolean(userObj.is_verified),
+          caption,
+          displayUri,
+          videoUrl,
+          playCount,
+          sourcePage,
+        });
+      }
+    }
+
+    for (const val of Object.values(rec)) {
+      walk(val);
+    }
+  };
+
+  for (const s of scripts) {
+    if (!s[1].includes('xig_logged_out_popular_search_media_info')) continue;
+    try {
+      walk(JSON.parse(s[1]));
+    } catch {
+      // skip malformed JSON script block
+    }
+  }
+
+  return results;
+}
+
+function deriveReelTitle(caption: string, username: string): string {
+  const firstLine = caption
+    .split(/\n+/)
+    .map((line) => line.replace(/#[\w\u00C0-\u024F]+/g, '').trim())
+    .find((line) => line.length >= 4);
+  if (firstLine) {
+    return firstLine.slice(0, 96);
+  }
+  return `Chef Reel by @${username}`;
+}
+
+function formatReelCategoryLabel(sourcePage: string): string {
+  const slug = sourcePage
+    .replace('https://www.instagram.com/popular/', '')
+    .replace(/\/.*$/, '')
+    .replace(/-/g, ' ')
+    .trim();
+  if (!slug || slug === 'chef reels' || slug === 'chefreels') return 'Popular Chef Reels';
+  return slug.replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+// 5. Real Live Instagram Chef Reels (https://www.instagram.com/popular/chef-reels/?hl=en + related Instagram chef reel streams)
+let reelsSyncPromise: Promise<ExternalFeedsResponse> | null = null;
+export async function syncReelsFeed(): Promise<ExternalFeedsResponse> {
+  if (reelsSyncPromise) return reelsSyncPromise;
+  reelsSyncPromise = (async () => {
+    const nowIso = new Date().toISOString();
+    try {
+      const fetchPage = async (url: string): Promise<ExtractedInstagramReel[]> => {
+        try {
+          const res = await fetch(url, {
+            headers: {
+              'User-Agent': IG_MOBILE_UA,
+              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              'Accept-Language': 'en-US,en;q=0.9',
+            },
+            signal: AbortSignal.timeout(9500),
+          });
+          if (!res.ok) return [];
+          const html = await res.text();
+          return extractInstagramReelsFromHtml(html, url);
+        } catch {
+          return [];
+        }
+      };
+
+      // Fetch primary source https://www.instagram.com/popular/chef-reels/?hl=en first, then remaining streams in parallel batches
+      const [primaryReels, ...secondaryBatches] = await Promise.all([
+        fetchPage(EXTERNAL_SOURCE_URLS.reels[0]),
+        ...EXTERNAL_SOURCE_URLS.reels.slice(1).map((u) => fetchPage(u)),
+      ]);
+
+      const mergedRaw: ExtractedInstagramReel[] = [];
+      const seenCodes = new Set<string>();
+
+      for (const r of primaryReels) {
+        if (seenCodes.has(r.code)) continue;
+        seenCodes.add(r.code);
+        mergedRaw.push(r);
+      }
+      for (const batch of secondaryBatches) {
+        for (const r of batch) {
+          if (seenCodes.has(r.code)) continue;
+          seenCodes.add(r.code);
+          mergedRaw.push(r);
+        }
+      }
+
+      if (mergedRaw.length > 0) {
+        // Preserve existing user likes/saves/comments by reel code across auto-refreshes
+        const prevById = new Map((feedsCache.reels || []).map((p) => [p.id, p]));
+        feedsCache.reels = mergedRaw.slice(0, 120).map((reel, idx) => {
+          const id = `ig-reel-${reel.code}`;
+          const prev = prevById.get(id);
+          const categoryLabel = formatReelCategoryLabel(reel.sourcePage);
+          const baseLikes = Math.max(
+            42,
+            Math.min(99999, Math.round((reel.playCount || 15000) * 0.045))
+          );
+
+          return {
+            id,
+            communityId: 'grp-reels',
+            communityName: 'instagram/chef-reels',
+            authorId: `ig-user-${reel.username.toLowerCase().replace(/[^a-z0-9_]+/g, '')}`,
+            authorName: `@${reel.username}`,
+            authorRole: categoryLabel,
+            authorWorkplace: 'instagram.com/popular/chef-reels',
+            authorExperienceYears: 8,
+            authorAvatar:
+              reel.profilePicUrl ||
+              reel.displayUri ||
+              REAL_AVATAR_POOL[idx % REAL_AVATAR_POOL.length],
+            city: categoryLabel,
+            category: 'Cooking Video',
+            title: deriveReelTitle(reel.caption, reel.username),
+            body: reel.caption,
+            image: reel.displayUri,
+            video: reel.videoUrl,
+            embedUrl: `https://www.instagram.com/reel/${reel.code}/embed/`,
+            externalUrl: `https://www.instagram.com/reel/${reel.code}/`,
+            sourceLabel: idx < primaryReels.length ? 'instagram.com/popular/chef-reels' : `Instagram · ${categoryLabel}`,
+            isExtracted: true,
+            playCount: reel.playCount || undefined,
+            verifiedAuthor: reel.isVerified,
+            timestamp: idx < primaryReels.length ? 'Featured · Live Reel' : 'Trending on Instagram',
+            likes: prev ? prev.likes : baseLikes,
+            likedByMe: prev ? prev.likedByMe : false,
+            upvotes: prev ? prev.upvotes : baseLikes,
+            userVote: prev ? prev.userVote : 0,
+            savedByMe: prev ? prev.savedByMe : false,
+            comments: prev ? prev.comments : [],
+          };
+        });
+
+        feedsCache.meta.reels = {
+          lastSyncedAt: nowIso,
+          error: null,
+          sourceUrls: EXTERNAL_SOURCE_URLS.reels,
+        };
+        persistFeedsCache();
+      } else if ((feedsCache.reels || []).length === 0) {
+        feedsCache.meta.reels = {
+          lastSyncedAt: feedsCache.meta.reels?.lastSyncedAt || null,
+          error: 'Could not reach Instagram chef reels right now. Tap Sync to retry.',
+          sourceUrls: EXTERNAL_SOURCE_URLS.reels,
+        };
+      }
+    } catch (err) {
+      feedsCache.meta.reels = {
+        ...(feedsCache.meta.reels || {
+          lastSyncedAt: null,
+          error: null,
+          sourceUrls: EXTERNAL_SOURCE_URLS.reels,
+        }),
+        error: err instanceof Error ? err.message : 'Unable to refresh Instagram chef reels right now.',
+      };
+    }
+
+    return feedsCache;
+  })().finally(() => {
+    reelsSyncPromise = null;
+  });
+  return reelsSyncPromise;
+}
+
 export async function syncAllExternalFeeds(): Promise<ExternalFeedsResponse> {
-  await Promise.all([syncBooksFeed(), syncRecipesFeed(), syncMediaFeed(), syncVideosFeed()]);
+  await Promise.all([
+    syncBooksFeed(),
+    syncRecipesFeed(),
+    syncMediaFeed(),
+    syncVideosFeed(),
+    syncReelsFeed(),
+  ]);
   return feedsCache;
 }

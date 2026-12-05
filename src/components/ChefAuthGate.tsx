@@ -12,7 +12,7 @@ import {
 import { Chef } from '../types';
 import { ASSETS } from '../data/seedData';
 import { signInChefWithGoogle } from '../firebase';
-import { compressChefImageFile } from '../utils/imageUpload';
+import { compressPortraitForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
 
@@ -104,7 +104,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
     setPhotoProcessing(true);
     setErrorMsg('');
     try {
-      const compressed = await compressChefImageFile(file, 640, 0.84);
+      const compressed = await compressPortraitForCloud(file);
       setAvatarData(compressed);
     } catch {
       setErrorMsg('Could not process the selected photo. Please choose a JPG, PNG, or WebP file.');

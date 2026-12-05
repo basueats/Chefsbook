@@ -1,5 +1,6 @@
 export type NavSection =
   | 'feed'
+  | 'reels'
   | 'media'
   | 'recipes'
   | 'books'
@@ -49,6 +50,19 @@ export interface Chef {
   lastLoginAt?: string;
   bio: string;
   languages: string[];
+  headline?: string;
+  certifications?: string[];
+  learning?: string[];
+  skills?: string[];
+  awards?: string[];
+  availability?: string;
+  websiteUrl?: string;
+  introVideoUrl?: string;
+  introVideoDurationSec?: number;
+  introVideoTitle?: string;
+  avatarLocked?: boolean;
+  followersCount?: number;
+  followingCount?: number;
 }
 
 export interface GroundingSource {
@@ -122,8 +136,15 @@ export interface CommunityPost {
   sourceLabel?: string;
   isExtracted?: boolean;
   isUserPost?: boolean;
+  playCount?: number;
+  verifiedAuthor?: boolean;
   timestamp: string;
+  createdAtMs?: number;
   likes: number;
+  views?: number;
+  boostScore?: number;
+  isBoosted?: boolean;
+  algorithmScore?: number;
   likedByMe: boolean;
   upvotes: number;
   userVote: -1 | 0 | 1;
@@ -142,11 +163,13 @@ export interface ExternalFeedsResponse {
   recipes: CommunityPost[];
   books: CommunityPost[];
   videos?: CommunityPost[];
+  reels?: CommunityPost[];
   meta: {
     media: ExternalFeedMeta;
     recipes: ExternalFeedMeta;
     books: ExternalFeedMeta;
     videos?: ExternalFeedMeta;
+    reels?: ExternalFeedMeta;
   };
 }
 

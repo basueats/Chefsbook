@@ -26,6 +26,7 @@ import { FALLBACK_EXTERNAL_FEEDS } from './data/externalFallback';
 import { ChefAuthGate } from './components/ChefAuthGate';
 import { PublicHeader } from './components/PublicHeader';
 import { FeedFilterState, FeedView } from './components/FeedView';
+import { ReelsView } from './components/ReelsView';
 import { MediaGalleryView } from './components/MediaGalleryView';
 import { CategoryHubView } from './components/CategoryHubView';
 import { JobsView } from './components/JobsView';
@@ -35,12 +36,15 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   fetchAllChefsForAdminFromFirestore,
+  fetchFollowedChefIdsFromFirestore,
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
   isBootstrappedAdminEmail,
+  saveChefFollowToFirestore,
   saveChefProfileToFirestore,
   saveUserPostToFirestore,
   signOutFirebaseChef,
+  syncRecoveredPostMediaToFirestore,
 } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
 import { CompleteChefProfileModal } from './components/CompleteChefProfileModal';
@@ -71,17 +75,23 @@ const INITIAL_FALLBACK_PAGE = queryFallbackCommunityFeed({
   limit: 25,
   category: 'All',
   communityId: 'all',
-  sort: 'new',
+  sort: 'algorithm',
   q: '',
 });
 
 export default function App() {
   // Server-verified session tokens & authenticated records kept in React memory only
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  authTokenRef.current = authToken;
   const [currentChef, setCurrentChef] = useState<Chef | null>(null);
   const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [followingIds, setFollowingIds] = useState<string[]>([]);
+  const followingIdsRef = useRef<string[]>([]);
+  followingIdsRef.current = followingIds;
+  const viewedPostsSessionRef = useRef<Set<string>>(new Set());
 
   // Sharded 1,000,000+ Chef Directory State
   const [chefs, setChefs] = useState<Chef[]>(INITIAL_CHEFS);
@@ -108,6 +118,7 @@ export default function App() {
   const [chatChefId, setChatChefId] = useState<string | null>(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
+  const [createPostSignal, setCreatePostSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
     'chefsbook_communities_v6',
@@ -141,14 +152,16 @@ export default function App() {
   const [feedFilter, setFeedFilter] = useState<FeedFilterState>({
     category: 'All',
     communityId: 'all',
-    sort: 'new',
+    sort: 'algorithm',
     q: '',
   });
   const feedRequestSeqRef = useRef(0);
 
-  // External feeds extracted automatically for Photos/Videos (Instagram), Recipes (Allrecipes), Books (Chefest)
+  // External feeds extracted automatically for Instagram Chef Reels, Photos/Videos, Recipes (Allrecipes), Books (Chefest)
   const [externalFeeds, setExternalFeeds] = useState<ExternalFeedsResponse>(FALLBACK_EXTERNAL_FEEDS);
-  const [syncingExternalKind, setSyncingExternalKind] = useState<'media' | 'recipes' | 'books' | null>(null);
+  const [syncingExternalKind, setSyncingExternalKind] = useState<
+    'media' | 'recipes' | 'books' | 'reels' | null
+  >(null);
 
   // Live global web jobs auto-fetched every 10 minutes from /api/jobs/live
   const [liveWebJobs, setLiveWebJobs] = useState<CulinaryJob[]>([]);
@@ -252,11 +265,13 @@ export default function App() {
           ? incoming.books
           : FALLBACK_EXTERNAL_FEEDS.books,
       videos: Array.isArray(incoming.videos) ? incoming.videos : [],
+      reels: Array.isArray(incoming.reels) ? incoming.reels : [],
       meta: {
         media: incoming.meta?.media || FALLBACK_EXTERNAL_FEEDS.meta.media,
         recipes: incoming.meta?.recipes || FALLBACK_EXTERNAL_FEEDS.meta.recipes,
         books: incoming.meta?.books || FALLBACK_EXTERNAL_FEEDS.meta.books,
         videos: incoming.meta?.videos,
+        reels: incoming.meta?.reels || FALLBACK_EXTERNAL_FEEDS.meta.reels,
       },
     };
   }, []);
@@ -274,7 +289,7 @@ export default function App() {
   }, [mergeExternalFeeds]);
 
   const handleSyncExternalFeed = useCallback(
-    async (kind: 'media' | 'recipes' | 'books') => {
+    async (kind: 'media' | 'recipes' | 'books' | 'reels') => {
       setSyncingExternalKind(kind);
       try {
         const res = await fetch('/api/feeds/external/sync', {
@@ -321,19 +336,52 @@ export default function App() {
               }
               return true;
             });
-            const seen = new Set<string>();
-            const merged: CommunityPost[] = [];
+
+            const byId = new Map<string, CommunityPost>();
             for (const p of matchingLocalUserPosts) {
-              if (!seen.has(p.id)) {
-                seen.add(p.id);
-                merged.push({ ...p, isUserPost: true });
-              }
+              byId.set(p.id, { ...p, isUserPost: true });
             }
             for (const p of data.posts) {
-              if (!seen.has(p.id)) {
-                seen.add(p.id);
-                merged.push(p);
+              const existing = byId.get(p.id);
+              if (!existing) {
+                byId.set(p.id, p);
+              } else {
+                byId.set(p.id, {
+                  ...existing,
+                  ...p,
+                  image: p.image || existing.image,
+                  authorAvatar: existing.authorAvatar || p.authorAvatar,
+                  likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
+                  views: Math.max(p.views ?? 0, existing.views ?? 0),
+                  boostScore: Math.max(p.boostScore ?? 0, existing.boostScore ?? 0),
+                  isBoosted: Boolean(p.isBoosted || existing.isBoosted),
+                  comments:
+                    (p.comments?.length || 0) >= (existing.comments?.length || 0)
+                      ? p.comments
+                      : existing.comments,
+                  isUserPost: Boolean(p.isUserPost || existing.isUserPost),
+                });
               }
+            }
+
+            const merged = Array.from(byId.values());
+            if (filterState.sort === 'top') {
+              merged.sort((a, b) => (b.upvotes + b.likes) - (a.upvotes + a.likes));
+            } else if (filterState.sort === 'algorithm') {
+              const followedSet = new Set(followingIdsRef.current);
+              merged.sort((a, b) => {
+                const scoreA =
+                  (a.algorithmScore ??
+                    ((a.likes * 3 + a.comments.length * 6 + a.upvotes * 2 + (a.views ?? 0) * 0.08 + (a.boostScore ?? 0) * 4 + (a.isBoosted ? 600 : 0)))) +
+                  (followedSet.has(a.authorId) ? 240 : 0) +
+                  (a.isUserPost ? 120 : 0);
+                const scoreB =
+                  (b.algorithmScore ??
+                    ((b.likes * 3 + b.comments.length * 6 + b.upvotes * 2 + (b.views ?? 0) * 0.08 + (b.boostScore ?? 0) * 4 + (b.isBoosted ? 600 : 0)))) +
+                  (followedSet.has(b.authorId) ? 240 : 0) +
+                  (b.isUserPost ? 120 : 0);
+                return scoreB - scoreA;
+              });
             }
             return merged;
           }
@@ -357,7 +405,11 @@ export default function App() {
           sort: filterState.sort,
           q: filterState.q,
         });
-        const res = await fetch(`/api/feed/posts?${params.toString()}`);
+        const headers: Record<string, string> = {};
+        if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+        const res = await fetch(`/api/feed/posts?${params.toString()}`, { headers });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as FeedPostsPageResponse;
         if (seq !== feedRequestSeqRef.current) return;
@@ -414,6 +466,11 @@ export default function App() {
     [authToken]
   );
 
+  const effectiveAdminToken =
+    adminToken || (currentChef && isBootstrappedAdminEmail(currentChef.email) ? authToken : null);
+  const effectiveAdminEmail =
+    adminEmail || (currentChef && isBootstrappedAdminEmail(currentChef.email) ? currentChef.email : null);
+
   const fetchAdminDatabase = useCallback(
     async (opts?: {
       tokenOverride?: string;
@@ -421,7 +478,7 @@ export default function App() {
       q?: string;
       scope?: 'registered' | 'all';
     }) => {
-      const activeToken = opts?.tokenOverride || adminToken;
+      const activeToken = opts?.tokenOverride || effectiveAdminToken;
       if (!activeToken) return;
       const page = opts?.page ?? adminPage;
       const q = opts?.q ?? adminSearch;
@@ -456,7 +513,7 @@ export default function App() {
         setAdminLoading(false);
       }
     },
-    [adminToken, adminPage, adminSearch, adminScope]
+    [effectiveAdminToken, adminPage, adminSearch, adminScope]
   );
 
   const lastAutoSyncRef = useRef<number>(0);
@@ -491,18 +548,47 @@ export default function App() {
   }, [fetchLiveJobsCache, fetchExternalFeedsCache]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (adminToken && activeSection === 'admin') {
-      fetchAdminDatabase({ tokenOverride: adminToken, page: adminPage, q: adminSearch, scope: adminScope });
+    if (effectiveAdminToken && activeSection === 'admin') {
+      fetchAdminDatabase({ tokenOverride: effectiveAdminToken, page: adminPage, q: adminSearch, scope: adminScope });
     }
-  }, [adminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
+  }, [effectiveAdminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
-  // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, and Chefest Books when opening those sections
+  // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, Chefest Books, and Live Instagram Chef Reels when opening those sections
   const autoSyncedSectionRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
-    if (activeSection !== 'media' && activeSection !== 'recipes' && activeSection !== 'books') {
+    if (
+      (activeSection === 'feed' || activeSection === 'media') &&
+      (externalFeeds.reels?.length || 0) === 0 &&
+      !autoSyncedSectionRef.current['reels-inline'] &&
+      syncingExternalKind !== 'reels'
+    ) {
+      autoSyncedSectionRef.current['reels-inline'] = true;
+      void handleSyncExternalFeed('reels');
+    }
+
+    if (
+      activeSection !== 'media' &&
+      activeSection !== 'recipes' &&
+      activeSection !== 'books' &&
+      activeSection !== 'reels'
+    ) {
       return;
     }
     const kind = activeSection;
+    if (kind === 'reels') {
+      const lastMs = externalFeeds.meta.reels?.lastSyncedAt
+        ? Date.parse(externalFeeds.meta.reels.lastSyncedAt)
+        : 0;
+      const reelsStale = !Number.isFinite(lastMs) || Date.now() - lastMs > 3 * 60 * 1000;
+      if (((externalFeeds.reels?.length || 0) < 6 || reelsStale) && syncingExternalKind !== 'reels') {
+        void handleSyncExternalFeed('reels');
+      }
+      const reelIntervalId = window.setInterval(() => {
+        void handleSyncExternalFeed('reels');
+      }, 3 * 60 * 1000);
+      return () => window.clearInterval(reelIntervalId);
+    }
+
     const needsFreshBatch =
       !externalFeeds.meta[kind].lastSyncedAt || externalFeeds[kind].length < 20;
     if (
@@ -568,6 +654,78 @@ export default function App() {
   ];
   const displayJobs: CulinaryJob[] = combinedJobs.length > 0 ? combinedJobs : jobs;
 
+  const hydrateFollowsAndUserPosts = useCallback(async (token: string) => {
+    try {
+      const [followsRes, uploadsRes] = await Promise.all([
+        fetch('/api/chefs/follows', {
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => null),
+        fetch('/api/feed/user-uploads').catch(() => null),
+      ]);
+
+      if (followsRes?.ok) {
+        const followData = (await followsRes.json()) as {
+          followingIds?: string[];
+          followersCount?: number;
+          followingCount?: number;
+        };
+        if (Array.isArray(followData.followingIds)) {
+          setFollowingIds(followData.followingIds);
+        }
+        if (
+          typeof followData.followersCount === 'number' ||
+          typeof followData.followingCount === 'number'
+        ) {
+          setCurrentChef((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  followersCount: followData.followersCount ?? prev.followersCount,
+                  followingCount: followData.followingCount ?? prev.followingCount,
+                }
+              : prev
+          );
+        }
+      }
+
+      if (uploadsRes?.ok) {
+        const uploadData = (await uploadsRes.json()) as { posts?: CommunityPost[] };
+        if (Array.isArray(uploadData.posts) && uploadData.posts.length > 0) {
+          const serverUploads = uploadData.posts;
+          setUserPosts((prev) => {
+            const byId = new Map<string, CommunityPost>();
+            for (const p of prev) byId.set(p.id, p);
+            for (const p of serverUploads) {
+              const existing = byId.get(p.id);
+              if (!existing) {
+                byId.set(p.id, { ...p, isUserPost: true });
+              } else {
+                byId.set(p.id, {
+                  ...existing,
+                  ...p,
+                  image: p.image || existing.image,
+                  authorAvatar: existing.authorAvatar || p.authorAvatar,
+                  likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
+                  views: Math.max(p.views ?? 0, existing.views ?? 0),
+                  boostScore: Math.max(p.boostScore ?? 0, existing.boostScore ?? 0),
+                  isBoosted: Boolean(p.isBoosted || existing.isBoosted),
+                  comments:
+                    (p.comments?.length || 0) >= (existing.comments?.length || 0)
+                      ? p.comments
+                      : existing.comments,
+                  isUserPost: true,
+                });
+              }
+            }
+            return Array.from(byId.values());
+          });
+        }
+      }
+    } catch {
+      // keep local state if hydration endpoint unavailable
+    }
+  }, [setUserPosts]);
+
   const handleAuthenticated = useCallback(
     (payload: {
       token: string;
@@ -588,9 +746,11 @@ export default function App() {
       setSelectedChefId(null);
       setRestoringSession(false);
       fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
+      void hydrateFollowsAndUserPosts(payload.token);
+      fetchCommunityFeedPage(1, feedFilter, false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [fetchChefsDirectory]
+    [fetchChefsDirectory, hydrateFollowsAndUserPosts, fetchCommunityFeedPage, feedFilter]
   );
 
   const handleAuthenticatedRef = useRef(handleAuthenticated);
@@ -631,7 +791,7 @@ export default function App() {
     };
   }, []);
 
-  // Permanent Cloud Firestore sync & rehydration so real chefs & chef posts survive backend restarts/redeploys
+  // Permanent Cloud Firestore sync & rehydration so real chefs, locked portraits, follows, & chef posts survive restarts
   useEffect(() => {
     if (!currentChef || !authToken) return;
     let cancelled = false;
@@ -640,7 +800,7 @@ export default function App() {
       if (!auth.currentUser) return;
 
       if (currentChef.profileCompleted !== false) {
-        saveChefProfileToFirestore(currentChef).catch(() => {});
+        await saveChefProfileToFirestore(currentChef).catch(() => {});
       }
 
       try {
@@ -651,6 +811,9 @@ export default function App() {
           : await fetchRealChefsFromFirestore();
 
         if (!cancelled && cloudChefs.length > 0) {
+          const isCustomPortrait = (src?: string) =>
+            Boolean(src && (src.startsWith('data:image/') || src.startsWith('/api/')));
+
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
             for (const c of prev) byKey.set(c.id, c);
@@ -659,8 +822,14 @@ export default function App() {
               if (!existing) {
                 byKey.set(c.id, c);
               } else {
+                const keepExistingAvatar =
+                  Boolean(existing.avatarLocked) ||
+                  isCustomPortrait(existing.avatar) ||
+                  (!c.avatarLocked && !isCustomPortrait(c.avatar));
                 byKey.set(c.id, {
                   ...existing,
+                  avatar: keepExistingAvatar ? existing.avatar : c.avatar,
+                  avatarLocked: Boolean(existing.avatarLocked || c.avatarLocked),
                   email: existing.email || c.email,
                   phone: existing.phone || c.phone,
                 });
@@ -671,17 +840,33 @@ export default function App() {
             return merged;
           });
 
+          const myCloudMatch = cloudChefs.find(
+            (c) =>
+              c.id === currentChef.id ||
+              (currentChef.email && c.email?.toLowerCase() === currentChef.email.toLowerCase())
+          );
+          if (
+            myCloudMatch &&
+            (myCloudMatch.avatarLocked || isCustomPortrait(myCloudMatch.avatar)) &&
+            !currentChef.avatarLocked &&
+            !isCustomPortrait(currentChef.avatar)
+          ) {
+            setCurrentChef((prev) =>
+              prev ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true } : prev
+            );
+          }
+
           const syncRes = await fetch('/api/chefs/sync-cloud', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${adminToken || authToken}`,
+              Authorization: `Bearer ${effectiveAdminToken || authToken}`,
             },
             body: JSON.stringify({ chefs: cloudChefs }),
           }).catch(() => null);
 
-          if (!cancelled && syncRes?.ok && adminToken) {
-            void fetchAdminDatabase({ tokenOverride: adminToken });
+          if (!cancelled && syncRes?.ok && effectiveAdminToken) {
+            void fetchAdminDatabase({ tokenOverride: effectiveAdminToken });
           }
         }
       } catch {
@@ -689,29 +874,72 @@ export default function App() {
       }
 
       try {
+        const cloudFollowing = await fetchFollowedChefIdsFromFirestore();
+        if (!cancelled && cloudFollowing.length > 0) {
+          setFollowingIds((prev) => Array.from(new Set([...prev, ...cloudFollowing])));
+        }
+      } catch {
+        // ignore follow sync error
+      }
+
+      try {
         const cloudPosts = await fetchUserPostsFromFirestore();
         if (!cancelled && cloudPosts.length > 0) {
+          // Repair any Firestore doc whose image was previously stripped if our server/local copy still has it
+          for (const localPost of userPostsRef.current) {
+            const match = cloudPosts.find((cp) => cp.id === localPost.id);
+            if (localPost.image && (!match || !match.image)) {
+              void syncRecoveredPostMediaToFirestore(localPost);
+            }
+          }
+
           setUserPosts((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            const additions = cloudPosts.filter((p) => !seen.has(p.id));
-            return additions.length > 0 ? [...prev, ...additions] : prev;
+            const byId = new Map<string, CommunityPost>();
+            for (const p of prev) byId.set(p.id, p);
+            for (const cp of cloudPosts) {
+              const existing = byId.get(cp.id);
+              if (!existing) {
+                byId.set(cp.id, cp);
+              } else {
+                byId.set(cp.id, {
+                  ...cp,
+                  ...existing,
+                  image: existing.image || cp.image,
+                  likes: Math.max(cp.likes ?? 0, existing.likes ?? 0),
+                  views: Math.max(cp.views ?? 0, existing.views ?? 0),
+                  boostScore: Math.max(cp.boostScore ?? 0, existing.boostScore ?? 0),
+                  isBoosted: Boolean(cp.isBoosted || existing.isBoosted),
+                });
+              }
+            }
+            return Array.from(byId.values());
           });
+
           setCommunityFeedPosts((prev) => {
-            const seen = new Set<string>();
-            const next: CommunityPost[] = [];
+            const byId = new Map<string, CommunityPost>();
             for (const p of [...userPostsRef.current, ...cloudPosts]) {
-              if (!seen.has(p.id)) {
-                seen.add(p.id);
-                next.push({ ...p, isUserPost: true });
+              const existing = byId.get(p.id);
+              if (!existing) {
+                byId.set(p.id, { ...p, isUserPost: true });
+              } else {
+                byId.set(p.id, {
+                  ...existing,
+                  ...p,
+                  image: existing.image || p.image,
+                  likes: Math.max(existing.likes ?? 0, p.likes ?? 0),
+                  views: Math.max(existing.views ?? 0, p.views ?? 0),
+                  boostScore: Math.max(existing.boostScore ?? 0, p.boostScore ?? 0),
+                  isBoosted: Boolean(existing.isBoosted || p.isBoosted),
+                  isUserPost: true,
+                });
               }
             }
             for (const p of prev) {
-              if (!seen.has(p.id)) {
-                seen.add(p.id);
-                next.push(p);
+              if (!byId.has(p.id)) {
+                byId.set(p.id, p);
               }
             }
-            return next;
+            return Array.from(byId.values());
           });
         }
       } catch {
@@ -729,7 +957,7 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [currentChef, authToken, adminToken, fetchAdminDatabase, setUserPosts]);
+  }, [currentChef, authToken, effectiveAdminToken, fetchAdminDatabase, setUserPosts]);
 
   const handleLogout = async () => {
     setAuthToken(null);
@@ -737,6 +965,7 @@ export default function App() {
     setAdminToken(null);
     setAdminEmail(null);
     setAdminChefs([]);
+    setFollowingIds([]);
     setSelectedChefId(null);
     setActiveSection('feed');
     try {
@@ -763,6 +992,35 @@ export default function App() {
     setAdminChefs([]);
   };
 
+  const handleViewPost = useCallback(
+    (postId: string) => {
+      if (!postId || viewedPostsSessionRef.current.has(postId)) return;
+      viewedPostsSessionRef.current.add(postId);
+      const applyView = (list: CommunityPost[]) =>
+        list.map((p) => (p.id === postId ? { ...p, views: (p.views ?? 12) + 1 } : p));
+      setUserPosts(applyView);
+      setCommunityFeedPosts(applyView);
+      setExternalFeeds((prev) => ({
+        ...prev,
+        media: applyView(prev.media),
+        recipes: applyView(prev.recipes),
+        books: applyView(prev.books),
+        reels: applyView(prev.reels || []),
+      }));
+      if (authTokenRef.current) {
+        void fetch(`/api/feed/posts/${encodeURIComponent(postId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authTokenRef.current}`,
+          },
+          body: JSON.stringify({ action: 'view' }),
+        }).catch(() => {});
+      }
+    },
+    [setUserPosts]
+  );
+
   if (restoringSession && (!currentChef || !authToken)) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6">
@@ -781,7 +1039,7 @@ export default function App() {
   const selectedChef =
     (activeSection === 'admin' ? adminChefs : chefs).find((c) => c.id === selectedChefId) ||
     chefs.find((c) => c.id === selectedChefId) ||
-    null;
+    (selectedChefId === currentChef.id ? currentChef : null);
   const unreadMessagesCount = threads.filter((t) => t.unread).length;
 
   // User-uploaded media/recipes/books stay separate from 500 community feed posts so Instagram/Allrecipes/Chefest extractors stay active when empty
@@ -791,6 +1049,25 @@ export default function App() {
   const handleNavigate = (section: NavSection) => {
     setSelectedChefId(null);
     setActiveSection(section);
+  };
+
+  const syncChefAvatarEverywhere = (updatedChef: Chef) => {
+    if (!updatedChef.avatar) return;
+    const patchAuthor = (list: CommunityPost[]) =>
+      list.map((p) =>
+        p.authorId === updatedChef.id
+          ? { ...p, authorAvatar: updatedChef.avatar, authorName: updatedChef.name }
+          : p
+      );
+    setUserPosts(patchAuthor);
+    setCommunityFeedPosts(patchAuthor);
+    setStories((prev) =>
+      prev.map((s) =>
+        s.chefId === updatedChef.id
+          ? { ...s, chefAvatar: updatedChef.avatar, chefName: updatedChef.name }
+          : s
+      )
+    );
   };
 
   const handleSelectChefProfile = (chef: Chef | null) => {
@@ -825,9 +1102,7 @@ export default function App() {
     setFeedTotalAll((prev) => prev + 1);
     setFeedTotalFiltered((prev) => prev + 1);
 
-    // Permanently save chef post in Cloud Firestore so it survives backend restarts and always appears #1
-    saveUserPostToFirestore(stampedPost).catch(() => {});
-
+    let persistedPost = stampedPost;
     if (authToken) {
       try {
         const res = await fetch('/api/feed/posts', {
@@ -839,12 +1114,21 @@ export default function App() {
           body: JSON.stringify(stampedPost),
         });
         if (res.ok) {
+          const data = (await res.json()) as { post?: CommunityPost };
+          if (data.post) {
+            persistedPost = { ...data.post, isUserPost: true };
+            setUserPosts((prev) => [persistedPost, ...prev.filter((p) => p.id !== persistedPost.id)]);
+            setCommunityFeedPosts((prev) => [persistedPost, ...prev.filter((p) => p.id !== persistedPost.id)]);
+          }
           fetchCommunityFeedPage(1, resetFilter, false);
         }
       } catch {
-        // local optimistic state & Firestore write remain
+        // local optimistic state remains
       }
     }
+
+    // Permanently save chef post (with compact URL or compressed image) in Cloud Firestore
+    saveUserPostToFirestore(persistedPost).catch(() => {});
   };
 
   const handleCreateStory = (story: ChefStory) => {
@@ -873,6 +1157,7 @@ export default function App() {
       media: transform(prev.media),
       recipes: transform(prev.recipes),
       books: transform(prev.books),
+      reels: transform(prev.reels || []),
     }));
   };
 
@@ -926,6 +1211,91 @@ export default function App() {
     setCommunityFeedPosts(applyComment);
     mutateExternalFeeds(applyComment);
     syncPostMutation(postId, { action: 'comment', text });
+  };
+
+  const handleToggleFollowChef = async (targetChef: Chef) => {
+    if (!currentChef || targetChef.id === currentChef.id) return;
+    const currentlyFollowing = followingIds.includes(targetChef.id);
+    const nextFollowing = !currentlyFollowing;
+    const followerDelta = nextFollowing ? 1 : -1;
+
+    setFollowingIds((prev) =>
+      nextFollowing
+        ? Array.from(new Set([...prev, targetChef.id]))
+        : prev.filter((id) => id !== targetChef.id)
+    );
+    setChefs((prev) =>
+      prev.map((c) =>
+        c.id === targetChef.id
+          ? { ...c, followersCount: Math.max(0, (c.followersCount ?? 0) + followerDelta) }
+          : c.id === currentChef.id
+          ? { ...c, followingCount: Math.max(0, (c.followingCount ?? 0) + followerDelta) }
+          : c
+      )
+    );
+    setCurrentChef((prev) =>
+      prev
+        ? { ...prev, followingCount: Math.max(0, (prev.followingCount ?? 0) + followerDelta) }
+        : prev
+    );
+
+    void saveChefFollowToFirestore(targetChef.id, nextFollowing);
+
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/chefs/${encodeURIComponent(targetChef.id)}/follow`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            followingIds?: string[];
+            followersCount?: number;
+            myFollowingCount?: number;
+          };
+          if (Array.isArray(data.followingIds)) {
+            setFollowingIds(data.followingIds);
+          }
+          if (typeof data.followersCount === 'number') {
+            setChefs((prev) =>
+              prev.map((c) =>
+                c.id === targetChef.id ? { ...c, followersCount: data.followersCount } : c
+              )
+            );
+          }
+          if (typeof data.myFollowingCount === 'number') {
+            setCurrentChef((prev) =>
+              prev ? { ...prev, followingCount: data.myFollowingCount } : prev
+            );
+          }
+        }
+      } catch {
+        // optimistic UI & Firestore sync remain
+      }
+    }
+  };
+
+  const handlePostBoosted = (updatedPost: CommunityPost) => {
+    const patchList = (list: CommunityPost[]) =>
+      list.map((p) => (p.id === updatedPost.id ? { ...p, ...updatedPost } : p));
+    setUserPosts(patchList);
+    setCommunityFeedPosts(patchList);
+    mutateExternalFeeds(patchList);
+    void saveUserPostToFirestore(updatedPost).catch(() => {});
+  };
+
+  const handleBulkBoosted = () => {
+    fetchCommunityFeedPage(1, feedFilter, false);
+    void fetchExternalFeedsCache();
+  };
+
+  const handleFollowersBoosted = (updatedChefs: Chef[]) => {
+    if (updatedChefs.length === 0) return;
+    const byId = new Map(updatedChefs.map((c) => [c.id, c]));
+    setChefs((prev) => prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c)));
   };
 
   const handleCreateCommunity = (group: CommunityGroup) => {
@@ -1038,11 +1408,11 @@ export default function App() {
   };
 
   const handleToggleChefVerified = async (chefId: string) => {
-    if (!adminToken) return;
+    if (!effectiveAdminToken) return;
     try {
       const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/verify`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: { Authorization: `Bearer ${effectiveAdminToken}` },
       });
       if (res.ok) {
         const data = await res.json();
@@ -1082,16 +1452,26 @@ export default function App() {
           handleNavigate('feed');
           setCreateGroupSignal((prev) => prev + 1);
         }}
+        onOpenCreatePost={() => {
+          handleNavigate('feed');
+          setCreatePostSignal((prev) => prev + 1);
+        }}
+        canAccessAdmin={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
+        onOpenAdminPanel={() => handleNavigate('admin')}
       />
 
-      <div className="flex-1">
+      <div className={`flex-1 ${activeSection === 'reels' ? 'pb-14 lg:pb-0' : 'pb-16 lg:pb-0'}`}>
         {activeSection === 'feed' && (
           <FeedView
             currentChef={currentChef}
             chefs={chefs}
+            followingIds={followingIds}
+            onToggleFollowChef={handleToggleFollowChef}
+            onViewPost={handleViewPost}
             communities={communities}
             stories={stories}
             posts={activeCommunityPosts}
+            reels={externalFeeds.reels || []}
             totalAllPosts={feedTotalAll}
             totalFilteredPosts={feedTotalFiltered}
             hasMorePosts={feedHasMore}
@@ -1117,6 +1497,20 @@ export default function App() {
             onCreateCommunity={handleCreateCommunity}
             onToggleJoinCommunity={handleToggleJoinCommunity}
             openCreateGroupSignal={createGroupSignal}
+            openCreatePostSignal={createPostSignal}
+          />
+        )}
+
+        {activeSection === 'reels' && (
+          <ReelsView
+            currentChef={currentChef}
+            reels={externalFeeds.reels || []}
+            reelsMeta={externalFeeds.meta.reels}
+            isSyncing={syncingExternalKind === 'reels'}
+            onSyncReels={() => void handleSyncExternalFeed('reels')}
+            onToggleLikePost={handleToggleLikePost}
+            onToggleSavePost={handleToggleSavePost}
+            onAddComment={handleAddComment}
           />
         )}
 
@@ -1126,9 +1520,15 @@ export default function App() {
             chefs={chefs}
             posts={userPosts}
             externalMedia={externalFeeds.media}
+            externalVideos={externalFeeds.videos || []}
+            reels={externalFeeds.reels || []}
             externalMeta={externalFeeds.meta.media}
+            reelsMeta={externalFeeds.meta.reels}
             isSyncingExternal={syncingExternalKind === 'media'}
+            isSyncingReels={syncingExternalKind === 'reels'}
             onSyncExternal={() => handleSyncExternalFeed('media')}
+            onSyncReels={() => void handleSyncExternalFeed('reels')}
+            onOpenFullReels={() => handleNavigate('reels')}
             onCreatePost={handleCreatePost}
             onVotePost={handleVotePost}
             onToggleLikePost={handleToggleLikePost}
@@ -1178,7 +1578,11 @@ export default function App() {
 
         {activeSection === 'chefs' && (
           <ChefsView
+            currentChef={currentChef}
+            authToken={authToken}
             chefs={chefs}
+            followingIds={followingIds}
+            onToggleFollowChef={handleToggleFollowChef}
             totalChefsCount={totalChefsCount}
             chefsPage={chefsPage}
             chefsHasMore={chefsHasMore}
@@ -1190,6 +1594,27 @@ export default function App() {
             selectedChef={selectedChef}
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}
+            onProfileUpdated={(payload) => {
+              setAuthToken(payload.token);
+              setCurrentChef(payload.chef);
+              syncChefAvatarEverywhere(payload.chef);
+              if (payload.chefs.length > 0) {
+                setChefs(payload.chefs);
+              } else {
+                setChefs((prev) => {
+                  const exists = prev.some((c) => c.id === payload.chef.id);
+                  return exists
+                    ? prev.map((c) => (c.id === payload.chef.id ? payload.chef : c))
+                    : [payload.chef, ...prev];
+                });
+              }
+              if (typeof payload.totalChefsCapacity === 'number') {
+                setTotalChefsCount(payload.totalChefsCapacity);
+              }
+              if (payload.chef.profileCompleted !== false) {
+                void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(() => {});
+              }
+            }}
             showRegisterModal={showRegisterModal}
             onSetShowRegisterModal={setShowRegisterModal}
             onRegisterChef={handleRegisterChefInDb}
@@ -1210,8 +1635,8 @@ export default function App() {
 
         {activeSection === 'admin' && (
           <AdminRegistryView
-            adminToken={adminToken}
-            adminEmail={adminEmail}
+            adminToken={effectiveAdminToken}
+            adminEmail={effectiveAdminEmail}
             chefs={adminChefs}
             totalChefsCount={adminTotalCount}
             registeredChefsCount={adminRegisteredCount}
@@ -1230,11 +1655,14 @@ export default function App() {
             onRefreshDatabase={() => fetchAdminDatabase()}
             onToggleChefVerified={handleToggleChefVerified}
             onSelectChef={handleSelectChefProfile}
+            onPostBoosted={handlePostBoosted}
+            onBulkBoosted={handleBulkBoosted}
+            onFollowersBoosted={handleFollowersBoosted}
           />
         )}
       </div>
 
-      <footer className="bg-white border-t border-slate-200 py-6">
+      <footer className="hidden lg:block bg-white border-t border-slate-200 py-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <p className="font-medium text-slate-700">
             Chefsbook · Global Networking Platform for Chefs Worldwide
@@ -1242,6 +1670,9 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-5">
             <button type="button" onClick={() => handleNavigate('feed')} className="hover:text-slate-900 cursor-pointer">
               Feed
+            </button>
+            <button type="button" onClick={() => handleNavigate('reels')} className="hover:text-slate-900 cursor-pointer">
+              Reels
             </button>
             <button type="button" onClick={() => handleNavigate('media')} className="hover:text-slate-900 cursor-pointer">
               Photos &amp; Videos
@@ -1272,12 +1703,14 @@ export default function App() {
           onCompleted={(payload) => {
             setAuthToken(payload.token);
             setCurrentChef(payload.chef);
+            syncChefAvatarEverywhere(payload.chef);
             if (payload.chefs.length > 0) {
               setChefs(payload.chefs);
             }
             if (typeof payload.totalChefsCapacity === 'number') {
               setTotalChefsCount(payload.totalChefsCapacity);
             }
+            void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(() => {});
           }}
           onSignOut={handleLogout}
         />

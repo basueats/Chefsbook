@@ -3,12 +3,16 @@ import {
   BookOpen,
   Briefcase,
   ChefHat,
+  Clapperboard,
   Home,
   Images,
   LogOut,
   Menu,
   MessageCircle,
   Plus,
+  PlusSquare,
+  Search,
+  ShieldCheck,
   User,
   Users,
   X,
@@ -31,10 +35,14 @@ interface PublicHeaderProps {
   onSelectCommunity: (communityId: string) => void;
   onToggleJoinCommunity: (groupId: string) => void;
   onOpenCreateCommunity: () => void;
+  onOpenCreatePost?: () => void;
+  canAccessAdmin?: boolean;
+  onOpenAdminPanel?: () => void;
 }
 
 const NAV_ITEMS: { id: NavSection; label: string }[] = [
   { id: 'feed', label: 'Feed' },
+  { id: 'reels', label: 'Reels' },
   { id: 'media', label: 'Photos & Videos' },
   { id: 'recipes', label: 'Recipes' },
   { id: 'books', label: 'Books' },
@@ -57,6 +65,9 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
   onSelectCommunity,
   onToggleJoinCommunity,
   onOpenCreateCommunity,
+  onOpenCreatePost,
+  canAccessAdmin = false,
+  onOpenAdminPanel,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -96,15 +107,25 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const isMobileReelsDark = activeSection === 'reels';
+
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-6">
+      <header
+        className={`sticky top-0 z-40 backdrop-blur-md border-b transition-colors ${
+          isMobileReelsDark
+            ? 'bg-black/95 border-slate-800 text-white lg:bg-white/95 lg:border-slate-200 lg:text-slate-900'
+            : 'bg-white/95 border-slate-200 text-slate-900'
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-12 lg:h-16 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Brand */}
           <button
             type="button"
             onClick={() => go('feed')}
-            className="font-editorial text-xl font-semibold tracking-tight text-slate-900 hover:text-[#E86F24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className={`font-editorial text-xl font-semibold tracking-tight hover:text-[#E86F24] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isMobileReelsDark ? 'text-white lg:text-slate-900' : 'text-slate-900'
+            }`}
           >
             Chefsbook
           </button>
@@ -130,20 +151,75 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
             })}
           </nav>
 
-          {/* Zone 3: Messages, Admin, Logged-in Chef Account & Mobile/Tablet Side Hamburger */}
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {/* Zone 3A: Mobile Instagram Top Actions (< lg) */}
+          <div className="flex lg:hidden items-center gap-0.5 shrink-0">
+            {onOpenCreatePost && (
+              <button
+                type="button"
+                onClick={onOpenCreatePost}
+                aria-label="Create new post"
+                className={`inline-flex items-center justify-center w-11 h-11 rounded-lg cursor-pointer ${
+                  isMobileReelsDark
+                    ? 'text-white hover:bg-white/10'
+                    : 'text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <PlusSquare className="w-[22px] h-[22px]" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => go('messages')}
+              aria-label="Direct Messages"
+              className={`relative inline-flex items-center justify-center w-11 h-11 rounded-lg cursor-pointer ${
+                activeSection === 'messages'
+                  ? 'text-[#E86F24]'
+                  : isMobileReelsDark
+                  ? 'text-white hover:bg-white/10'
+                  : 'text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <MessageCircle className="w-[22px] h-[22px]" />
+              {unreadMessagesCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              aria-label={drawerOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={drawerOpen}
+              onClick={() => {
+                setAccountMenuOpen(false);
+                setDrawerOpen((prev) => !prev);
+              }}
+              className={`inline-flex items-center justify-center w-11 h-11 rounded-lg cursor-pointer shrink-0 ${
+                isMobileReelsDark
+                  ? 'text-white hover:bg-white/10'
+                  : 'text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              {drawerOpen ? <X className="w-5 h-5" /> : <Menu className="w-[22px] h-[22px]" />}
+            </button>
+          </div>
+
+          {/* Zone 3B: Desktop Messages & Account Menu (>= lg) */}
+          <div className="hidden lg:flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => go('messages')}
               aria-label="Private Messages"
-              className={`relative inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`relative inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeSection === 'messages'
                   ? 'bg-emerald-700 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
               <MessageCircle className="w-4 h-4" />
-              <span className="hidden sm:inline">Messages</span>
+              <span>Messages</span>
               {unreadMessagesCount > 0 && (
                 <span
                   className={`font-mono text-[11px] tabular-nums ${
@@ -159,7 +235,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((prev) => !prev)}
-                className="flex items-center gap-2 min-h-[40px] pl-1.5 pr-2 sm:pr-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-2 min-h-[40px] pl-1.5 pr-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
                 aria-label="Chef Account Menu"
               >
                 <ResilientImage
@@ -167,7 +243,7 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                   alt={currentChef.name}
                   className="w-7 h-7 rounded-full object-cover object-top"
                 />
-                <span className="hidden md:inline text-xs font-semibold text-slate-900 max-w-[110px] truncate">
+                <span className="text-xs font-semibold text-slate-900 max-w-[110px] truncate">
                   {currentChef.name.split(' ')[0]}
                 </span>
               </button>
@@ -193,6 +269,19 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                     <User className="w-3.5 h-3.5 text-slate-500" />
                     My Chef Profile
                   </button>
+                  {canAccessAdmin && onOpenAdminPanel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenAdminPanel();
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-xs font-semibold text-[#C85814] hover:bg-orange-50/70 flex items-center gap-2 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#E86F24]" />
+                      Admin Boost &amp; Algorithm
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -207,22 +296,124 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              aria-label={drawerOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              aria-expanded={drawerOpen}
-              onClick={() => {
-                setAccountMenuOpen(false);
-                setDrawerOpen((prev) => !prev);
-              }}
-              className="lg:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
-            >
-              {drawerOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
           </div>
         </div>
       </header>
+
+      {/* Fixed Instagram-Style Mobile Bottom Navigation Bar (< lg, 56px height) */}
+      <nav
+        aria-label="Mobile Instagram Navigation"
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t grid grid-cols-5 items-center backdrop-blur-md transition-colors ${
+          isMobileReelsDark
+            ? 'bg-black/95 border-slate-800 text-white'
+            : 'bg-white/95 border-slate-200 text-slate-900'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => go('feed')}
+          aria-label="Home Feed"
+          className="flex flex-col items-center justify-center min-h-[48px] cursor-pointer"
+        >
+          <Home
+            className={`w-6 h-6 ${
+              activeSection === 'feed'
+                ? isMobileReelsDark
+                  ? 'text-white stroke-[2.5]'
+                  : 'text-slate-950 stroke-[2.5]'
+                : isMobileReelsDark
+                ? 'text-slate-400'
+                : 'text-slate-500'
+            }`}
+          />
+          <span className="sr-only">Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => go('media')}
+          aria-label="Explore Photos and Videos"
+          className="flex flex-col items-center justify-center min-h-[48px] cursor-pointer"
+        >
+          <Search
+            className={`w-6 h-6 ${
+              activeSection === 'media'
+                ? isMobileReelsDark
+                  ? 'text-white stroke-[2.5]'
+                  : 'text-slate-950 stroke-[2.5]'
+                : isMobileReelsDark
+                ? 'text-slate-400'
+                : 'text-slate-500'
+            }`}
+          />
+          <span className="sr-only">Explore</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenCreatePost) {
+              onOpenCreatePost();
+            } else {
+              go('feed');
+            }
+          }}
+          aria-label="Create Post"
+          className="flex flex-col items-center justify-center min-h-[48px] cursor-pointer"
+        >
+          <PlusSquare
+            className={`w-6 h-6 ${
+              isMobileReelsDark ? 'text-white' : 'text-slate-900'
+            }`}
+          />
+          <span className="sr-only">Create</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => go('reels')}
+          aria-label="Chef Reels"
+          className="flex flex-col items-center justify-center min-h-[48px] cursor-pointer"
+        >
+          <Clapperboard
+            className={`w-6 h-6 ${
+              activeSection === 'reels'
+                ? 'text-[#E86F24] stroke-[2.5]'
+                : isMobileReelsDark
+                ? 'text-slate-400'
+                : 'text-slate-500'
+            }`}
+          />
+          <span className="sr-only">Reels</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setDrawerOpen(false);
+            onViewMyProfile();
+          }}
+          aria-label="My Profile"
+          className="flex flex-col items-center justify-center min-h-[48px] cursor-pointer"
+        >
+          <span
+            className={`w-7 h-7 rounded-full p-[1.5px] ${
+              activeSection === 'chefs'
+                ? isMobileReelsDark
+                  ? 'ring-2 ring-white'
+                  : 'ring-2 ring-slate-950'
+                : 'ring-1 ring-slate-300'
+            }`}
+          >
+            <ResilientImage
+              src={currentChef.avatar}
+              alt={currentChef.name}
+              className="w-full h-full rounded-full object-cover object-top"
+            />
+          </span>
+          <span className="sr-only">Profile</span>
+        </button>
+      </nav>
 
       {/* Mobile & Tablet Slide-Out Side Hamburger Drawer (Navigation Menu + Your Chef Communities) */}
       <div
@@ -289,6 +480,17 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
               >
                 <Home className="w-4 h-4 text-[#E86F24] shrink-0" />
                 <span>Chef Feed Overview</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => go('reels')}
+                className={`w-full min-h-[44px] flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm font-medium cursor-pointer ${
+                  activeSection === 'reels' ? 'bg-slate-100 text-slate-900' : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <Clapperboard className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <span>Chef Reels</span>
               </button>
 
               <button
@@ -440,7 +642,20 @@ export const PublicHeader: React.FC<PublicHeaderProps> = ({
           </div>
 
           {/* Drawer Footer */}
-          <div className="p-3.5 bg-white border-t border-slate-200 shrink-0">
+          <div className="p-3.5 bg-white border-t border-slate-200 shrink-0 space-y-2">
+            {canAccessAdmin && onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  onOpenAdminPanel();
+                }}
+                className="w-full min-h-[42px] py-2 px-3 text-xs font-semibold text-[#C85814] bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
+                Admin Boost &amp; Algorithm
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
