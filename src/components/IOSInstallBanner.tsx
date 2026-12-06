@@ -13,6 +13,7 @@ interface IOSInstallBannerProps {
   externalGuideOpen?: boolean;
   onExternalGuideClose?: () => void;
   notificationPermission?: BrowserNotificationPermission;
+  pushSubscribed?: boolean;
   supportsPush?: boolean;
   onEnableLockScreenAlerts?: () => Promise<{
     permission: BrowserNotificationPermission;
@@ -25,6 +26,7 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
   externalGuideOpen = false,
   onExternalGuideClose,
   notificationPermission = 'default',
+  pushSubscribed = false,
   supportsPush = false,
   onEnableLockScreenAlerts,
 }) => {
@@ -52,7 +54,8 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
   const showLockScreenPrompt =
     hasMobileBottomNav &&
     supportsPush &&
-    notificationPermission === 'default' &&
+    (notificationPermission === 'default' ||
+      (notificationPermission === 'granted' && !pushSubscribed)) &&
     Boolean(onEnableLockScreenAlerts) &&
     (!isIos || isInstalled);
 

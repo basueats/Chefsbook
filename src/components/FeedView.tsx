@@ -28,8 +28,6 @@ import {
   UserPlus,
   Users,
   Video,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -50,6 +48,31 @@ function safeExternalUrl(raw: string): string | undefined {
   try {
     const parsed = new URL(raw.trim());
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeAllowedEmbedUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+    if ((host === 'www.linkedin.com' || host === 'linkedin.com') && path.startsWith('/embed/')) {
+      return parsed.href;
+    }
+    if ((host === 'www.instagram.com' || host === 'instagram.com') && path.includes('/embed')) {
+      return parsed.href;
+    }
+    if (
+      (host === 'www.youtube.com' || host === 'www.youtube-nocookie.com') &&
+      path.startsWith('/embed/')
+    ) {
+      return parsed.href;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -125,6 +148,9 @@ interface FeedViewProps {
   openCreateGroupSignal?: number;
   openCreatePostSignal?: number;
   reels?: CommunityPost[];
+  pendingNewPostsCount?: number;
+  onRefreshFeedNow?: () => void;
+  isRefreshingFeed?: boolean;
 }
 
 export const FeedView: React.FC<FeedViewProps> = ({
@@ -162,15 +188,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
   openCreateGroupSignal,
   openCreatePostSignal,
   reels = [],
+  pendingNewPostsCount = 0,
+  onRefreshFeedNow,
+  isRefreshingFeed = false,
 }) => {
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [playingEmbedIds, setPlayingEmbedIds] = useState<Record<string, boolean>>({});
+  const [expandedSocialEmbeds, setExpandedSocialEmbeds] = useState<Record<string, boolean>>({});
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [doubleTapHeartId, setDoubleTapHeartId] = useState<string | null>(null);
   const lastTapRef = useRef<Record<string, number>>({});
   const [railReelIndex, setRailReelIndex] = useState(0);
-  const [railReelMuted, setRailReelMuted] = useState(false);
   const [railReelComment, setRailReelComment] = useState('');
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -660,14 +689,42 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   Top
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setMobileSearchOpen((v) => !v)}
-                aria-label="Search posts"
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeFeedFilter({
+                      communityId: selectedCommunityId === 'grp-social' ? 'all' : 'grp-social',
+                    })
+                  }
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                    selectedCommunityId === 'grp-social'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  Live Social
+                </button>
+                {onRefreshFeedNow && (
+                  <button
+                    type="button"
+                    onClick={onRefreshFeedNow}
+                    disabled={isRefreshingFeed}
+                    aria-label="Refresh feed"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchOpen((v) => !v)}
+                  aria-label="Search posts"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             {mobileSearchOpen && (
               <div className="relative pb-1">
@@ -842,11 +899,53 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   Top
                 </button>
               </div>
-              <span className="text-[11px] text-slate-400 tabular-nums">
-                {totalFilteredPosts.toLocaleString()} posts
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeFeedFilter({
+                      communityId: selectedCommunityId === 'grp-social' ? 'all' : 'grp-social',
+                    })
+                  }
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-md cursor-pointer transition-colors ${
+                    selectedCommunityId === 'grp-social'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Live Social Feeds
+                </button>
+                {onRefreshFeedNow && (
+                  <button
+                    type="button"
+                    onClick={onRefreshFeedNow}
+                    disabled={isRefreshingFeed}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-orange-50 text-[#C85814] hover:bg-orange-100 border border-orange-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
+                    {isRefreshingFeed ? 'Refreshing...' : 'Refresh'}
+                  </button>
+                )}
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {totalFilteredPosts.toLocaleString()} posts
+                </span>
+              </div>
             </div>
           </div>
+
+          {pendingNewPostsCount > 0 && onRefreshFeedNow && (
+            <div className="px-3 lg:px-0 pt-2 lg:pt-0">
+              <button
+                type="button"
+                onClick={onRefreshFeedNow}
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#E86F24] ${isRefreshingFeed ? 'animate-spin' : ''}`} />
+                {pendingNewPostsCount.toLocaleString()} fresh chef &amp; social post
+                {pendingNewPostsCount === 1 ? '' : 's'} ready — Tap to refresh feed
+              </button>
+            </div>
+          )}
 
           {/* 4. Live Embedded Chef Feed Stream (Instagram Edge-to-Edge on Mobile, Rich Cards on Desktop) */}
           <div className="divide-y divide-slate-200 lg:divide-y-0 lg:space-y-4">
@@ -971,6 +1070,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               )}
                             </button>
                           )}
+                          {post.sourcePlatform && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                              {post.sourcePlatform}
+                            </span>
+                          )}
                           <span className="hidden sm:inline text-[11px] font-semibold text-[#C85814]">
                             {post.category}
                           </span>
@@ -992,12 +1096,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         <div className="lg:rounded-xl overflow-hidden bg-slate-950 lg:border border-slate-200">
                           <video src={post.video} controls playsInline className="w-full max-h-[520px] lg:max-h-96" />
                         </div>
-                      ) : post.embedUrl ? (
+                      ) : post.embedUrl && (!post.embedType || post.embedType === 'video') && safeAllowedEmbedUrl(post.embedUrl) ? (
                         <div className="relative lg:rounded-xl overflow-hidden bg-slate-950 lg:border border-slate-200 aspect-video">
                           {playingEmbedIds[post.id] ? (
                             <iframe
                               title={post.title}
-                              src={`${post.embedUrl}${post.embedUrl.includes('?') ? '&' : '?'}autoplay=1`}
+                              src={`${safeAllowedEmbedUrl(post.embedUrl)}${post.embedUrl.includes('?') ? '&' : '?'}autoplay=1`}
                               className="w-full h-full border-0"
                               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                               allowFullScreen
@@ -1141,22 +1245,62 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         )}
                       </div>
 
+                      {post.embedType &&
+                        (post.embedType === 'linkedin' || post.embedType === 'instagram') &&
+                        safeAllowedEmbedUrl(post.embedUrl) && (
+                          <div className="mx-3 lg:mx-0 mt-2.5 lg:mt-0 space-y-2">
+                            {expandedSocialEmbeds[post.id] && (
+                              <div className="rounded-lg overflow-hidden border border-slate-200 bg-white">
+                                <iframe
+                                  title={post.title}
+                                  src={safeAllowedEmbedUrl(post.embedUrl)}
+                                  className="w-full h-[380px] border-0"
+                                  loading="lazy"
+                                  referrerPolicy="strict-origin-when-cross-origin"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                       {safeJobHref && (
-                        <div className="mx-3 lg:mx-0 mt-2.5 lg:mt-0 p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="mx-3 lg:mx-0 mt-2.5 lg:mt-0 p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs text-slate-600 truncate">
                             {post.category === 'Job Posting'
                               ? 'Original Job Advertisement Link'
-                              : `Source: ${post.sourceLabel || 'External Reference'}`}
+                              : `Source: ${post.sourceLabel || post.sourcePlatform || 'External Reference'}`}
                           </span>
-                          <a
-                            href={safeJobHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-md inline-flex items-center gap-1 shrink-0"
-                          >
-                            {post.category === 'Job Posting' ? 'Open Original Ad' : 'View Source'}
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {post.embedType &&
+                              (post.embedType === 'linkedin' || post.embedType === 'instagram') &&
+                              safeAllowedEmbedUrl(post.embedUrl) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSocialEmbeds((prev) => ({
+                                      ...prev,
+                                      [post.id]: !prev[post.id],
+                                    }))
+                                  }
+                                  className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer"
+                                >
+                                  {expandedSocialEmbeds[post.id]
+                                    ? 'Hide Live Embed'
+                                    : post.embedType === 'linkedin'
+                                    ? 'View Live LinkedIn Embed'
+                                    : 'View Live Instagram Embed'}
+                                </button>
+                              )}
+                            <a
+                              href={safeJobHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-md inline-flex items-center gap-1"
+                            >
+                              {post.category === 'Job Posting' ? 'Open Original Ad' : 'View Source'}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
                         </div>
                       )}
 
@@ -1390,51 +1534,28 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 </div>
               </div>
 
-              <div className="relative aspect-[9/14] max-h-[360px] w-full bg-black overflow-hidden">
-                {activeRailReel.video ? (
-                  <video
-                    key={`rail-reel-${activeRailReel.id}`}
-                    src={activeRailReel.video}
-                    poster={activeRailReel.image}
-                    playsInline
-                    preload="auto"
-                    muted={railReelMuted}
-                    autoPlay
-                    onPlay={(e) => {
-                      e.currentTarget.volume = 1;
-                    }}
-                    onEnded={() =>
-                      setRailReelIndex((prev) => (prev + 1) % Math.max(1, reels.length))
-                    }
-                    onCanPlay={(e) => {
-                      const v = e.currentTarget;
-                      if (v.paused) {
-                        v.play().catch(() => {
-                          if (!railReelMuted) {
-                            v.muted = true;
-                            setRailReelMuted(true);
-                            v.play().catch(() => {});
-                          }
-                        });
-                      }
-                    }}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <ResilientImage
-                    src={activeRailReel.image || activeRailReel.authorAvatar}
-                    alt={activeRailReel.title}
-                    className="w-full h-full object-cover"
-                  />
-                )}
-                <button
-                  type="button"
-                  onClick={() => setRailReelMuted((m) => !m)}
-                  aria-label={railReelMuted ? 'Unmute reel' : 'Mute reel'}
-                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-lg bg-black/60 text-white flex items-center justify-center cursor-pointer"
+              <button
+                type="button"
+                onClick={() => onNavigate('reels')}
+                aria-label={`Open Chef Reels: ${activeRailReel.title}`}
+                className="relative aspect-[9/14] max-h-[360px] w-full bg-black overflow-hidden block text-left group cursor-pointer"
+              >
+                <ResilientImage
+                  src={activeRailReel.image || activeRailReel.authorAvatar}
+                  alt={activeRailReel.title}
+                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                />
+                <div
+                  className="absolute inset-0 bg-black/25 group-hover:bg-black/35 transition-colors flex items-center justify-center"
+                  aria-hidden="true"
                 >
-                  {railReelMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                </button>
+                  <span className="w-12 h-12 rounded-full bg-[#E86F24] text-white flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
+                    <Play className="w-5 h-5 fill-white ml-0.5" />
+                  </span>
+                </div>
+                <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 text-white text-[10px] font-semibold">
+                  Tap to play Reels
+                </span>
                 <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/90 via-black/45 to-transparent">
                   <div className="flex items-center gap-1.5">
                     <ResilientImage
@@ -1453,7 +1574,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     {activeRailReel.body || activeRailReel.title}
                   </p>
                 </div>
-              </div>
+              </button>
 
               <div className="p-3 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">

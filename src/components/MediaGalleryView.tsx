@@ -225,7 +225,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   const [playingFeaturedEmbed, setPlayingFeaturedEmbed] = useState(false);
   const [activeReelIdx, setActiveReelIdx] = useState(0);
   const [reelMuted, setReelMuted] = useState(true);
-  const [reelPaused, setReelPaused] = useState(false);
+  const [reelPaused, setReelPaused] = useState(true);
   const [reelCommentInput, setReelCommentInput] = useState('');
   const [reelShareCopied, setReelShareCopied] = useState(false);
 
@@ -658,8 +658,8 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                           poster={activeStageReel.image}
                           playsInline
                           loop
+                          preload="metadata"
                           muted={reelMuted}
-                          autoPlay={!reelPaused}
                           ref={(el) => {
                             if (!el) return;
                             if (reelPaused) {

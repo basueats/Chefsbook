@@ -332,6 +332,7 @@ export const FALLBACK_EXTERNAL_FEEDS: ExternalFeedsResponse = {
     },
   ],
   reels: [],
+  social: [],
   meta: {
     media: {
       lastSyncedAt: null,
@@ -357,6 +358,26 @@ export const FALLBACK_EXTERNAL_FEEDS: ExternalFeedsResponse = {
       lastSyncedAt: null,
       error: null,
       sourceUrls: ['https://www.instagram.com/popular/chef-reels/?hl=en'],
+    },
+    social: {
+      lastSyncedAt: null,
+      error: null,
+      sourceUrls: [
+        'https://www.linkedin.com/company/worldchefs/',
+        'https://www.linkedin.com/feed/hashtag/?keywords=chef',
+        'https://www.linkedin.com/feed/hashtag/?keywords=culinary',
+        'https://www.linkedin.com/feed/hashtag/?keywords=foodinnovation',
+        'https://www.linkedin.com/feed/hashtag/?keywords=hospitality',
+        'https://www.instagram.com/worldchefs/',
+        'https://www.instagram.com/chefsroll/',
+        'https://www.instagram.com/chefsofinstagram/',
+        'https://www.instagram.com/thebestchefs/',
+        'https://www.instagram.com/michelinGuide/',
+        'https://www.facebook.com/groups/chefsandcooksworldwide',
+        'https://www.reddit.com/r/Chefit/',
+        'https://www.reddit.com/r/KitchenConfidential/',
+        'https://www.reddit.com/r/CulinaryPlating/',
+      ],
     },
   },
 };

@@ -27,6 +27,14 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function playAlertChime(isHighPriority: boolean) {
   try {
     const AudioCtx =
@@ -155,7 +163,7 @@ export function useAutoNotifications({
     );
   }, []);
 
-  // Subscribe device to Web Push so lock-screen alerts arrive even when phone is locked or app is closed
+  // Subscribe device to Web Push so background & lock-screen alerts arrive even when app is closed
   const syncWebPushSubscription = useCallback(async () => {
     if (!authToken || !currentChef) return false;
     if (typeof window === 'undefined' || !('Notification' in window)) return false;
@@ -169,11 +177,22 @@ export function useAutoNotifications({
       const keyData = (await keyRes.json()) as { publicKey?: string };
       if (!keyData.publicKey) return false;
 
+      const expectedKeyBytes = urlBase64ToUint8Array(keyData.publicKey);
       let sub = await reg.pushManager.getSubscription();
+
+      // Re-subscribe cleanly if existing browser subscription was bound to a stale VAPID key
+      if (sub && sub.options?.applicationServerKey) {
+        const currentKeyBytes = new Uint8Array(sub.options.applicationServerKey);
+        if (!uint8ArraysEqual(currentKeyBytes, expectedKeyBytes)) {
+          await sub.unsubscribe().catch(() => false);
+          sub = null;
+        }
+      }
+
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          applicationServerKey: expectedKeyBytes,
         });
       }
 
@@ -191,7 +210,7 @@ export function useAutoNotifications({
         return true;
       }
     } catch {
-      // Some embedded preview contexts disable PushManager; native/SW notification still works
+      // Some embedded preview contexts disable PushManager; retry on next gesture/focus
     }
     return false;
   }, [authToken, currentChef]);
@@ -280,7 +299,10 @@ export function useAutoNotifications({
       return { permission: 'unsupported', subscribed: false };
     }
     try {
-      const perm = await Notification.requestPermission();
+      const perm =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
       setNotificationPermission(perm);
       if (perm === 'granted') {
         const subscribed = await syncWebPushSubscription();
@@ -334,30 +356,44 @@ export function useAutoNotifications({
   }, [syncWebPushSubscription]);
 
   useEffect(() => {
-    if (!currentChef) return;
+    if (!currentChef || !authToken) return;
     ensureOsNotificationPermission();
 
-    const onFirstGesture = () => {
+    const onValidGesture = () => {
       if (typeof window === 'undefined' || !('Notification' in window)) return;
       setNotificationPermission(Notification.permission);
       if (Notification.permission === 'granted') {
-        void syncWebPushSubscription();
+        if (!pushSubscribed) {
+          void syncWebPushSubscription();
+        }
       } else if (Notification.permission === 'default') {
         permissionRequestedRef.current = false;
         ensureOsNotificationPermission();
       }
     };
 
-    window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
-    window.addEventListener('keydown', onFirstGesture, { once: true });
-    window.addEventListener('appinstalled', onFirstGesture);
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'hidden' && Notification.permission === 'granted') {
+        void syncWebPushSubscription();
+      }
+    };
+
+    window.addEventListener('click', onValidGesture);
+    window.addEventListener('touchend', onValidGesture, { passive: true });
+    window.addEventListener('keydown', onValidGesture);
+    window.addEventListener('appinstalled', onValidGesture);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
 
     return () => {
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('keydown', onFirstGesture);
-      window.removeEventListener('appinstalled', onFirstGesture);
+      window.removeEventListener('click', onValidGesture);
+      window.removeEventListener('touchend', onValidGesture);
+      window.removeEventListener('keydown', onValidGesture);
+      window.removeEventListener('appinstalled', onValidGesture);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
     };
-  }, [currentChef, ensureOsNotificationPermission, syncWebPushSubscription]);
+  }, [currentChef, authToken, pushSubscribed, ensureOsNotificationPermission, syncWebPushSubscription]);
 
   // Real-time Firestore listener for cross-device encrypted private messages & feed post notifications
   useEffect(() => {

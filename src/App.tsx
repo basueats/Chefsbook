@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, BellRing, ShieldCheck } from 'lucide-react';
 import {
   Chef,
   ChefNotification,
@@ -136,19 +137,69 @@ export default function App() {
   const [adminSearch, setAdminSearch] = useState<string>('');
   const [adminLoading, setAdminLoading] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<NavSection>('feed');
-  const [selectedChefId, setSelectedChefId] = useState<string | null>(null);
-  const [chatChefId, setChatChefId] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<NavSection>(() => {
+    if (typeof window === 'undefined') return 'feed';
+    const raw = new URLSearchParams(window.location.search).get('section');
+    const allowed: NavSection[] = [
+      'feed',
+      'reels',
+      'media',
+      'recipes',
+      'books',
+      'jobs',
+      'chefs',
+      'messages',
+      'admin',
+    ];
+    return raw && (allowed as string[]).includes(raw) ? (raw as NavSection) : 'feed';
+  });
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    return p === '/admin' || p.startsWith('/admin/');
+  });
+  const pendingDeepLinkRef = useRef<{ section: NavSection; targetId?: string } | null>(
+    (() => {
+      if (typeof window === 'undefined') return null;
+      const qs = new URLSearchParams(window.location.search);
+      const sec = qs.get('section');
+      const targetId = qs.get('targetId') || undefined;
+      const allowed: NavSection[] = [
+        'feed',
+        'reels',
+        'media',
+        'recipes',
+        'books',
+        'jobs',
+        'chefs',
+        'messages',
+        'admin',
+      ];
+      if (!sec || !(allowed as string[]).includes(sec)) return null;
+      return { section: sec as NavSection, targetId };
+    })()
+  );
+  const [selectedChefId, setSelectedChefId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const qs = new URLSearchParams(window.location.search);
+    return qs.get('section') === 'chefs' ? qs.get('targetId') : null;
+  });
+  const [chatChefId, setChatChefId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const qs = new URLSearchParams(window.location.search);
+    return qs.get('section') === 'messages' ? qs.get('targetId') : null;
+  });
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [iosInstallGuideOpen, setIosInstallGuideOpen] = useState(false);
+  const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
   const [messageSendError, setMessageSendError] = useState('');
   const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
   const [createPostSignal, setCreatePostSignal] = useState(0);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
-    'chefsbook_communities_v6',
+    'chefsbook_communities_v7',
     INITIAL_COMMUNITIES
   );
   const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v5', INITIAL_STORIES);
@@ -184,7 +235,28 @@ export default function App() {
     sort: 'algorithm',
     q: '',
   });
+  const feedFilterRef = useRef<FeedFilterState>(feedFilter);
+  feedFilterRef.current = feedFilter;
   const feedRequestSeqRef = useRef(0);
+  const SEEN_FEED_STORAGE_KEY = 'chefsbook_seen_feed_v1';
+  const seenFeedIdsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = window.localStorage.getItem(SEEN_FEED_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed)
+          ? parsed.filter((id): id is string => typeof id === 'string').slice(-300)
+          : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  const feedSessionSeedRef = useRef<number>(Date.now());
+  const [pendingNewPostsCount, setPendingNewPostsCount] = useState<number>(0);
+  const [isRefreshingFeed, setIsRefreshingFeed] = useState<boolean>(false);
+  const communityFeedPostsRef = useRef<CommunityPost[]>(communityFeedPosts);
+  communityFeedPostsRef.current = communityFeedPosts;
 
   // External feeds extracted automatically for Instagram Chef Reels, Photos/Videos, Recipes (Allrecipes), Books (Chefest)
   const [externalFeeds, setExternalFeeds] = useState<ExternalFeedsResponse>(FALLBACK_EXTERNAL_FEEDS);
@@ -295,19 +367,21 @@ export default function App() {
           : FALLBACK_EXTERNAL_FEEDS.books,
       videos: Array.isArray(incoming.videos) ? incoming.videos : [],
       reels: Array.isArray(incoming.reels) ? incoming.reels : [],
+      social: Array.isArray(incoming.social) ? incoming.social : [],
       meta: {
         media: incoming.meta?.media || FALLBACK_EXTERNAL_FEEDS.meta.media,
         recipes: incoming.meta?.recipes || FALLBACK_EXTERNAL_FEEDS.meta.recipes,
         books: incoming.meta?.books || FALLBACK_EXTERNAL_FEEDS.meta.books,
         videos: incoming.meta?.videos,
         reels: incoming.meta?.reels || FALLBACK_EXTERNAL_FEEDS.meta.reels,
+        social: incoming.meta?.social || FALLBACK_EXTERNAL_FEEDS.meta.social,
       },
     };
   }, []);
 
   const fetchExternalFeedsCache = useCallback(async () => {
     try {
-      const res = await fetch('/api/feeds/external');
+      const res = await fetch('/api/feeds/external', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as ExternalFeedsResponse;
         setExternalFeeds(mergeExternalFeeds(data));
@@ -339,8 +413,34 @@ export default function App() {
     [mergeExternalFeeds]
   );
 
+  const recordSeenFeedIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const prev = seenFeedIdsRef.current;
+    const set = new Set(prev);
+    let changed = false;
+    for (const id of ids) {
+      if (id && !set.has(id)) {
+        set.add(id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    const next = Array.from(set).slice(-300);
+    seenFeedIdsRef.current = next;
+    try {
+      window.localStorage.setItem(SEEN_FEED_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
   const fetchCommunityFeedPage = useCallback(
-    async (pageNum: number, filterState: FeedFilterState, append: boolean) => {
+    async (
+      pageNum: number,
+      filterState: FeedFilterState,
+      append: boolean,
+      opts?: { refresh?: boolean; seedOverride?: number; excludeSeen?: boolean }
+    ) => {
       const seq = ++feedRequestSeqRef.current;
       setFeedLoading(true);
       const applyFeedPageResult = (data: {
@@ -398,17 +498,32 @@ export default function App() {
               merged.sort((a, b) => (b.upvotes + b.likes) - (a.upvotes + a.likes));
             } else if (filterState.sort === 'algorithm') {
               const followedSet = new Set(followingIdsRef.current);
+              const serverOrder = new Map<string, number>();
+              data.posts.forEach((p, idx) => serverOrder.set(p.id, idx));
               merged.sort((a, b) => {
+                // Respect server freshness & unseen ranking while lifting followed chefs and own uploads
+                const userBoostA = (followedSet.has(a.authorId) ? 240 : 0) + (a.isUserPost ? 180 : 0);
+                const userBoostB = (followedSet.has(b.authorId) ? 240 : 0) + (b.isUserPost ? 180 : 0);
+                if (userBoostA !== userBoostB) return userBoostB - userBoostA;
+                const ordA = serverOrder.get(a.id);
+                const ordB = serverOrder.get(b.id);
+                if (ordA !== undefined && ordB !== undefined) return ordA - ordB;
                 const scoreA =
-                  (a.algorithmScore ??
-                    ((a.likes * 3 + a.comments.length * 6 + a.upvotes * 2 + (a.views ?? 0) * 0.08 + (a.boostScore ?? 0) * 4 + (a.isBoosted ? 600 : 0)))) +
-                  (followedSet.has(a.authorId) ? 240 : 0) +
-                  (a.isUserPost ? 120 : 0);
+                  a.algorithmScore ??
+                  a.likes * 3 +
+                    a.comments.length * 6 +
+                    a.upvotes * 2 +
+                    (a.views ?? 0) * 0.08 +
+                    (a.boostScore ?? 0) * 4 +
+                    (a.isBoosted ? 600 : 0);
                 const scoreB =
-                  (b.algorithmScore ??
-                    ((b.likes * 3 + b.comments.length * 6 + b.upvotes * 2 + (b.views ?? 0) * 0.08 + (b.boostScore ?? 0) * 4 + (b.isBoosted ? 600 : 0)))) +
-                  (followedSet.has(b.authorId) ? 240 : 0) +
-                  (b.isUserPost ? 120 : 0);
+                  b.algorithmScore ??
+                  b.likes * 3 +
+                    b.comments.length * 6 +
+                    b.upvotes * 2 +
+                    (b.views ?? 0) * 0.08 +
+                    (b.boostScore ?? 0) * 4 +
+                    (b.isBoosted ? 600 : 0);
                 return scoreB - scoreA;
               });
             }
@@ -417,6 +532,10 @@ export default function App() {
           const existingIds = new Set(prev.map((p) => p.id));
           return [...prev, ...data.posts.filter((p) => !existingIds.has(p.id))];
         });
+        recordSeenFeedIds(data.posts.filter((p) => !p.isUserPost).map((p) => p.id));
+        if (!append) {
+          setPendingNewPostsCount(0);
+        }
         setFeedPage(data.page);
         setFeedTotalAll(Math.max(data.totalAllPosts, userPostsRef.current.length));
         setFeedTotalFiltered(Math.max(data.total, userPostsRef.current.length));
@@ -433,12 +552,23 @@ export default function App() {
           communityId: filterState.communityId,
           sort: filterState.sort,
           q: filterState.q,
+          seed: String(opts?.seedOverride ?? feedSessionSeedRef.current),
+          t: String(Date.now()),
         });
+        if ((opts?.excludeSeen ?? !append) && seenFeedIdsRef.current.length > 0) {
+          params.set('exclude', seenFeedIdsRef.current.slice(-160).join(','));
+        }
+        if (opts?.refresh) {
+          params.set('refresh', '1');
+        }
         const headers: Record<string, string> = {};
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch(`/api/feed/posts?${params.toString()}`, { headers });
+        const res = await fetch(`/api/feed/posts?${params.toString()}`, {
+          headers,
+          cache: 'no-store',
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as FeedPostsPageResponse;
         if (seq !== feedRequestSeqRef.current) return;
@@ -462,7 +592,29 @@ export default function App() {
         }
       }
     },
-    []
+    [recordSeenFeedIds]
+  );
+
+  const lastFeedRefreshRef = useRef<number>(0);
+  const refreshFeedFresh = useCallback(
+    async (forceNow = false) => {
+      const now = Date.now();
+      if (!forceNow && now - lastFeedRefreshRef.current < 1500) return;
+      lastFeedRefreshRef.current = now;
+      feedSessionSeedRef.current = now;
+      setIsRefreshingFeed(true);
+      try {
+        await fetchExternalFeedsCache();
+        await fetchCommunityFeedPage(1, feedFilterRef.current, false, {
+          refresh: true,
+          seedOverride: now,
+          excludeSeen: true,
+        });
+      } finally {
+        setIsRefreshingFeed(false);
+      }
+    },
+    [fetchExternalFeedsCache, fetchCommunityFeedPage]
   );
 
   const fetchChefsDirectory = useCallback(
@@ -545,15 +697,45 @@ export default function App() {
     [effectiveAdminToken, adminPage, adminSearch, adminScope]
   );
 
-  const lastAutoSyncRef = useRef<number>(0);
   useEffect(() => {
     const syncAll = () => {
-      lastAutoSyncRef.current = Date.now();
       fetchLiveJobsCache();
-      fetchExternalFeedsCache();
-      fetchCommunityFeedPage(1, feedFilter, false);
+      void refreshFeedFresh(true);
     };
     syncAll();
+
+    // Periodic live check every 20s while user is on Feed: silently updates top if unscrolled or shows new posts pill
+    const feedLiveInterval = window.setInterval(() => {
+      if (document.visibilityState === 'hidden' || activeSectionRef.current !== 'feed') return;
+      if (window.scrollY < 160) {
+        void refreshFeedFresh(true);
+      } else {
+        const probeQs = new URLSearchParams({
+          page: '1',
+          limit: '10',
+          category: feedFilterRef.current.category,
+          communityId: feedFilterRef.current.communityId,
+          sort: 'new',
+          q: feedFilterRef.current.q,
+          seed: String(Date.now()),
+          refresh: '1',
+        });
+        if (seenFeedIdsRef.current.length > 0) {
+          probeQs.set('exclude', seenFeedIdsRef.current.slice(-160).join(','));
+        }
+        void fetch(`/api/feed/posts?${probeQs.toString()}`, { cache: 'no-store' })
+          .then((r) => (r.ok ? (r.json() as Promise<FeedPostsPageResponse>) : null))
+          .then((probe) => {
+            if (!probe || !Array.isArray(probe.posts)) return;
+            const currentIds = new Set(communityFeedPostsRef.current.map((p) => p.id));
+            const unseenCount = probe.posts.filter((p) => !currentIds.has(p.id)).length;
+            if (unseenCount > 0) {
+              setPendingNewPostsCount(unseenCount);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 20_000);
 
     const intervalId = window.setInterval(() => {
       fetchLiveJobsCache();
@@ -561,26 +743,42 @@ export default function App() {
     }, 10 * 60 * 1000);
 
     const handleResumeSync = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastAutoSyncRef.current > 120_000) {
-        syncAll();
-      }
+      if (document.visibilityState === 'hidden') return;
+      void refreshFeedFresh(false);
     };
     const handleOnlineSync = () => syncAll();
+    const handlePopState = () => {
+      const p = window.location.pathname.toLowerCase();
+      setIsAdminRoute(p === '/admin' || p.startsWith('/admin/'));
+      void refreshFeedFresh(false);
+    };
 
     document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('focus', handleResumeSync);
+    window.addEventListener('pageshow', handleResumeSync);
+    window.addEventListener('popstate', handlePopState);
     window.addEventListener('online', handleOnlineSync);
     return () => {
+      window.clearInterval(feedLiveInterval);
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('focus', handleResumeSync);
+      window.removeEventListener('pageshow', handleResumeSync);
+      window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('online', handleOnlineSync);
     };
-  }, [fetchLiveJobsCache, fetchExternalFeedsCache]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fetchLiveJobsCache, fetchExternalFeedsCache, refreshFeedFresh]);
 
   useEffect(() => {
-    if (effectiveAdminToken && activeSection === 'admin') {
-      fetchAdminDatabase({ tokenOverride: effectiveAdminToken, page: adminPage, q: adminSearch, scope: adminScope });
+    if (effectiveAdminToken && (isAdminRoute || activeSection === 'admin')) {
+      fetchAdminDatabase({
+        tokenOverride: effectiveAdminToken,
+        page: adminPage,
+        q: adminSearch,
+        scope: adminScope,
+      });
     }
-  }, [effectiveAdminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
+  }, [effectiveAdminToken, isAdminRoute, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
   // Track seen reels persistently so quit/relaunch or returning never replays old watched reels
   const SEEN_REELS_STORAGE_KEY = 'chefsbook_seen_reels_v1';
@@ -719,20 +917,23 @@ export default function App() {
     [markReelSeen, applyIncomingReelsList, fetchFreshReelsTick]
   );
 
-  // High-frequency background prefetch + instant unseen refresh on launch, quit/reopen, focus, pageshow
+  // Refresh fresh reels on launch, resume, and run a 1-second background refresh strictly while inside Reels
   useEffect(() => {
     reelsSessionSeedRef.current = Date.now();
     void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
 
-    // Background prefetch every 10s so fresh reels are always ready WITHOUT stuttering active playback
-    const bgPrefetchInterval = window.setInterval(() => {
-      reelsSessionSeedRef.current = Date.now();
-      void fetchFreshReelsTick({
-        forceRotate: activeSectionRef.current !== 'reels',
-        forceRefresh: true,
-        bufferOnly: activeSectionRef.current === 'reels',
-      });
-    }, 10_000);
+    const activeReelsInterval =
+      activeSection === 'reels'
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'hidden') return;
+            reelsSessionSeedRef.current = Date.now();
+            void fetchFreshReelsTick({
+              forceRotate: false,
+              forceRefresh: true,
+              bufferOnly: true,
+            });
+          }, 1_000)
+        : null;
 
     const handleInstantReturnRefresh = () => {
       if (document.visibilityState === 'hidden') return;
@@ -745,12 +946,14 @@ export default function App() {
     window.addEventListener('pageshow', handleInstantReturnRefresh);
 
     return () => {
-      window.clearInterval(bgPrefetchInterval);
+      if (activeReelsInterval !== null) {
+        window.clearInterval(activeReelsInterval);
+      }
       document.removeEventListener('visibilitychange', handleInstantReturnRefresh);
       window.removeEventListener('focus', handleInstantReturnRefresh);
       window.removeEventListener('pageshow', handleInstantReturnRefresh);
     };
-  }, [fetchFreshReelsTick]);
+  }, [activeSection, fetchFreshReelsTick]);
 
   // Immediately load fresh unseen reels whenever navigating back-and-forth into Reels / Feed / Media
   useEffect(() => {
@@ -949,9 +1152,14 @@ export default function App() {
 
   const handleChangeFeedFilter = useCallback(
     (next: Partial<FeedFilterState>) => {
+      feedSessionSeedRef.current = Date.now();
       setFeedFilter((prev) => {
         const merged = { ...prev, ...next };
-        fetchCommunityFeedPage(1, merged, false);
+        void fetchCommunityFeedPage(1, merged, false, {
+          refresh: true,
+          seedOverride: feedSessionSeedRef.current,
+          excludeSeen: true,
+        });
         return merged;
       });
     },
@@ -960,7 +1168,7 @@ export default function App() {
 
   const handleLoadMoreFeedPosts = useCallback(() => {
     if (feedLoading || !feedHasMore) return;
-    fetchCommunityFeedPage(feedPage + 1, feedFilter, true);
+    void fetchCommunityFeedPage(feedPage + 1, feedFilter, true, { excludeSeen: false });
   }, [feedLoading, feedHasMore, feedPage, feedFilter, fetchCommunityFeedPage]);
 
   const handleChefQueryChange = useCallback(
@@ -1080,8 +1288,22 @@ export default function App() {
         setTotalChefsCount(payload.totalChefsCapacity);
       }
       setChefsHasMore(true);
-      setActiveSection('feed');
-      setSelectedChefId(null);
+      const deepLink = pendingDeepLinkRef.current;
+      pendingDeepLinkRef.current = null;
+      if (deepLink) {
+        setActiveSection(deepLink.section);
+        if (deepLink.section === 'messages' && deepLink.targetId) {
+          setChatChefId(deepLink.targetId);
+          setSelectedChefId(null);
+        } else if (deepLink.section === 'chefs' && deepLink.targetId) {
+          setSelectedChefId(deepLink.targetId);
+        } else {
+          setSelectedChefId(null);
+        }
+      } else {
+        setActiveSection('feed');
+        setSelectedChefId(null);
+      }
       setRestoringSession(false);
 
       // Show optional dismissible profile-boost prompt ONLY on the user's 2nd explicit login if profile details are still minimal
@@ -1105,7 +1327,7 @@ export default function App() {
 
       fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
       void hydrateFollowsAndUserPosts(payload.token);
-      fetchCommunityFeedPage(1, feedFilter, false);
+      void refreshFeedFresh(true);
       // Immediately refresh fresh unseen reels on login
       reelsSessionSeedRef.current = Date.now();
       void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
@@ -1114,8 +1336,7 @@ export default function App() {
     [
       fetchChefsDirectory,
       hydrateFollowsAndUserPosts,
-      fetchCommunityFeedPage,
-      feedFilter,
+      refreshFeedFresh,
       fetchFreshReelsTick,
     ]
   );
@@ -1432,6 +1653,7 @@ export default function App() {
         recipes: applyView(prev.recipes),
         books: applyView(prev.books),
         reels: applyView(prev.reels || []),
+        social: applyView(prev.social || []),
       }));
       if (authTokenRef.current) {
         void fetch(`/api/feed/posts/${encodeURIComponent(postId)}`, {
@@ -1446,6 +1668,136 @@ export default function App() {
     },
     [setUserPosts]
   );
+
+  const navigateAdminRoute = useCallback((open: boolean) => {
+    const targetPath = open ? '/admin' : '/';
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setIsAdminRoute(open);
+    if (!open) {
+      setActiveSection('feed');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const mutateExternalFeeds = useCallback(
+    (transform: (list: CommunityPost[]) => CommunityPost[]) => {
+      setExternalFeeds((prev) => ({
+        ...prev,
+        media: transform(prev.media),
+        recipes: transform(prev.recipes),
+        books: transform(prev.books),
+        reels: transform(prev.reels || []),
+        social: transform(prev.social || []),
+      }));
+    },
+    []
+  );
+
+  const handleToggleChefVerified = async (chefId: string) => {
+    if (!effectiveAdminToken) return;
+    try {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/verify`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${effectiveAdminToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.chefs)) {
+          setAdminChefs(data.chefs);
+          setChefs(data.chefs.map((c: Chef) => ({ ...c, phone: '', email: '' })));
+        }
+      }
+    } catch {
+      // ignore transient network failure
+    }
+  };
+
+  const handlePostBoosted = (updatedPost: CommunityPost) => {
+    const patchList = (list: CommunityPost[]) =>
+      list.map((p) => (p.id === updatedPost.id ? { ...p, ...updatedPost } : p));
+    setUserPosts(patchList);
+    setCommunityFeedPosts(patchList);
+    mutateExternalFeeds(patchList);
+    void saveUserPostToFirestore(updatedPost).catch(() => {});
+  };
+
+  const handleBulkBoosted = () => {
+    void refreshFeedFresh(true);
+  };
+
+  const handleFollowersBoosted = (updatedChefs: Chef[]) => {
+    if (updatedChefs.length === 0) return;
+    const byId = new Map(updatedChefs.map((c) => [c.id, c]));
+    setChefs((prev) =>
+      prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c))
+    );
+  };
+
+  if (isAdminRoute) {
+    return (
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4 text-[#E86F24]" />
+            </div>
+            <div>
+              <p className="font-editorial text-lg font-semibold text-slate-900 leading-none">
+                Chefsbook Admin
+              </p>
+              <p className="text-[11px] text-slate-500">Standalone Administration &amp; Boost Console</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigateAdminRoute(false)}
+            className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Open Chefsbook App
+          </button>
+        </header>
+
+        <main className="flex-1">
+          <AdminRegistryView
+            adminToken={effectiveAdminToken}
+            adminEmail={effectiveAdminEmail}
+            chefs={adminChefs}
+            totalChefsCount={adminTotalCount}
+            registeredChefsCount={adminRegisteredCount}
+            emailVerifiedCount={adminEmailVerifiedCount}
+            adminPage={adminPage}
+            adminHasMore={adminHasMore}
+            adminScope={adminScope}
+            adminSearch={adminSearch}
+            onAdminQueryChange={handleAdminQueryChange}
+            communities={communities}
+            totalFeedPosts={feedTotalAll}
+            jobs={displayJobs}
+            loading={adminLoading}
+            onAdminAuthenticated={handleAdminAuthenticated}
+            onAdminLogout={handleAdminLogout}
+            onRefreshDatabase={() => fetchAdminDatabase()}
+            onToggleChefVerified={handleToggleChefVerified}
+            onSelectChef={(chef) => {
+              if (!chefs.some((c) => c.id === chef.id)) {
+                setChefs((prev) => [chef, ...prev]);
+              }
+              setSelectedChefId(chef.id);
+              setActiveSection('chefs');
+              navigateAdminRoute(false);
+            }}
+            onPostBoosted={handlePostBoosted}
+            onBulkBoosted={handleBulkBoosted}
+            onFollowersBoosted={handleFollowersBoosted}
+            onBackToApp={() => navigateAdminRoute(false)}
+          />
+        </main>
+      </div>
+    );
+  }
 
   if (restoringSession && (!currentChef || !authToken)) {
     return (
@@ -1474,7 +1826,17 @@ export default function App() {
 
   const handleNavigate = (section: NavSection) => {
     setSelectedChefId(null);
+    if (section === 'admin') {
+      navigateAdminRoute(true);
+      return;
+    }
+    if (isAdminRoute) {
+      navigateAdminRoute(false);
+    }
     setActiveSection(section);
+    if (section === 'feed') {
+      void refreshFeedFresh(true);
+    }
   };
 
   const syncChefAvatarEverywhere = (updatedChef: Chef) => {
@@ -1578,15 +1940,7 @@ export default function App() {
     }
   };
 
-  const mutateExternalFeeds = (transform: (list: CommunityPost[]) => CommunityPost[]) => {
-    setExternalFeeds((prev) => ({
-      ...prev,
-      media: transform(prev.media),
-      recipes: transform(prev.recipes),
-      books: transform(prev.books),
-      reels: transform(prev.reels || []),
-    }));
-  };
+  // mutateExternalFeeds is declared above the standalone /admin route gate
 
   const handleVotePost = (postId: string, dir: 1 | -1) => {
     const applyVote = (list: CommunityPost[]) =>
@@ -1705,25 +2059,7 @@ export default function App() {
     }
   };
 
-  const handlePostBoosted = (updatedPost: CommunityPost) => {
-    const patchList = (list: CommunityPost[]) =>
-      list.map((p) => (p.id === updatedPost.id ? { ...p, ...updatedPost } : p));
-    setUserPosts(patchList);
-    setCommunityFeedPosts(patchList);
-    mutateExternalFeeds(patchList);
-    void saveUserPostToFirestore(updatedPost).catch(() => {});
-  };
-
-  const handleBulkBoosted = () => {
-    fetchCommunityFeedPage(1, feedFilter, false);
-    void fetchExternalFeedsCache();
-  };
-
-  const handleFollowersBoosted = (updatedChefs: Chef[]) => {
-    if (updatedChefs.length === 0) return;
-    const byId = new Map(updatedChefs.map((c) => [c.id, c]));
-    setChefs((prev) => prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c)));
-  };
+  // Boost callbacks are declared above the standalone /admin route gate
 
   const handleCreateCommunity = (group: CommunityGroup) => {
     setCommunities((prev) => [group, ...prev]);
@@ -1985,24 +2321,7 @@ export default function App() {
     }
   };
 
-  const handleToggleChefVerified = async (chefId: string) => {
-    if (!effectiveAdminToken) return;
-    try {
-      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/verify`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${effectiveAdminToken}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.chefs)) {
-          setAdminChefs(data.chefs);
-          setChefs(data.chefs.map((c: Chef) => ({ ...c, phone: '', email: '' })));
-        }
-      }
-    } catch {
-      // ignore transient network failure
-    }
-  };
+  // handleToggleChefVerified is declared above the standalone /admin route gate
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
@@ -2038,8 +2357,43 @@ export default function App() {
           setCreatePostSignal((prev) => prev + 1);
         }}
         canAccessAdmin={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
-        onOpenAdminPanel={() => handleNavigate('admin')}
+        onOpenAdminPanel={() => navigateAdminRoute(true)}
       />
+
+      {supportsPush &&
+        !pushBannerDismissed &&
+        (notificationPermission !== 'granted' || !pushSubscribed) && (
+          <div className="bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-6 py-2">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <BellRing className="w-4 h-4 text-[#E86F24] shrink-0" />
+                <p className="truncate sm:whitespace-normal">
+                  {notificationPermission === 'denied'
+                    ? 'Background alerts are blocked in browser settings. Allow notifications to receive messages & feed posts when the app is closed.'
+                    : 'Enable always-on push notifications to receive messages & feed posts even when Chefsbook is closed or your phone is locked.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {notificationPermission !== 'denied' && (
+                  <button
+                    type="button"
+                    onClick={() => void requestNotificationsNow()}
+                    className="px-3 py-1.5 rounded-lg bg-[#E86F24] hover:bg-[#C85814] text-white font-semibold cursor-pointer"
+                  >
+                    Turn On Background Alerts
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPushBannerDismissed(true)}
+                  className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       <div className={`flex-1 ${activeSection === 'reels' ? 'pb-14 lg:pb-0' : 'pb-16 lg:pb-0'}`}>
         {activeSection === 'feed' && (
@@ -2062,6 +2416,9 @@ export default function App() {
             feedFilter={feedFilter}
             onChangeFeedFilter={handleChangeFeedFilter}
             onLoadMorePosts={handleLoadMoreFeedPosts}
+            pendingNewPostsCount={pendingNewPostsCount}
+            onRefreshFeedNow={() => void refreshFeedFresh(true)}
+            isRefreshingFeed={isRefreshingFeed}
             jobs={displayJobs}
             liveSyncMeta={liveSyncMeta}
             onSyncLiveJobs={handleSyncLiveJobs}
@@ -2091,6 +2448,11 @@ export default function App() {
             onSyncReels={() => {
               reelsSessionSeedRef.current = Date.now();
               void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+            }}
+            onCloseReels={() => handleNavigate('feed')}
+            onUserReelAction={() => {
+              reelsSessionSeedRef.current = Date.now();
+              void fetchFreshReelsTick({ forceRotate: false, forceRefresh: true, bufferOnly: true });
             }}
             onMarkReelSeen={markReelSeen}
             onReelCompleted={handleReelCompleted}
@@ -2312,6 +2674,7 @@ export default function App() {
         externalGuideOpen={iosInstallGuideOpen}
         onExternalGuideClose={() => setIosInstallGuideOpen(false)}
         notificationPermission={notificationPermission}
+        pushSubscribed={pushSubscribed}
         supportsPush={supportsPush}
         onEnableLockScreenAlerts={requestNotificationsNow}
       />

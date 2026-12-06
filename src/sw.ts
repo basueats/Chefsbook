@@ -20,6 +20,7 @@ interface SwRegistration {
     title: string,
     options?: NotificationOptions & { renotify?: boolean; vibrate?: number[] }
   ) => Promise<void>;
+  pushManager?: PushManager;
 }
 
 interface SwGlobal {
@@ -31,6 +32,10 @@ interface SwGlobal {
     matchAll: (options?: { type?: string; includeUncontrolled?: boolean }) => Promise<SwClient[]>;
     openWindow: (url: string) => Promise<SwClient | null>;
   };
+  navigator?: {
+    setAppBadge?: (contents?: number) => Promise<void>;
+    clearAppBadge?: () => Promise<void>;
+  };
   registration: SwRegistration;
   addEventListener: (type: string, listener: (event: any) => void) => void;
 }
@@ -39,6 +44,18 @@ declare global {
   interface Window {
     __WB_MANIFEST?: Array<PrecacheEntry | string>;
   }
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
 }
 
 const sw = self as unknown as SwGlobal;
@@ -87,7 +104,7 @@ sw.addEventListener('activate', (event: { waitUntil: (p: Promise<unknown>) => vo
   event.waitUntil(sw.clients.claim());
 });
 
-// Deliver real lock-screen & background OS notifications when push arrives
+// Deliver real lock-screen & background OS notifications even when app is closed
 sw.addEventListener(
   'push',
   (event: {
@@ -115,24 +132,73 @@ sw.addEventListener(
     const targetSection =
       typeof payload.targetSection === 'string' ? payload.targetSection : 'feed';
     const targetId = typeof payload.targetId === 'string' ? payload.targetId : undefined;
-    const url = typeof payload.url === 'string' && payload.url ? payload.url : '/';
+    const url =
+      typeof payload.url === 'string' && payload.url
+        ? payload.url
+        : targetSection === 'messages' && targetId
+        ? `/?section=messages&targetId=${encodeURIComponent(targetId)}`
+        : `/?section=${encodeURIComponent(targetSection)}`;
     const isHighPriority = payload.priority === 'high' || targetSection === 'messages';
 
     event.waitUntil(
-      sw.registration.showNotification(title, {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag,
-        renotify: true,
-        requireInteraction: isHighPriority,
-        vibrate: isHighPriority ? [220, 80, 220, 80, 260] : [180, 70, 180],
-        data: {
-          url,
-          targetSection,
-          targetId,
-        },
-      })
+      (async () => {
+        if (typeof sw.navigator?.setAppBadge === 'function') {
+          await sw.navigator.setAppBadge().catch(() => {});
+        }
+        await sw.registration.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag,
+          renotify: true,
+          requireInteraction: isHighPriority,
+          vibrate: isHighPriority ? [220, 80, 220, 80, 260] : [180, 70, 180],
+          data: {
+            url,
+            targetSection,
+            targetId,
+          },
+        });
+      })()
+    );
+  }
+);
+
+// Automatically renew rotated push endpoints in the background while the app is closed
+sw.addEventListener(
+  'pushsubscriptionchange',
+  (event: {
+    oldSubscription?: PushSubscription;
+    newSubscription?: PushSubscription;
+    waitUntil: (p: Promise<unknown>) => void;
+  }) => {
+    event.waitUntil(
+      (async () => {
+        try {
+          let nextSub = event.newSubscription || null;
+          if (!nextSub && sw.registration.pushManager) {
+            const keyRes = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
+            if (!keyRes.ok) return;
+            const keyData = (await keyRes.json()) as { publicKey?: string };
+            if (!keyData.publicKey) return;
+            nextSub = await sw.registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+            });
+          }
+          if (!nextSub || !event.oldSubscription?.endpoint) return;
+          await fetch('/api/push/renew', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              oldEndpoint: event.oldSubscription.endpoint,
+              subscription: nextSub.toJSON(),
+            }),
+          });
+        } catch {
+          // Will resync on next app resume
+        }
+      })()
     );
   }
 );
@@ -152,6 +218,9 @@ sw.addEventListener(
 
     event.waitUntil(
       (async () => {
+        if (typeof sw.navigator?.clearAppBadge === 'function') {
+          await sw.navigator.clearAppBadge().catch(() => {});
+        }
         const allClients = await sw.clients.matchAll({
           type: 'window',
           includeUncontrolled: true,

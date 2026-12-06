@@ -53,6 +53,7 @@ interface AdminRegistryViewProps {
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
   onFollowersBoosted?: (chefs: Chef[]) => void;
+  onBackToApp?: () => void;
 }
 
 function formatIsoShort(iso?: string): string {
@@ -108,6 +109,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onPostBoosted,
   onBulkBoosted,
   onFollowersBoosted,
+  onBackToApp,
 }) => {
   // Active console tab: Boost & Algorithm controls first
   const [consoleTab, setConsoleTab] = useState<'boost' | 'chefs'>('boost');
@@ -156,6 +158,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     setBoostLoading(true);
     try {
       const qs = new URLSearchParams({
+        scope: boostFilter,
         filter: boostFilter,
         q: boostSearch.trim(),
       });
@@ -235,6 +238,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
+          scope: boostFilter,
           filter: boostFilter,
           q: boostSearch.trim(),
           addLikes: bulkLikesAdd,
@@ -407,6 +411,16 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     return (
       <main className="max-w-md mx-auto px-4 py-14">
         <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5 shadow-xs">
+          {onBackToApp && (
+            <button
+              type="button"
+              onClick={onBackToApp}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Chefsbook App
+            </button>
+          )}
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C85814]">
               <ShieldCheck className="w-4 h-4" />

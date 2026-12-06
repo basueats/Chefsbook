@@ -7,6 +7,7 @@ import type {
   MessageThread,
   NavSection,
 } from '../src/types.ts';
+import { findChefByEmail, findChefById } from './chefStore.ts';
 import { sendWebPushToRecipients } from './pushService.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
 
@@ -108,6 +109,7 @@ function normalizeEmailKey(email?: string): string {
 export function pushChefNotification(params: {
   recipientIds: string[];
   recipientEmails?: string[];
+  recipientFirebaseUids?: string[];
   type: ChefNotificationType;
   actorId: string;
   actorEmail?: string;
@@ -121,17 +123,38 @@ export function pushChefNotification(params: {
   messageId?: string;
 }): { created: number; pushPromise: Promise<number> } {
   const actorEmailLower = (params.actorEmail || '').trim().toLowerCase();
-  const uniqueIds = Array.from(
-    new Set(params.recipientIds.map((id) => id.trim()).filter((id) => id && id !== params.actorId))
+  const resolvedEmails = new Set(
+    (params.recipientEmails || [])
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => e && e !== actorEmailLower)
   );
-  const uniqueEmailKeys = Array.from(
-    new Set(
-      (params.recipientEmails || [])
-        .map((e) => e.trim().toLowerCase())
-        .filter((e) => e && e !== actorEmailLower)
-        .map((e) => `email:${e}`)
-    )
+  const resolvedUids = new Set(
+    (params.recipientFirebaseUids || []).map((u) => u.trim()).filter(Boolean)
   );
+  const resolvedIds = new Set(
+    params.recipientIds.map((id) => id.trim()).filter((id) => id && id !== params.actorId)
+  );
+
+  for (const id of [...resolvedIds]) {
+    const c = findChefById(id);
+    if (c) {
+      if (c.email && c.email.trim().toLowerCase() !== actorEmailLower) {
+        resolvedEmails.add(c.email.trim().toLowerCase());
+      }
+      if (c.firebaseUid) resolvedUids.add(c.firebaseUid);
+    }
+  }
+  for (const em of [...resolvedEmails]) {
+    const c = findChefByEmail(em);
+    if (c) {
+      if (c.id && c.id !== params.actorId) resolvedIds.add(c.id);
+      if (c.firebaseUid) resolvedUids.add(c.firebaseUid);
+    }
+  }
+
+  const uniqueIds = Array.from(resolvedIds);
+  const uniqueEmails = Array.from(resolvedEmails);
+  const uniqueEmailKeys = uniqueEmails.map((e) => `email:${e}`);
   const storageKeys = [...uniqueIds, ...uniqueEmailKeys];
   if (storageKeys.length === 0) {
     return { created: 0, pushPromise: Promise.resolve(0) };
@@ -185,17 +208,24 @@ export function pushChefNotification(params: {
   }
 
   // Dispatch real Web Push alerts so locked phones & backgrounded apps wake up immediately
+  const deepUrl =
+    params.targetSection === 'messages' && params.targetId
+      ? `/?section=messages&targetId=${encodeURIComponent(params.targetId)}`
+      : `/?section=${encodeURIComponent(params.targetSection)}`;
+
   const pushPromise = sendWebPushToRecipients({
     recipientIds: uniqueIds,
-    recipientEmails: params.recipientEmails,
+    recipientEmails: uniqueEmails,
+    recipientFirebaseUids: Array.from(resolvedUids),
     actorId: params.actorId,
+    actorEmail: actorEmailLower,
     payload: {
       title: params.title.slice(0, 140),
       body: params.body.slice(0, 260),
       tag: sharedNotifId,
       targetSection: params.targetSection,
       targetId: params.targetId,
-      url: '/',
+      url: deepUrl,
       priority,
     },
   }).catch(() => 0);

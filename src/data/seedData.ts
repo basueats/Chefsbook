@@ -157,4 +157,16 @@ export const INITIAL_COMMUNITIES: CommunityGroup[] = [
     joined: true,
     coverImage: ASSETS.heroDining,
   },
+  {
+    id: 'grp-social',
+    name: 'Global Chef Social Live Feeds',
+    slug: 'c/global-chef-social',
+    description:
+      'Live embedded updates synced directly from Worldchefs, LinkedIn chef hashtags, Instagram chef pages, Facebook chef communities, and culinary Reddit feeds.',
+    category: 'Live Social',
+    creatorName: 'Chefsbook',
+    memberCount: 1,
+    joined: true,
+    coverImage: ASSETS.dishFeast,
+  },
 ];

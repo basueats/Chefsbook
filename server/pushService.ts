@@ -26,6 +26,7 @@ export interface StoredPushSubscription {
   };
   chefId: string;
   chefEmail?: string;
+  firebaseUid?: string;
   updatedAt: string;
 }
 
@@ -98,42 +99,68 @@ export function getVapidPublicKey(): string {
   return vapidKeys.publicKey;
 }
 
+export function getSubscribedChefIds(): string[] {
+  return Array.from(new Set(subscriptionsDb.items.map((s) => s.chefId).filter(Boolean)));
+}
+
+export function getSubscriptionCountForChef(chefId: string, chefEmail?: string): number {
+  const cleanId = chefId.trim();
+  const cleanEmail = (chefEmail || '').trim().toLowerCase();
+  return subscriptionsDb.items.filter(
+    (s) => s.chefId === cleanId || (cleanEmail && s.chefEmail === cleanEmail)
+  ).length;
+}
+
+function parseSubscriptionFields(subscription: {
+  endpoint?: unknown;
+  expirationTime?: unknown;
+  keys?: { p256dh?: unknown; auth?: unknown };
+}): { endpoint: string; expirationTime: number | null; p256dh: string; auth: string } | null {
+  const endpoint =
+    typeof subscription?.endpoint === 'string' ? subscription.endpoint.trim() : '';
+  const p256dh =
+    typeof subscription?.keys?.p256dh === 'string' ? subscription.keys.p256dh.trim() : '';
+  const auth =
+    typeof subscription?.keys?.auth === 'string' ? subscription.keys.auth.trim() : '';
+
+  if (!endpoint.startsWith('https://') || !p256dh || !auth) {
+    return null;
+  }
+
+  return {
+    endpoint,
+    expirationTime: typeof subscription.expirationTime === 'number' ? subscription.expirationTime : null,
+    p256dh,
+    auth,
+  };
+}
+
 export function savePushSubscriptionForChef(params: {
   chefId: string;
   chefEmail?: string;
+  firebaseUid?: string;
   subscription: {
     endpoint?: unknown;
     expirationTime?: unknown;
     keys?: { p256dh?: unknown; auth?: unknown };
   };
 }): boolean {
-  const endpoint =
-    typeof params.subscription?.endpoint === 'string' ? params.subscription.endpoint.trim() : '';
-  const p256dh =
-    typeof params.subscription?.keys?.p256dh === 'string'
-      ? params.subscription.keys.p256dh.trim()
-      : '';
-  const auth =
-    typeof params.subscription?.keys?.auth === 'string' ? params.subscription.keys.auth.trim() : '';
-
-  if (!endpoint.startsWith('https://') || !p256dh || !auth) {
-    return false;
-  }
+  const parsed = parseSubscriptionFields(params.subscription);
+  if (!parsed) return false;
 
   const normalizedEmail = (params.chefEmail || '').trim().toLowerCase();
+  const cleanUid = (params.firebaseUid || '').trim();
   const record: StoredPushSubscription = {
-    endpoint,
-    expirationTime:
-      typeof params.subscription.expirationTime === 'number'
-        ? params.subscription.expirationTime
-        : null,
-    keys: { p256dh, auth },
+    endpoint: parsed.endpoint,
+    expirationTime: parsed.expirationTime,
+    keys: { p256dh: parsed.p256dh, auth: parsed.auth },
     chefId: params.chefId,
     chefEmail: normalizedEmail || undefined,
+    firebaseUid: cleanUid || undefined,
     updatedAt: new Date().toISOString(),
   };
 
-  const existingIdx = subscriptionsDb.items.findIndex((s) => s.endpoint === endpoint);
+  const existingIdx = subscriptionsDb.items.findIndex((s) => s.endpoint === parsed.endpoint);
   if (existingIdx >= 0) {
     subscriptionsDb.items[existingIdx] = record;
   } else {
@@ -142,6 +169,34 @@ export function savePushSubscriptionForChef(params: {
       subscriptionsDb.items = subscriptionsDb.items.slice(-2000);
     }
   }
+  persistSubscriptions();
+  return true;
+}
+
+export function renewPushSubscription(params: {
+  oldEndpoint: string;
+  subscription: {
+    endpoint?: unknown;
+    expirationTime?: unknown;
+    keys?: { p256dh?: unknown; auth?: unknown };
+  };
+}): boolean {
+  const cleanOld = params.oldEndpoint.trim();
+  if (!cleanOld) return false;
+  const existingIdx = subscriptionsDb.items.findIndex((s) => s.endpoint === cleanOld);
+  if (existingIdx < 0) return false;
+
+  const parsed = parseSubscriptionFields(params.subscription);
+  if (!parsed) return false;
+
+  const prev = subscriptionsDb.items[existingIdx];
+  subscriptionsDb.items[existingIdx] = {
+    ...prev,
+    endpoint: parsed.endpoint,
+    expirationTime: parsed.expirationTime,
+    keys: { p256dh: parsed.p256dh, auth: parsed.auth },
+    updatedAt: new Date().toISOString(),
+  };
   persistSubscriptions();
   return true;
 }
@@ -159,7 +214,9 @@ export function removePushSubscription(endpoint: string): void {
 export async function sendWebPushToRecipients(params: {
   recipientIds: string[];
   recipientEmails?: string[];
+  recipientFirebaseUids?: string[];
   actorId?: string;
+  actorEmail?: string;
   payload: {
     title: string;
     body: string;
@@ -174,11 +231,21 @@ export async function sendWebPushToRecipients(params: {
   const emailSet = new Set(
     (params.recipientEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean)
   );
+  const uidSet = new Set(
+    (params.recipientFirebaseUids || []).map((u) => u.trim()).filter(Boolean)
+  );
+  for (const uid of uidSet) {
+    if (uid.length >= 8) idSet.add(`chef-g-${uid.slice(0, 8)}`);
+  }
+  const actorEmailLower = (params.actorEmail || '').trim().toLowerCase();
 
   const targets = subscriptionsDb.items.filter((sub) => {
     if (params.actorId && sub.chefId === params.actorId) return false;
+    if (actorEmailLower && sub.chefEmail && sub.chefEmail === actorEmailLower) return false;
     if (idSet.has(sub.chefId)) return true;
     if (sub.chefEmail && emailSet.has(sub.chefEmail)) return true;
+    if (sub.firebaseUid && uidSet.has(sub.firebaseUid)) return true;
+    if (sub.firebaseUid && idSet.has(`chef-g-${sub.firebaseUid.slice(0, 8)}`)) return true;
     return false;
   });
 
@@ -215,7 +282,7 @@ export async function sendWebPushToRecipients(params: {
           err && typeof err === 'object' && 'statusCode' in err
             ? Number((err as { statusCode?: unknown }).statusCode)
             : 0;
-        if (statusCode === 404 || statusCode === 410) {
+        if (statusCode === 404 || statusCode === 410 || statusCode === 401 || statusCode === 403) {
           staleEndpoints.push(sub.endpoint);
         }
       }

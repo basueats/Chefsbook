@@ -27,6 +27,8 @@ interface ReelsViewProps {
   reelsMeta?: ExternalFeedMeta;
   isSyncing: boolean;
   onSyncReels: () => void;
+  onCloseReels?: () => void;
+  onUserReelAction?: () => void;
   onMarkReelSeen?: (reelId: string) => void;
   onReelCompleted?: (reelId: string, isLastInBatch: boolean) => void;
   onToggleLikePost: (postId: string) => void;
@@ -46,6 +48,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   reelsMeta,
   isSyncing,
   onSyncReels,
+  onCloseReels,
+  onUserReelAction,
   onMarkReelSeen,
   onReelCompleted,
   onToggleLikePost,
@@ -214,6 +218,35 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     };
   }, [needsSoundGesture, isMuted, activeReelId]);
 
+  const pauseAndMuteAllReels = useCallback(() => {
+    Object.values(videoRefs.current).forEach((vid) => {
+      if (!vid) return;
+      try {
+        vid.muted = true;
+        vid.pause();
+      } catch {
+        // ignore video cleanup errors
+      }
+    });
+  }, []);
+
+  // Immediately stop & mute all Reels audio on unmount, tab hide, or screen lock
+  useEffect(() => {
+    const onHideOrBlur = () => {
+      if (document.visibilityState === 'hidden') {
+        pauseAndMuteAllReels();
+      }
+    };
+    const onPageHide = () => pauseAndMuteAllReels();
+    document.addEventListener('visibilitychange', onHideOrBlur);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHideOrBlur);
+      window.removeEventListener('pagehide', onPageHide);
+      pauseAndMuteAllReels();
+    };
+  }, [pauseAndMuteAllReels]);
+
   const scrollToIndex = useCallback(
     (nextIdx: number) => {
       const root = containerRef.current;
@@ -225,8 +258,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       }
       setActiveIndex(clamped);
       setIsPaused(false);
+      onUserReelAction?.();
     },
-    [reels.length]
+    [reels.length, onUserReelAction]
   );
 
   // Keyboard navigation (Up/Down/Space/M)
@@ -269,7 +303,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
 
   const handleTogglePlayOrUnmute = (reelId: string) => {
     const vid = videoRefs.current[reelId];
-    if (needsSoundGesture && !isMuted && vid) {
+    onUserReelAction?.();
+    if ((needsSoundGesture || (vid && vid.muted)) && !isMuted && vid) {
       vid.muted = false;
       vid.volume = 1;
       setNeedsSoundGesture(false);
@@ -280,6 +315,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   };
 
   const handleDoubleTapLike = (reel: CommunityPost) => {
+    onUserReelAction?.();
     if (!reel.likedByMe) {
       onToggleLikePost(reel.id);
     }
@@ -371,13 +407,30 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
 
           <button
             type="button"
-            onClick={onSyncReels}
+            onClick={() => {
+              onUserReelAction?.();
+              onSyncReels();
+            }}
             disabled={isSyncing}
             className="h-9 px-3 rounded-lg bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/10 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'Refreshing' : 'Fresh Reels'}</span>
           </button>
+
+          {onCloseReels && (
+            <button
+              type="button"
+              onClick={() => {
+                pauseAndMuteAllReels();
+                onCloseReels();
+              }}
+              aria-label="Close Reels"
+              className="w-9 h-9 rounded-lg bg-black/65 hover:bg-black/85 backdrop-blur-md border border-white/15 text-white inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 

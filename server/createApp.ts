@@ -62,8 +62,11 @@ import {
   sendDirectMessageInDb,
 } from './notificationsStore.ts';
 import {
+  getSubscribedChefIds,
+  getSubscriptionCountForChef,
   getVapidPublicKey,
   removePushSubscription,
+  renewPushSubscription,
   savePushSubscriptionForChef,
   sendWebPushToRecipients,
 } from './pushService.ts';
@@ -1259,10 +1262,27 @@ export function createApiApp(): express.Express {
     const saved = savePushSubscriptionForChef({
       chefId: chef.id,
       chefEmail: chef.email,
+      firebaseUid: chef.firebaseUid,
       subscription: req.body?.subscription,
     });
     if (!saved) {
       res.status(400).json({ error: 'Invalid Web Push subscription payload.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      subscribedCount: getSubscriptionCountForChef(chef.id, chef.email),
+    });
+  });
+
+  app.post('/api/push/renew', (req, res) => {
+    const oldEndpoint = typeof req.body?.oldEndpoint === 'string' ? req.body.oldEndpoint : '';
+    const renewed = renewPushSubscription({
+      oldEndpoint,
+      subscription: req.body?.subscription,
+    });
+    if (!renewed) {
+      res.status(404).json({ error: 'Existing push subscription not found for renewal.' });
       return;
     }
     res.json({ ok: true });
@@ -1288,14 +1308,19 @@ export function createApiApp(): express.Express {
     const sent = await sendWebPushToRecipients({
       recipientIds: [chef.id],
       recipientEmails: chef.email ? [chef.email] : undefined,
+      recipientFirebaseUids: chef.firebaseUid ? [chef.firebaseUid] : undefined,
       payload: {
         title: 'Chefsbook Alerts Active',
-        body: 'Lock-screen notifications are enabled for messages and new feed posts.',
+        body: 'Background push notifications are active for private messages and feed posts even when the app is closed.',
         tag: `test-${chef.id}-${Date.now()}`,
         targetSection: 'feed',
       },
     });
-    res.json({ ok: true, sent });
+    res.json({
+      ok: true,
+      sent,
+      subscriptionCount: getSubscriptionCountForChef(chef.id, chef.email),
+    });
   });
 
   // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
@@ -1560,10 +1585,11 @@ export function createApiApp(): express.Express {
     };
     const saved = addUserCommunityPost(newPost);
 
-    // Notify friends/followers & community chefs automatically whenever a new post is published
+    // Notify friends/followers, community chefs & ALL active Web Push subscribers automatically when a new post is published
     const followers = getFollowerIdsForChef(chef.id);
-    const communityChefs = getAllRegisteredChefIds(120);
-    const recipients = Array.from(new Set([...followers, ...communityChefs])).filter(
+    const communityChefs = getAllRegisteredChefIds(250);
+    const pushWatchers = getSubscribedChefIds();
+    const recipients = Array.from(new Set([...followers, ...communityChefs, ...pushWatchers])).filter(
       (id) => id !== chef.id
     );
     const recipientEmails = getRegisteredChefEmailsForIds(recipients);
@@ -1817,7 +1843,12 @@ export function createApiApp(): express.Express {
       return;
     }
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
-    const rawScope = typeof req.query.scope === 'string' ? req.query.scope : 'all';
+    const rawScope =
+      typeof req.query.scope === 'string'
+        ? req.query.scope
+        : typeof req.query.filter === 'string'
+        ? req.query.filter
+        : 'all';
     const scope =
       rawScope === 'user' || rawScope === 'feed' || rawScope === 'reels' ? rawScope : 'all';
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 80));
@@ -1831,7 +1862,12 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
-    const rawScope = typeof req.body?.scope === 'string' ? req.body.scope : 'user';
+    const rawScope =
+      typeof req.body?.scope === 'string'
+        ? req.body.scope
+        : typeof req.body?.filter === 'string'
+        ? req.body.filter
+        : 'user';
     const scope =
       rawScope === 'user' || rawScope === 'feed' || rawScope === 'reels' || rawScope === 'all'
         ? rawScope
