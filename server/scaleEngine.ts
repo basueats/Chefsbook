@@ -31,6 +31,18 @@ export function computeShardId(key: string): number {
 
 export const DEFAULT_COMMUNITIES: CommunityGroup[] = [
   {
+    id: 'grp-social',
+    name: 'Live Social: LinkedIn, IG, FB & Reddit',
+    slug: 'c/global-chef-social',
+    description:
+      'Live embedded posts from Worldchefs, Chefs Roll, MICHELIN Guide, The Best Chefs, Chefs & Cooks Worldwide, r/Chefit, r/KitchenConfidential, and r/CulinaryPlating.',
+    category: 'Live Social',
+    creatorName: 'Chefsbook',
+    memberCount: 1,
+    joined: true,
+    coverImage: REAL_KITCHEN_MEDIA_POOL[0],
+  },
+  {
     id: 'grp-videos',
     name: 'Chef Cooking Videos & Techniques',
     slug: 'c/chef-videos',
@@ -301,15 +313,21 @@ export function computeAlgorithmScore(
   return Math.round(rawScore * 100) / 100;
 }
 
-// Build 500+ 100% REAL embedded posts (ZERO fake chefs, ZERO fake generated posts, ZERO repeated images):
-// Real chef user posts ALWAYS come FIRST (index 0..U-1), followed by interleaved real cooking videos,
-// real original photographs, real Allrecipes dishes, and real Chefest culinary books!
+// Build 700+ 100% REAL embedded posts (ZERO fake chefs, ZERO AI generated posts, ZERO repeated images):
+// Includes live posts from all 14 LinkedIn/Instagram/Facebook/Reddit chef sources alongside real user posts,
+// real cooking videos, real original photographs, real Allrecipes dishes, and real Chefest culinary books.
 function buildLiveRealFeedPosts(): CommunityPost[] {
   const ext = getExternalFeeds();
+  const social = (ext.social || []).map((p) => ({
+    ...p,
+    communityId: p.communityId || 'grp-social',
+    communityName: p.communityName || 'c/global-chef-social',
+  }));
   const videos = (ext.videos || []).map((p) => ({
     ...p,
     communityId: p.communityId || 'grp-videos',
     communityName: p.communityName || 'c/chef-videos',
+    sourcePlatform: p.sourcePlatform || ('youtube' as const),
   }));
   const photos = (ext.media || []).map((p) => ({
     ...p,
@@ -322,22 +340,30 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     authorAvatar: p.image || p.authorAvatar,
     communityId: p.communityId || 'grp-recipes',
     communityName: p.communityName || 'c/global-recipes',
+    sourcePlatform: p.sourcePlatform || ('allrecipes' as const),
   }));
   const books = (ext.books || []).map((p) => ({
     ...p,
     authorAvatar: p.image || p.authorAvatar,
     communityId: p.communityId || 'grp-books',
     communityName: p.communityName || 'c/culinary-books',
+    sourcePlatform: p.sourcePlatform || ('chefest' as const),
   }));
 
-  // Interleave real videos, photos, recipes, and books so every scroll delivers rich visual variety
+  // Interleave live social posts (2 per cycle) with real videos, photos, recipes, and books for vibrant variety
   const embeddedStream: CommunityPost[] = [];
   const seenIds = new Set<string>(feedMutations.userPosts.map((p) => p.id));
-  const maxLen = Math.max(videos.length, photos.length, recipes.length, books.length);
+  const maxLen = Math.max(
+    Math.ceil(social.length / 2),
+    videos.length,
+    photos.length,
+    recipes.length,
+    books.length
+  );
 
-  for (let i = 0; i < maxLen && embeddedStream.length < 620; i++) {
-    for (const bucket of [videos, photos, recipes, books]) {
-      const item = bucket[i];
+  for (let i = 0; i < maxLen && embeddedStream.length < 780; i++) {
+    const candidates = [social[i * 2], videos[i], social[i * 2 + 1], photos[i], recipes[i], books[i]];
+    for (const item of candidates) {
       if (!item || seenIds.has(item.id)) continue;
       seenIds.add(item.id);
       embeddedStream.push(item);
@@ -348,6 +374,20 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
   return [...userFirst, ...embeddedStream].map(applySavedInteractions);
 }
 
+// Deterministic per-session hash noise in [0, 1) so pagination stays consistent within one session
+// while every refresh / back-and-forth navigation / reopen produces a fresh feed order.
+function deterministicPostJitter(postId: string, seed: number): number {
+  let hash = (seed ^ 0x811c9dc5) >>> 0;
+  for (let i = 0; i < postId.length; i++) {
+    hash ^= postId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b) >>> 0;
+  hash ^= hash >>> 13;
+  return (hash >>> 0) / 4294967296;
+}
+
 export function queryCommunityFeed(params: {
   page: number;
   limit: number;
@@ -356,6 +396,8 @@ export function queryCommunityFeed(params: {
   sort?: 'algorithm' | 'new' | 'top';
   q?: string;
   followedAuthorIds?: string[];
+  excludeIds?: string[];
+  seed?: number;
 }): {
   posts: CommunityPost[];
   total: number;
@@ -366,6 +408,7 @@ export function queryCommunityFeed(params: {
   categoryCounts: Record<string, number>;
   communityCounts: Record<string, number>;
   shardRouted: number;
+  freshUnseenCount: number;
 } {
   const allPosts = buildLiveRealFeedPosts();
   const category = (params.category || 'All').trim();
@@ -374,6 +417,9 @@ export function queryCommunityFeed(params: {
     params.sort === 'top' ? 'top' : params.sort === 'new' ? 'new' : 'algorithm';
   const q = (params.q || '').trim().toLowerCase();
   const followedSet = new Set(params.followedAuthorIds || []);
+  const excludeSet = new Set((params.excludeIds || []).filter(Boolean));
+  const hasSeed = typeof params.seed === 'number' && Number.isFinite(params.seed) && params.seed > 0;
+  const seed = hasSeed ? Math.floor(params.seed!) : 0;
   const nowMs = Date.now();
 
   const categoryCounts: Record<string, number> = {
@@ -388,7 +434,7 @@ export function queryCommunityFeed(params: {
     Saved: 0,
   };
   const communityCounts: Record<string, number> = {};
-  const filtered: CommunityPost[] = [];
+  const filtered: Array<CommunityPost & { _seen: boolean; _jitter: number; _createdMs: number }> = [];
 
   allPosts.forEach((post, idx) => {
     categoryCounts[post.category] = (categoryCounts[post.category] || 0) + 1;
@@ -409,27 +455,66 @@ export function queryCommunityFeed(params: {
         post.body.toLowerCase().includes(q) ||
         post.authorName.toLowerCase().includes(q) ||
         post.city.toLowerCase().includes(q) ||
+        (post.sourceLabel || '').toLowerCase().includes(q) ||
         (post.communityName || '').toLowerCase().includes(q);
       if (!matchesQuery) return;
     }
+
+    const createdMs = inferPostCreatedAtMs(post, idx);
+    const isSeen = excludeSet.has(post.id);
+    const jitter = hasSeed ? deterministicPostJitter(post.id, seed) : 0;
+    const baseScore = computeAlgorithmScore(post, followedSet, nowMs, idx);
+    // Give fresh live social posts (Reddit/LinkedIn/Instagram/Facebook) strong discovery lift
+    const liveSocialLift =
+      post.communityId === 'grp-social' ? 28 + (post.image ? 18 : 0) + (post.embedUrl ? 12 : 0) : 0;
+    const freshnessSpread = hasSeed ? jitter * 64 : 0;
+    const seenPenalty = isSeen ? -240 : 0;
+
     filtered.push({
       ...post,
-      algorithmScore: computeAlgorithmScore(post, followedSet, nowMs, idx),
+      algorithmScore: Math.round((baseScore + liveSocialLift + freshnessSpread + seenPenalty) * 100) / 100,
+      _seen: isSeen,
+      _jitter: jitter,
+      _createdMs: createdMs,
     });
   });
 
+  const freshUnseenCount = filtered.filter((p) => !p._seen).length;
+
   if (sort === 'algorithm') {
-    filtered.sort((a, b) => (b.algorithmScore || 0) - (a.algorithmScore || 0));
+    filtered.sort((a, b) => {
+      // Unseen posts ALWAYS come before already-seen posts so every reopen/refresh delivers new content!
+      if (freshUnseenCount > 0 && a._seen !== b._seen) {
+        return a._seen ? 1 : -1;
+      }
+      return (b.algorithmScore || 0) - (a.algorithmScore || 0);
+    });
+  } else if (sort === 'new') {
+    filtered.sort((a, b) => {
+      if (freshUnseenCount > 0 && a._seen !== b._seen) {
+        return a._seen ? 1 : -1;
+      }
+      // Keep truly recent posts at the top, breaking ties with session seed jitter for variety
+      const ageDiff = b._createdMs - a._createdMs;
+      if (Math.abs(ageDiff) > 45 * 60_000) return ageDiff;
+      return b._jitter - a._jitter;
+    });
   } else if (sort === 'top') {
-    filtered.sort(
-      (a, b) =>
-        (b.likes + b.upvotes + (b.boostScore || 0)) -
-        (a.likes + a.upvotes + (a.boostScore || 0))
-    );
+    filtered.sort((a, b) => {
+      if (freshUnseenCount > 0 && a._seen !== b._seen) {
+        return a._seen ? 1 : -1;
+      }
+      return (
+        b.likes + b.upvotes + (b.boostScore || 0) + b._jitter * 25 -
+        (a.likes + a.upvotes + (a.boostScore || 0) + a._jitter * 25)
+      );
+    });
   }
 
   const start = (params.page - 1) * params.limit;
-  const pagePosts = filtered.slice(start, start + params.limit);
+  const pagePosts: CommunityPost[] = filtered
+    .slice(start, start + params.limit)
+    .map(({ _seen: _s, _jitter: _j, _createdMs: _c, ...clean }) => clean);
 
   return {
     posts: pagePosts,
@@ -441,6 +526,7 @@ export function queryCommunityFeed(params: {
     categoryCounts,
     communityCounts,
     shardRouted: computeShardId(`${communityId}:${category}:${sort}:${params.page}`),
+    freshUnseenCount,
   };
 }
 

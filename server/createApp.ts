@@ -49,7 +49,9 @@ import {
   syncMediaFeed,
   syncRecipesFeed,
   syncReelsFeed,
+  syncSocialCommunityFeeds,
   syncVideosFeed,
+  triggerSocialFeedBackgroundRefresh,
 } from './contentSync.ts';
 import {
   getMessageThreadsForChef,
@@ -1446,7 +1448,7 @@ export function createApiApp(): express.Express {
     sendCompressedJson(req, res, { communities: DEFAULT_COMMUNITIES }, 'feed:communities');
   });
 
-  app.get('/api/feed/posts', (req, res) => {
+  app.get('/api/feed/posts', async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
     const category = typeof req.query.category === 'string' ? req.query.category : 'All';
@@ -1454,6 +1456,25 @@ export function createApiApp(): express.Express {
     const sort: 'algorithm' | 'new' | 'top' =
       req.query.sort === 'top' ? 'top' : req.query.sort === 'new' ? 'new' : 'algorithm';
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    const forceRefresh = req.query.refresh === '1';
+    const rawSeed = Number(req.query.seed);
+    const seed = Number.isFinite(rawSeed) && rawSeed > 0 ? rawSeed : undefined;
+    const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude.slice(0, 5000) : '';
+    const excludeIds = rawExclude
+      ? rawExclude
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 180)
+      : [];
+
+    const currentExt = getExternalFeeds();
+    if ((currentExt.social?.length || 0) === 0) {
+      await syncSocialCommunityFeeds().catch(() => {});
+    } else {
+      triggerSocialFeedBackgroundRefresh(forceRefresh);
+    }
+
     const viewer = extractBearerChef(req);
     const followedAuthorIds = viewer ? getFollowSummaryForChef(viewer.id).followingIds : [];
 
@@ -1465,7 +1486,16 @@ export function createApiApp(): express.Express {
       sort,
       q,
       followedAuthorIds,
+      excludeIds,
+      seed,
     });
+
+    if (seed || excludeIds.length > 0 || forceRefresh) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      sendCompressedJson(req, res, result);
+      return;
+    }
+
     const cacheKey = `feed:${page}:${limit}:${category}:${communityId}:${sort}:${q}:${followedAuthorIds.length}`;
     sendCompressedJson(req, res, result, cacheKey);
   });
@@ -1853,10 +1883,11 @@ export function createApiApp(): express.Express {
     res.json({ post: updated });
   });
 
-  // External Content Feeds: Live Instagram Chef Reels, 250+ Chef Videos, 150+ Photos, 150 Allrecipes Recipes, 146 Chefest Books
+  // External Content Feeds: Live 14-Source Social Feeds (LinkedIn/IG/FB/Reddit), Instagram Chef Reels, 250+ Chef Videos, 150+ Photos, 150 Allrecipes Recipes, 146 Chefest Books
   app.get('/api/feeds/external', async (_req, res) => {
     const current = getExternalFeeds();
     const pending: Promise<unknown>[] = [];
+    if ((current.social?.length || 0) < 10) pending.push(syncSocialCommunityFeeds());
     if (current.books.length < 20) pending.push(syncBooksFeed());
     if (current.recipes.length < 20) pending.push(syncRecipesFeed());
     if (current.media.length < 20) pending.push(syncMediaFeed());
@@ -1910,6 +1941,10 @@ export function createApiApp(): express.Express {
 
   app.post('/api/feeds/external/sync', async (req, res) => {
     const kind = typeof req.body?.kind === 'string' ? req.body.kind : 'all';
+    if (kind === 'social') {
+      res.json(await syncSocialCommunityFeeds());
+      return;
+    }
     if (kind === 'books') {
       res.json(await syncBooksFeed());
       return;
@@ -2027,7 +2062,10 @@ export function createApiApp(): express.Express {
 }
 
 export function startBackgroundSyncSchedulers() {
-  // Immediate initial sync for Chefest Books, Allrecipes Recipes, Culinary Photos, Chef Videos, Live Instagram Chef Reels, and Live Jobs
+  // Immediate initial sync for Live 14-Source Social Feeds (LinkedIn/IG/FB/Reddit), Chefest Books, Allrecipes Recipes, Culinary Photos, Chef Videos, Live Instagram Chef Reels, and Live Jobs
+  syncSocialCommunityFeeds().catch((err) => {
+    console.error('Initial live social community feeds sync failed:', err);
+  });
   syncBooksFeed().catch((err) => {
     console.error('Initial Chefest books sync failed:', err);
   });
@@ -2047,10 +2085,15 @@ export function startBackgroundSyncSchedulers() {
     console.error('Initial live jobs sync failed:', err);
   });
 
-  // Continuous 30-second live Instagram chef reel refresher so fresh reels stream continuously
+  // Continuous 15-second live Instagram chef reel refresher so fresh reels stream continuously
   setInterval(() => {
     syncReelsFeed({ quickBatch: true }).catch(() => {});
-  }, 30 * 1000);
+  }, 15 * 1000);
+
+  // Continuous 60-second live social feed refresher (Reddit, LinkedIn, Instagram, Facebook) so new posts appear live
+  setInterval(() => {
+    syncSocialCommunityFeeds().catch(() => {});
+  }, 60 * 1000);
 
   // Automatic 10-minute refresh scheduler for books, recipes, media, videos, and jobs
   setInterval(() => {

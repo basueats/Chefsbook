@@ -136,8 +136,10 @@ export interface CommunityPost {
   image?: string;
   video?: string;
   embedUrl?: string;
+  embedType?: 'video' | 'linkedin' | 'instagram';
   externalUrl?: string;
   sourceLabel?: string;
+  sourcePlatform?: 'reddit' | 'linkedin' | 'instagram' | 'facebook' | 'youtube' | 'allrecipes' | 'chefest' | 'gronda';
   isExtracted?: boolean;
   isUserPost?: boolean;
   playCount?: number;
@@ -168,12 +170,14 @@ export interface ExternalFeedsResponse {
   books: CommunityPost[];
   videos?: CommunityPost[];
   reels?: CommunityPost[];
+  social?: CommunityPost[];
   meta: {
     media: ExternalFeedMeta;
     recipes: ExternalFeedMeta;
     books: ExternalFeedMeta;
     videos?: ExternalFeedMeta;
     reels?: ExternalFeedMeta;
+    social?: ExternalFeedMeta;
   };
 }
 
