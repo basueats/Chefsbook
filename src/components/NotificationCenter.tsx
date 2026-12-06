@@ -73,45 +73,59 @@ export const NotificationToasts: React.FC<NotificationToastsProps> = ({
       aria-live="polite"
       className="fixed top-14 lg:top-20 right-3 sm:right-5 z-[68] flex flex-col gap-2.5 w-[calc(100vw-24px)] max-w-sm pointer-events-none"
     >
-      {toasts.map((notif) => (
-        <div
-          key={notif.id}
-          className="pointer-events-auto bg-white border border-slate-200 shadow-2xl rounded-xl p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-top-2 duration-200"
-        >
-          <button
-            type="button"
-            onClick={() => onOpen(notif)}
-            className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer"
+      {toasts.map((notif) => {
+        const isHighPriorityMsg = notif.type === 'message' || notif.priority === 'high';
+        return (
+          <div
+            key={notif.id}
+            className={`pointer-events-auto bg-white shadow-2xl rounded-xl p-3.5 flex items-start gap-3 animate-in fade-in slide-in-from-top-2 duration-200 ${
+              isHighPriorityMsg
+                ? 'border-2 border-emerald-600 ring-2 ring-emerald-500/20'
+                : 'border border-slate-200'
+            }`}
           >
-            <div className="relative shrink-0">
-              <ResilientImage
-                src={notif.actorAvatar}
-                alt={notif.actorName}
-                className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
-              />
-              <span className="absolute -bottom-1 -right-1">
-                <NotificationTypeBadge type={notif.type} />
-              </span>
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-1">
-                {notif.title}
-              </p>
-              <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
-                {notif.body}
-              </p>
-            </div>
-          </button>
-          <button
-            type="button"
-            onClick={() => onDismiss(notif.id)}
-            aria-label="Dismiss alert"
-            className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      ))}
+            <button
+              type="button"
+              onClick={() => onOpen(notif)}
+              className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer"
+            >
+              <div className="relative shrink-0">
+                <ResilientImage
+                  src={notif.actorAvatar}
+                  alt={notif.actorName}
+                  className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
+                />
+                <span className="absolute -bottom-1 -right-1">
+                  <NotificationTypeBadge type={notif.type} />
+                </span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-1">
+                    {notif.title}
+                  </p>
+                  {isHighPriorityMsg && (
+                    <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                      Reply →
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
+                  {notif.body}
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onDismiss(notif.id)}
+              aria-label="Dismiss alert"
+              className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 };

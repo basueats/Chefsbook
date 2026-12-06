@@ -36,8 +36,10 @@ import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
+  ensureChefE2EEIdentityInFirestore,
   fetchAllChefsForAdminFromFirestore,
   fetchFollowedChefIdsFromFirestore,
+  fetchPeerE2EEPublicKeyFromFirestore,
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
   isBootstrappedAdminEmail,
@@ -56,6 +58,16 @@ import { NotificationPanel, NotificationToasts } from './components/Notification
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { useAutoNotifications } from './hooks/useAutoNotifications';
+import {
+  ChefE2EEKeyPair,
+  encryptMessagePayload,
+  EncryptedEnvelope,
+  generateE2EEKeyPair,
+  getLocalKeyPair,
+  isValidPublicKeyJwkString,
+  isWebCryptoAvailable,
+  saveLocalKeyPair,
+} from './utils/e2ee';
 
 function usePersistedState<T>(key: string, fallback: T): [T, React.Dispatch<React.SetStateAction<T>>] {
   const [state, setState] = useState<T>(() => {
@@ -100,6 +112,9 @@ export default function App() {
   const followingIdsRef = useRef<string[]>([]);
   followingIdsRef.current = followingIds;
   const viewedPostsSessionRef = useRef<Set<string>>(new Set());
+  const [myE2EEKeyPair, setMyE2EEKeyPair] = useState<ChefE2EEKeyPair | null>(null);
+  const myE2EEKeyPairRef = useRef<ChefE2EEKeyPair | null>(null);
+  myE2EEKeyPairRef.current = myE2EEKeyPair;
 
   // Sharded 1,000,000+ Chef Directory State
   const [chefs, setChefs] = useState<Chef[]>(INITIAL_CHEFS);
@@ -567,7 +582,7 @@ export default function App() {
     }
   }, [effectiveAdminToken, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
-  // Track seen reels persistently so quit/relaunch or returning never replays the old watched reel
+  // Track seen reels persistently so quit/relaunch or returning never replays old watched reels
   const SEEN_REELS_STORAGE_KEY = 'chefsbook_seen_reels_v1';
   const seenReelsRef = useRef<string[]>(
     (() => {
@@ -582,6 +597,11 @@ export default function App() {
   );
   const reelsSessionSeedRef = useRef<number>(Date.now());
   const reelsPollInFlightRef = useRef<boolean>(false);
+  // Pre-fetched fresh reels buffer: NEVER mutates active playing reel mid-playback (zero stutter!)
+  const pendingFreshReelsRef = useRef<{
+    reels: CommunityPost[];
+    meta?: ExternalFeedsResponse['meta']['reels'];
+  } | null>(null);
   const activeSectionRef = useRef<NavSection>(activeSection);
   activeSectionRef.current = activeSection;
 
@@ -598,30 +618,9 @@ export default function App() {
     }
   }, []);
 
-  const fetchFreshReelsTick = useCallback(async (opts?: { forceRotate?: boolean; forceRefresh?: boolean }) => {
-    if (reelsPollInFlightRef.current) return;
-    reelsPollInFlightRef.current = true;
-    try {
-      const seenList = seenReelsRef.current;
-      const qs = new URLSearchParams({
-        seed: String(reelsSessionSeedRef.current),
-        t: String(Date.now()),
-      });
-      if (seenList.length > 0) {
-        qs.set('exclude', seenList.slice(-140).join(','));
-      }
-      if (opts?.forceRefresh) {
-        qs.set('refresh', '1');
-      }
-      const res = await fetch(`/api/feeds/reels?${qs.toString()}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        reels?: CommunityPost[];
-        meta?: ExternalFeedsResponse['meta']['reels'];
-      };
-      const incoming = Array.isArray(data.reels) ? data.reels : [];
+  const applyIncomingReelsList = useCallback(
+    (incoming: CommunityPost[], meta?: ExternalFeedsResponse['meta']['reels']) => {
       if (incoming.length === 0) return;
-
       setExternalFeeds((prev) => {
         const existingReels = prev.reels || [];
         const existingById = new Map(existingReels.map((r) => [r.id, r]));
@@ -638,41 +637,102 @@ export default function App() {
             : r;
         });
 
-        let nextReels: CommunityPost[];
-        if (opts?.forceRotate || activeSectionRef.current !== 'reels' || existingReels.length === 0) {
-          // Immediately place unseen fresh reels at the very front so old reels NEVER reappear on launch/return
-          nextReels = hydratedIncoming;
-        } else {
-          // While actively watching a reel, keep the currently playing leading reel smooth while streaming fresh unseen reels right after it every 1s
-          const currentLead = existingReels[0];
-          const restFresh = hydratedIncoming.filter((r) => r.id !== currentLead.id);
-          nextReels = [currentLead, ...restFresh];
-        }
-
         return {
           ...prev,
-          reels: nextReels,
+          reels: hydratedIncoming,
           meta: {
             ...prev.meta,
-            reels: data.meta || prev.meta.reels,
+            reels: meta || prev.meta.reels,
           },
         };
       });
-    } catch {
-      // ignore transient offline hiccups
-    } finally {
-      reelsPollInFlightRef.current = false;
-    }
-  }, []);
+    },
+    []
+  );
 
-  // Live 1-second Reels auto-refresh + immediate unseen rotation on launch, quit/reopen, focus, pageshow, or tab switch
+  const fetchFreshReelsTick = useCallback(
+    async (opts?: { forceRotate?: boolean; forceRefresh?: boolean; bufferOnly?: boolean }) => {
+      if (reelsPollInFlightRef.current) return;
+      reelsPollInFlightRef.current = true;
+      try {
+        const seenList = seenReelsRef.current;
+        const qs = new URLSearchParams({
+          seed: String(reelsSessionSeedRef.current),
+          t: String(Date.now()),
+        });
+        if (seenList.length > 0) {
+          qs.set('exclude', seenList.slice(-140).join(','));
+        }
+        if (opts?.forceRefresh) {
+          qs.set('refresh', '1');
+        }
+        const res = await fetch(`/api/feeds/reels?${qs.toString()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          reels?: CommunityPost[];
+          meta?: ExternalFeedsResponse['meta']['reels'];
+        };
+        const incoming = Array.isArray(data.reels) ? data.reels : [];
+        if (incoming.length === 0) return;
+
+        // If user is currently watching Reels and this is a background prefetch, stage it cleanly without interrupting playback
+        if (opts?.bufferOnly && activeSectionRef.current === 'reels') {
+          pendingFreshReelsRef.current = { reels: incoming, meta: data.meta };
+          return;
+        }
+
+        pendingFreshReelsRef.current = null;
+        applyIncomingReelsList(incoming, data.meta);
+      } catch {
+        // ignore transient offline hiccups
+      } finally {
+        reelsPollInFlightRef.current = false;
+      }
+    },
+    [applyIncomingReelsList]
+  );
+
+  // Called ONLY after a reel plays completely to the end (`onEnded`): swap/append fresh unseen reels smoothly
+  const handleReelCompleted = useCallback(
+    (completedReelId: string, isLastInBatch: boolean) => {
+      markReelSeen(completedReelId);
+      reelsSessionSeedRef.current = Date.now();
+      const buffered = pendingFreshReelsRef.current;
+
+      if (isLastInBatch) {
+        if (buffered && buffered.reels.length > 0) {
+          const unseen = buffered.reels.filter((r) => r.id !== completedReelId);
+          pendingFreshReelsRef.current = null;
+          if (unseen.length > 0) {
+            applyIncomingReelsList(unseen, buffered.meta);
+          }
+        }
+        void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+        return;
+      }
+
+      // Still have pre-buffered reels ahead: quietly prefetch the next fresh batch in the background
+      if (!buffered) {
+        void fetchFreshReelsTick({ forceRefresh: true, bufferOnly: true });
+      }
+    },
+    [markReelSeen, applyIncomingReelsList, fetchFreshReelsTick]
+  );
+
+  // High-frequency background prefetch + instant unseen refresh on launch, quit/reopen, focus, pageshow
   useEffect(() => {
     reelsSessionSeedRef.current = Date.now();
     void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
 
-    const oneSecondInterval = window.setInterval(() => {
-      void fetchFreshReelsTick({ forceRotate: false });
-    }, 1000);
+    // Background prefetch every 10s so fresh reels are always ready WITHOUT stuttering active playback
+    const bgPrefetchInterval = window.setInterval(() => {
+      reelsSessionSeedRef.current = Date.now();
+      void fetchFreshReelsTick({
+        forceRotate: activeSectionRef.current !== 'reels',
+        forceRefresh: true,
+        bufferOnly: activeSectionRef.current === 'reels',
+      });
+    }, 10_000);
 
     const handleInstantReturnRefresh = () => {
       if (document.visibilityState === 'hidden') return;
@@ -685,20 +745,25 @@ export default function App() {
     window.addEventListener('pageshow', handleInstantReturnRefresh);
 
     return () => {
-      window.clearInterval(oneSecondInterval);
+      window.clearInterval(bgPrefetchInterval);
       document.removeEventListener('visibilitychange', handleInstantReturnRefresh);
       window.removeEventListener('focus', handleInstantReturnRefresh);
       window.removeEventListener('pageshow', handleInstantReturnRefresh);
     };
   }, [fetchFreshReelsTick]);
 
-  // Immediately rotate to a fresh unseen reel whenever opening Reels / Feed / Media
+  // Immediately load fresh unseen reels whenever navigating back-and-forth into Reels / Feed / Media
   useEffect(() => {
     if (activeSection === 'reels' || activeSection === 'feed' || activeSection === 'media') {
       reelsSessionSeedRef.current = Date.now();
-      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: activeSection === 'reels' });
+      if (pendingFreshReelsRef.current && pendingFreshReelsRef.current.reels.length > 0) {
+        const staged = pendingFreshReelsRef.current;
+        pendingFreshReelsRef.current = null;
+        applyIncomingReelsList(staged.reels, staged.meta);
+      }
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
     }
-  }, [activeSection, fetchFreshReelsTick]);
+  }, [activeSection, applyIncomingReelsList, fetchFreshReelsTick]);
 
   // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, and Chefest Books when opening those sections
   const autoSyncedSectionRef = useRef<Record<string, boolean>>({});
@@ -723,10 +788,16 @@ export default function App() {
     }
   }, [activeSection, externalFeeds, syncingExternalKind, handleSyncExternalFeed]);
 
-  // Merge live server-backed & Firestore direct message threads chronologically with local state
+  // Merge live server-backed & Firestore direct message threads chronologically with strict ID deduplication & monotonic receipt status
   const handleMergeServerThreads = useCallback(
     (serverThreads: MessageThread[]) => {
       if (serverThreads.length === 0) return;
+      const statusRank: Record<string, number> = {
+        sending: 0,
+        sent: 1,
+        delivered: 2,
+        seen: 3,
+      };
       setThreads((prev) => {
         const byParticipant = new Map<string, MessageThread>();
         for (const t of prev) {
@@ -742,17 +813,39 @@ export default function App() {
               msgById.set(m.id, m);
             }
             for (const m of st.messages) {
-              msgById.set(m.id, m);
+              const old = msgById.get(m.id);
+              if (!old) {
+                msgById.set(m.id, m);
+              } else {
+                const oldRank = statusRank[old.status || 'sent'] ?? 1;
+                const newRank = statusRank[m.status || 'sent'] ?? 1;
+                msgById.set(m.id, {
+                  ...old,
+                  ...m,
+                  // Preserve locally decrypted or optimistic text/image if server only returned ciphertext
+                  text: m.text || old.text,
+                  image: m.image || old.image,
+                  status: newRank >= oldRank ? m.status || old.status : old.status,
+                  deliveredAtMs: Math.max(old.deliveredAtMs || 0, m.deliveredAtMs || 0) || undefined,
+                  seenAtMs: Math.max(old.seenAtMs || 0, m.seenAtMs || 0) || undefined,
+                  notificationSent: Boolean(old.notificationSent || m.notificationSent),
+                  pushDeliveredCount: Math.max(old.pushDeliveredCount || 0, m.pushDeliveredCount || 0),
+                  encrypted: Boolean(old.encrypted || m.encrypted),
+                });
+              }
             }
             const mergedMessages = Array.from(msgById.values()).sort(
               (a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0)
+            );
+            const hasUnreadThem = mergedMessages.some(
+              (m) => m.sender === 'them' && m.status !== 'seen'
             );
             byParticipant.set(st.participantId, {
               ...existing,
               ...st,
               participantName: st.participantName || existing.participantName,
               participantAvatar: st.participantAvatar || existing.participantAvatar,
-              unread: Boolean(st.unread || existing.unread),
+              unread: Boolean(st.unread && hasUnreadThem),
               messages: mergedMessages,
             });
           }
@@ -763,7 +856,7 @@ export default function App() {
     [setThreads]
   );
 
-  // Always-on automatic notifications + Web Push for lock-screen alerts
+  // Always-on automatic notifications + Web Push for lock-screen alerts + E2EE server thread decryption
   const {
     notifications,
     unreadCount: unreadNotificationsCount,
@@ -771,6 +864,7 @@ export default function App() {
     dismissToast,
     markRead: markNotificationsRead,
     pollNow,
+    decryptThreadsIfNeeded,
     supportsPush,
     notificationPermission,
     pushSubscribed,
@@ -779,6 +873,8 @@ export default function App() {
   } = useAutoNotifications({
     currentChef,
     authToken: authToken || '',
+    activeSection,
+    myPrivateKeyJwk: myE2EEKeyPair?.privateKeyJwk,
     onServerThreads: handleMergeServerThreads,
   });
 
@@ -813,13 +909,33 @@ export default function App() {
     (participantId: string) => {
       const targetThread = threadsRef.current.find((t) => t.participantId === participantId);
       const unreadMsgIds = targetThread
-        ? targetThread.messages.filter((m) => m.sender === 'them').map((m) => m.id)
+        ? targetThread.messages
+            .filter((m) => m.sender === 'them' && m.status !== 'seen')
+            .map((m) => m.id)
         : [];
       if (unreadMsgIds.length > 0) {
         void markFirestoreMessagesRead(unreadMsgIds).catch(() => {});
       }
+      const nowMs = Date.now();
       setThreads((prev) =>
-        prev.map((t) => (t.participantId === participantId ? { ...t, unread: false } : t))
+        prev.map((t) =>
+          t.participantId === participantId
+            ? {
+                ...t,
+                unread: false,
+                messages: t.messages.map((m) =>
+                  m.sender === 'them'
+                    ? {
+                        ...m,
+                        status: 'seen',
+                        deliveredAtMs: m.deliveredAtMs || nowMs,
+                        seenAtMs: m.seenAtMs || nowMs,
+                      }
+                    : m
+                ),
+              }
+            : t
+        )
       );
       if (authTokenRef.current) {
         void fetch(`/api/messages/threads/${encodeURIComponent(participantId)}/read`, {
@@ -990,9 +1106,18 @@ export default function App() {
       fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
       void hydrateFollowsAndUserPosts(payload.token);
       fetchCommunityFeedPage(1, feedFilter, false);
+      // Immediately refresh fresh unseen reels on login
+      reelsSessionSeedRef.current = Date.now();
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [fetchChefsDirectory, hydrateFollowsAndUserPosts, fetchCommunityFeedPage, feedFilter]
+    [
+      fetchChefsDirectory,
+      hydrateFollowsAndUserPosts,
+      fetchCommunityFeedPage,
+      feedFilter,
+      fetchFreshReelsTick,
+    ]
   );
 
   const handleAuthenticatedRef = useRef(handleAuthenticated);
@@ -1034,6 +1159,56 @@ export default function App() {
     };
   }, []);
 
+  // Initialize client-side P2P ECDH P-256 identity keypair immediately on login (works for Google & Email OTP chefs)
+  useEffect(() => {
+    if (!currentChef || !authToken || !isWebCryptoAvailable()) return;
+    let cancelled = false;
+
+    const bootstrapE2EE = async () => {
+      let kp: ChefE2EEKeyPair | null = null;
+      if (auth.currentUser && auth.currentUser.emailVerified) {
+        kp = await ensureChefE2EEIdentityInFirestore(currentChef.id).catch(() => null);
+      }
+      if (!kp) {
+        kp = getLocalKeyPair(currentChef.id);
+      }
+      if (!kp) {
+        kp = await generateE2EEKeyPair().catch(() => null);
+        if (kp) saveLocalKeyPair(currentChef.id, kp);
+      }
+      if (!kp || cancelled) return;
+
+      setMyE2EEKeyPair(kp);
+      setCurrentChef((prev) =>
+        prev && prev.e2eePublicKey !== kp!.publicKeyJwk
+          ? { ...prev, e2eePublicKey: kp!.publicKeyJwk }
+          : prev
+      );
+
+      // Publish our ECDH P-256 public key to the server directory so peers can encrypt P2P messages immediately
+      void fetch('/api/chefs/e2ee-key', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ publicKeyJwk: kp.publicKeyJwk }),
+      }).catch(() => {});
+    };
+
+    void bootstrapE2EE();
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && !cancelled) {
+        void bootstrapE2EE();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [currentChef?.id, authToken]);
+
   // Permanent Cloud Firestore sync & rehydration so real chefs, locked portraits, follows, & chef posts survive restarts
   useEffect(() => {
     if (!currentChef || !authToken) return;
@@ -1045,6 +1220,12 @@ export default function App() {
       if (currentChef.profileCompleted !== false) {
         await saveChefProfileToFirestore(currentChef).catch(() => {});
       }
+      // Ensure our E2EE public key is published on chefsPublic/{uid} after profile write
+      void ensureChefE2EEIdentityInFirestore(currentChef.id)
+        .then((kp) => {
+          if (kp && !cancelled) setMyE2EEKeyPair(kp);
+        })
+        .catch(() => {});
 
       try {
         const fbUser = auth.currentUser;
@@ -1075,6 +1256,8 @@ export default function App() {
                   avatarLocked: Boolean(existing.avatarLocked || c.avatarLocked),
                   email: existing.email || c.email,
                   phone: existing.phone || c.phone,
+                  firebaseUid: existing.firebaseUid || c.firebaseUid,
+                  e2eePublicKey: c.e2eePublicKey || existing.e2eePublicKey,
                 });
               }
             }
@@ -1585,16 +1768,57 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleSendWhatsAppMessage = (recipient: Chef, text: string, image?: string) => {
+  const handleSendWhatsAppMessage = async (recipient: Chef, text: string, image?: string) => {
     const nowMs = Date.now();
     const msgId = `dm-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+    const formattedTime = new Date(nowMs).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    // Resolve real P2P ECDH P-256 encryption keys if both participants have keys
+    const myKeyPair = myE2EEKeyPairRef.current;
+    let peerPublicKey: string | null = isValidPublicKeyJwkString(recipient.e2eePublicKey)
+      ? recipient.e2eePublicKey
+      : null;
+
+    if (!peerPublicKey && myKeyPair) {
+      peerPublicKey = await fetchPeerE2EEPublicKeyFromFirestore(recipient).catch(() => null);
+      if (peerPublicKey) {
+        setChefs((prev) =>
+          prev.map((c) => (c.id === recipient.id ? { ...c, e2eePublicKey: peerPublicKey! } : c))
+        );
+      }
+    }
+
+    let envelope: EncryptedEnvelope | undefined;
+    if (myKeyPair && peerPublicKey) {
+      try {
+        envelope = await encryptMessagePayload(
+          myKeyPair.privateKeyJwk,
+          myKeyPair.publicKeyJwk,
+          peerPublicKey,
+          { text, image }
+        );
+      } catch {
+        envelope = undefined;
+      }
+    }
+
     const newMessage = {
       id: msgId,
       sender: 'me' as const,
       text,
       image,
-      time: new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: formattedTime,
       createdAtMs: nowMs,
+      status: 'sending' as const,
+      encrypted: Boolean(envelope),
+      ciphertext: envelope?.ciphertext,
+      iv: envelope?.iv,
+      e2eeVersion: envelope?.e2eeVersion,
+      senderPublicKey: envelope?.senderPublicKey,
+      recipientPublicKey: envelope?.recipientPublicKey,
     };
 
     setMessageSendError('');
@@ -1605,6 +1829,7 @@ export default function App() {
           t.participantName.toLowerCase() === recipient.name.toLowerCase()
       );
       if (existing) {
+        if (existing.messages.some((m) => m.id === msgId)) return prev;
         return prev.map((t) =>
           t.id === existing.id
             ? { ...t, unread: false, messages: [...t.messages, newMessage] }
@@ -1612,7 +1837,7 @@ export default function App() {
         );
       }
       const created: MessageThread = {
-        id: `msg-${nowMs}`,
+        id: `thread-${recipient.id}`,
         participantId: recipient.id,
         participantName: recipient.name,
         participantRole: recipient.title,
@@ -1640,14 +1865,25 @@ export default function App() {
           recipientRole: recipient.title,
           recipientWorkplace: recipient.currentWorkplace,
           recipientAvatar: recipient.avatar,
-          text,
-          image,
+          // Send ZERO plaintext over wire when E2EE envelope is present
+          text: envelope ? '' : text,
+          image: envelope ? undefined : image,
+          ciphertext: envelope?.ciphertext,
+          iv: envelope?.iv,
+          e2eeVersion: envelope?.e2eeVersion,
+          senderPublicKey: envelope?.senderPublicKey,
+          recipientPublicKey: envelope?.recipientPublicKey,
           createdAtMs: nowMs,
         }),
       })
         .then(async (res) => {
           const data = (await res.json().catch(() => null)) as
-            | { threads?: MessageThread[]; error?: string }
+            | {
+                threads?: MessageThread[];
+                notificationSent?: boolean;
+                pushDeliveredCount?: number;
+                error?: string;
+              }
             | null;
           if (!res.ok) {
             setMessageSendError(
@@ -1655,8 +1891,29 @@ export default function App() {
             );
             return;
           }
+          // Stamp sent + notification receipt cleanly on this exact message ID
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.participantId === recipient.id
+                ? {
+                    ...t,
+                    messages: t.messages.map((m) =>
+                      m.id === msgId
+                        ? {
+                            ...m,
+                            status: m.status === 'sending' ? 'sent' : m.status,
+                            notificationSent: Boolean(data?.notificationSent ?? true),
+                            pushDeliveredCount: data?.pushDeliveredCount ?? m.pushDeliveredCount,
+                          }
+                        : m
+                    ),
+                  }
+                : t
+            )
+          );
           if (data && Array.isArray(data.threads)) {
-            handleMergeServerThreads(data.threads);
+            const decrypted = await decryptThreadsIfNeeded(data.threads);
+            handleMergeServerThreads(decrypted);
           }
           void pollNow();
         })
@@ -1665,14 +1922,15 @@ export default function App() {
         });
     }
 
-    // Mirror message into Cloud Firestore for instant cross-device & cross-browser delivery
+    // Mirror encrypted message into Cloud Firestore for instant cross-device & cross-browser delivery
     void saveDirectMessageToFirestore({
       id: msgId,
       sender: currentChef,
       recipient,
-      text,
-      image,
-      time: newMessage.time,
+      text: envelope ? '' : text,
+      image: envelope ? undefined : image,
+      envelope,
+      time: formattedTime,
       createdAtMs: nowMs,
     }).catch(() => {});
   };
@@ -1835,6 +2093,7 @@ export default function App() {
               void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
             }}
             onMarkReelSeen={markReelSeen}
+            onReelCompleted={handleReelCompleted}
             onToggleLikePost={handleToggleLikePost}
             onToggleSavePost={handleToggleSavePost}
             onAddComment={handleAddComment}
@@ -1954,10 +2213,13 @@ export default function App() {
             chefs={chefs}
             threads={threads}
             selectedChefId={chatChefId}
+            myPublicKeyJwk={myE2EEKeyPair?.publicKeyJwk}
             sendError={messageSendError}
             onClearSendError={() => setMessageSendError('')}
             onSelectChefProfile={handleSelectChefProfile}
-            onSendMessage={handleSendWhatsAppMessage}
+            onSendMessage={(recipient, text, image) => {
+              void handleSendWhatsAppMessage(recipient, text, image);
+            }}
             onMarkThreadRead={handleMarkThreadRead}
           />
         )}

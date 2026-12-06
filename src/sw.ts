@@ -116,6 +116,7 @@ sw.addEventListener(
       typeof payload.targetSection === 'string' ? payload.targetSection : 'feed';
     const targetId = typeof payload.targetId === 'string' ? payload.targetId : undefined;
     const url = typeof payload.url === 'string' && payload.url ? payload.url : '/';
+    const isHighPriority = payload.priority === 'high' || targetSection === 'messages';
 
     event.waitUntil(
       sw.registration.showNotification(title, {
@@ -124,7 +125,8 @@ sw.addEventListener(
         badge: '/pwa-192x192.png',
         tag,
         renotify: true,
-        vibrate: [180, 70, 180],
+        requireInteraction: isHighPriority,
+        vibrate: isHighPriority ? [220, 80, 220, 80, 260] : [180, 70, 180],
         data: {
           url,
           targetSection,

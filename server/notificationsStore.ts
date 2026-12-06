@@ -17,7 +17,7 @@ interface NotificationsDb {
   byRecipient: Record<string, ChefNotification[]>;
 }
 
-interface StoredDirectMessage {
+export interface StoredDirectMessage {
   id: string;
   senderId: string;
   senderEmail?: string;
@@ -35,9 +35,18 @@ interface StoredDirectMessage {
   recipientAvatar: string;
   text: string;
   image?: string;
+  ciphertext?: string;
+  iv?: string;
+  e2eeVersion?: string;
+  senderPublicKey?: string;
+  recipientPublicKey?: string;
   createdAtMs: number;
   time: string;
+  deliveredAtMs?: number;
+  seenAtMs?: number;
   readByRecipient: boolean;
+  notificationSent?: boolean;
+  pushDeliveredCount?: number;
 }
 
 interface MessagesDb {
@@ -63,7 +72,15 @@ function loadMessagesDb(): MessagesDb {
     if (fs.existsSync(MESSAGES_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(MESSAGES_FILE, 'utf8')) as Partial<MessagesDb>;
       if (parsed && Array.isArray(parsed.messages)) {
-        return { messages: parsed.messages };
+        // Deduplicate any historical duplicate message IDs on boot
+        const seen = new Set<string>();
+        const deduped: StoredDirectMessage[] = [];
+        for (const m of parsed.messages) {
+          if (!m || typeof m.id !== 'string' || seen.has(m.id)) continue;
+          seen.add(m.id);
+          deduped.push(m);
+        }
+        return { messages: deduped };
       }
     }
   } catch {
@@ -100,7 +117,9 @@ export function pushChefNotification(params: {
   body: string;
   targetSection: NavSection;
   targetId?: string;
-}): number {
+  priority?: 'high' | 'normal';
+  messageId?: string;
+}): { created: number; pushPromise: Promise<number> } {
   const actorEmailLower = (params.actorEmail || '').trim().toLowerCase();
   const uniqueIds = Array.from(
     new Set(params.recipientIds.map((id) => id.trim()).filter((id) => id && id !== params.actorId))
@@ -114,14 +133,31 @@ export function pushChefNotification(params: {
     )
   );
   const storageKeys = [...uniqueIds, ...uniqueEmailKeys];
-  if (storageKeys.length === 0) return 0;
+  if (storageKeys.length === 0) {
+    return { created: 0, pushPromise: Promise.resolve(0) };
+  }
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const sharedNotifId = `ntf-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+  const safeMessageId =
+    typeof params.messageId === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(params.messageId)
+      ? params.messageId
+      : undefined;
+  const sharedNotifId = safeMessageId
+    ? `dm-ntf-${safeMessageId}`
+    : `ntf-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+  const priority = params.priority || (params.type === 'message' ? 'high' : 'normal');
   let created = 0;
 
   for (const key of storageKeys) {
+    const existing = Array.isArray(notificationsDb.byRecipient[key])
+      ? notificationsDb.byRecipient[key]
+      : [];
+    // Idempotent: never insert duplicate notification for the same messageId
+    if (existing.some((n) => n.id === sharedNotifId)) {
+      continue;
+    }
+
     const notif: ChefNotification = {
       id: sharedNotifId,
       recipientId: key,
@@ -136,19 +172,20 @@ export function pushChefNotification(params: {
       read: false,
       targetSection: params.targetSection,
       targetId: params.targetId,
+      priority,
+      messageId: safeMessageId,
     };
 
-    const existing = Array.isArray(notificationsDb.byRecipient[key])
-      ? notificationsDb.byRecipient[key]
-      : [];
     notificationsDb.byRecipient[key] = [notif, ...existing].slice(0, 80);
     created += 1;
   }
 
-  persistNotificationsDb();
+  if (created > 0) {
+    persistNotificationsDb();
+  }
 
-  // Also dispatch real Web Push alerts so locked phones & backgrounded apps wake up immediately
-  void sendWebPushToRecipients({
+  // Dispatch real Web Push alerts so locked phones & backgrounded apps wake up immediately
+  const pushPromise = sendWebPushToRecipients({
     recipientIds: uniqueIds,
     recipientEmails: params.recipientEmails,
     actorId: params.actorId,
@@ -159,10 +196,11 @@ export function pushChefNotification(params: {
       targetSection: params.targetSection,
       targetId: params.targetId,
       url: '/',
+      priority,
     },
-  }).catch(() => {});
+  }).catch(() => 0);
 
-  return created;
+  return { created, pushPromise };
 }
 
 export function getNotificationsForChef(
@@ -227,7 +265,9 @@ export function markNotificationsReadInDb(
   return { unreadCount: getNotificationsForChef(chefId, chefEmail).unreadCount };
 }
 
-export function sendDirectMessageInDb(params: {
+export async function sendDirectMessageInDb(params: {
+  id?: string;
+  createdAtMs?: number;
   sender: Chef;
   recipient: {
     id: string;
@@ -240,14 +280,48 @@ export function sendDirectMessageInDb(params: {
   };
   text: string;
   image?: string;
-}): StoredDirectMessage {
-  const nowMs = Date.now();
+  ciphertext?: string;
+  iv?: string;
+  e2eeVersion?: string;
+  senderPublicKey?: string;
+  recipientPublicKey?: string;
+}): Promise<{
+  message: StoredDirectMessage;
+  deduplicated: boolean;
+  notificationSent: boolean;
+  pushDeliveredCount: number;
+}> {
+  const nowMs =
+    typeof params.createdAtMs === 'number' &&
+    Number.isFinite(params.createdAtMs) &&
+    params.createdAtMs > 0 &&
+    Math.abs(Date.now() - params.createdAtMs) < 24 * 60 * 60 * 1000
+      ? Math.round(params.createdAtMs)
+      : Date.now();
+
+  const requestedId =
+    typeof params.id === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(params.id.trim())
+      ? params.id.trim()
+      : `dm-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+
+  // Idempotent guard: NEVER create a second copy when the same client message ID arrives again
+  const existing = messagesDb.messages.find((m) => m.id === requestedId);
+  if (existing) {
+    return {
+      message: existing,
+      deduplicated: true,
+      notificationSent: Boolean(existing.notificationSent ?? true),
+      pushDeliveredCount: existing.pushDeliveredCount ?? 0,
+    };
+  }
+
   const time = new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const senderEmail = (params.sender.email || '').trim().toLowerCase();
   const recipientEmail = (params.recipient.email || '').trim().toLowerCase();
+  const isEncrypted = Boolean(params.ciphertext && params.iv);
 
   const msg: StoredDirectMessage = {
-    id: `dm-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+    id: requestedId,
     senderId: params.sender.id,
     senderEmail: senderEmail || undefined,
     senderName: params.sender.name,
@@ -262,11 +336,21 @@ export function sendDirectMessageInDb(params: {
     recipientWorkplace: params.recipient.currentWorkplace || 'Chefsbook Kitchen',
     recipientExperienceYears: params.recipient.experienceYears || 1,
     recipientAvatar: params.recipient.avatar || '',
-    text: params.text.slice(0, 1500),
-    image: params.image,
+    // When end-to-end encrypted, store ZERO plaintext or image bytes on the server
+    text: isEncrypted ? '' : params.text.slice(0, 1500),
+    image: isEncrypted ? undefined : params.image,
+    ciphertext: isEncrypted ? params.ciphertext : undefined,
+    iv: isEncrypted ? params.iv : undefined,
+    e2eeVersion: isEncrypted ? params.e2eeVersion : undefined,
+    senderPublicKey: isEncrypted ? params.senderPublicKey : undefined,
+    recipientPublicKey: isEncrypted ? params.recipientPublicKey : undefined,
     createdAtMs: nowMs,
     time,
+    deliveredAtMs: undefined,
+    seenAtMs: undefined,
     readByRecipient: false,
+    notificationSent: true,
+    pushDeliveredCount: 0,
   };
 
   messagesDb.messages.push(msg);
@@ -275,8 +359,13 @@ export function sendDirectMessageInDb(params: {
   }
   persistMessagesDb();
 
-  // Always notify the recipient immediately (both in-app & Web Push)
-  pushChefNotification({
+  // Always dispatch HIGH-PRIORITY notification (in-app + Web Push)
+  // Never leak encrypted message contents into push payloads
+  const notifBody = isEncrypted
+    ? 'End-to-end encrypted message — tap to open'
+    : msg.text || (msg.image ? 'Sent a kitchen photo' : 'Sent a message');
+
+  const { created, pushPromise } = pushChefNotification({
     recipientIds: [params.recipient.id],
     recipientEmails: recipientEmail ? [recipientEmail] : undefined,
     type: 'message',
@@ -285,17 +374,31 @@ export function sendDirectMessageInDb(params: {
     actorName: params.sender.name,
     actorAvatar: params.sender.avatar || '',
     title: `New message from ${params.sender.name}`,
-    body: msg.text || (msg.image ? 'Sent a kitchen photo' : 'Sent a message'),
+    body: notifBody,
     targetSection: 'messages',
     targetId: params.sender.id,
+    priority: 'high',
+    messageId: msg.id,
   });
 
-  return msg;
+  const pushDeliveredCount = await pushPromise;
+  msg.notificationSent = created > 0 || pushDeliveredCount > 0;
+  msg.pushDeliveredCount = pushDeliveredCount;
+  persistMessagesDb();
+
+  return {
+    message: msg,
+    deduplicated: false,
+    notificationSent: Boolean(msg.notificationSent),
+    pushDeliveredCount,
+  };
 }
 
 export function getMessageThreadsForChef(chefId: string, chefEmail?: string): MessageThread[] {
   const cleanEmail = (chefEmail || '').trim().toLowerCase();
   const threadMap = new Map<string, MessageThread & { lastMs: number }>();
+  let deliveryStamped = false;
+  const nowMs = Date.now();
 
   for (const m of messagesDb.messages) {
     const isMine =
@@ -305,12 +408,24 @@ export function getMessageThreadsForChef(chefId: string, chefEmail?: string): Me
       (Boolean(cleanEmail) && m.recipientEmail?.toLowerCase() === cleanEmail);
     if (!isMine && !isForMe) continue;
 
+    // Automatically stamp deliveredAtMs as soon as the recipient device fetches their threads
+    if (isForMe && !isMine && !m.deliveredAtMs) {
+      m.deliveredAtMs = nowMs;
+      deliveryStamped = true;
+    }
+
     const otherId = isMine ? m.recipientId : m.senderId;
     const otherName = isMine ? m.recipientName : m.senderName;
     const otherRole = isMine ? m.recipientRole : m.senderRole;
     const otherWorkplace = isMine ? m.recipientWorkplace : m.senderWorkplace;
     const otherExp = isMine ? m.recipientExperienceYears : m.senderExperienceYears;
     const otherAvatar = isMine ? m.recipientAvatar : m.senderAvatar;
+
+    const status: DirectMessage['status'] = m.readByRecipient
+      ? 'seen'
+      : m.deliveredAtMs
+      ? 'delivered'
+      : 'sent';
 
     const dm: DirectMessage = {
       id: m.id,
@@ -319,6 +434,17 @@ export function getMessageThreadsForChef(chefId: string, chefEmail?: string): Me
       image: m.image,
       time: m.time,
       createdAtMs: m.createdAtMs,
+      status,
+      deliveredAtMs: m.deliveredAtMs,
+      seenAtMs: m.seenAtMs,
+      notificationSent: m.notificationSent ?? true,
+      pushDeliveredCount: m.pushDeliveredCount,
+      encrypted: Boolean(m.ciphertext && m.iv),
+      ciphertext: m.ciphertext,
+      iv: m.iv,
+      e2eeVersion: m.e2eeVersion,
+      senderPublicKey: m.senderPublicKey,
+      recipientPublicKey: m.recipientPublicKey,
     };
 
     const existing = threadMap.get(otherId);
@@ -336,7 +462,9 @@ export function getMessageThreadsForChef(chefId: string, chefEmail?: string): Me
         lastMs: m.createdAtMs,
       });
     } else {
-      existing.messages.push(dm);
+      if (!existing.messages.some((item) => item.id === dm.id)) {
+        existing.messages.push(dm);
+      }
       if (isForMe && !m.readByRecipient) existing.unread = true;
       if (m.createdAtMs > existing.lastMs) {
         existing.lastMs = m.createdAtMs;
@@ -346,9 +474,16 @@ export function getMessageThreadsForChef(chefId: string, chefEmail?: string): Me
     }
   }
 
+  if (deliveryStamped) {
+    persistMessagesDb();
+  }
+
   return Array.from(threadMap.values())
     .sort((a, b) => b.lastMs - a.lastMs)
-    .map(({ lastMs: _lastMs, ...thread }) => thread);
+    .map(({ lastMs: _lastMs, ...thread }) => ({
+      ...thread,
+      messages: thread.messages.sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0)),
+    }));
 }
 
 export function markThreadReadInDb(
@@ -357,13 +492,16 @@ export function markThreadReadInDb(
   chefEmail?: string
 ): boolean {
   const cleanEmail = (chefEmail || '').trim().toLowerCase();
+  const nowMs = Date.now();
   let changed = false;
   for (const m of messagesDb.messages) {
     const isForMe =
       m.recipientId === chefId ||
       (Boolean(cleanEmail) && m.recipientEmail?.toLowerCase() === cleanEmail);
-    if (isForMe && m.senderId === participantId && !m.readByRecipient) {
+    if (isForMe && m.senderId === participantId && (!m.readByRecipient || !m.seenAtMs)) {
       m.readByRecipient = true;
+      m.deliveredAtMs = m.deliveredAtMs || nowMs;
+      m.seenAtMs = m.seenAtMs || nowMs;
       changed = true;
     }
   }

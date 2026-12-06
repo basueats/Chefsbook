@@ -122,6 +122,11 @@
           "maxLength": 140,
           "description": "Optional short title for the chef intro video reel."
         },
+        "e2eePublicKey": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "ECDH P-256 public key JWK string used by peers to encrypt 1-on-1 private chat messages."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -438,6 +443,32 @@
         "readByRecipient": {
           "type": "boolean"
         },
+        "deliveredAtMs": {
+          "type": "number"
+        },
+        "seenAtMs": {
+          "type": "number"
+        },
+        "ciphertext": {
+          "type": "string",
+          "maxLength": 620000
+        },
+        "iv": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "e2eeVersion": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "senderPublicKey": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "recipientPublicKey": {
+          "type": "string",
+          "maxLength": 600
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -537,6 +568,42 @@
         "createdAt"
       ]
     },
+    "ChefEncryptionKeyVault": {
+      "title": "ChefEncryptionKeyVault",
+      "description": "Strictly owner-only ECDH P-256 private key vault enabling seamless cross-device P2P decryption with zero admin or third-party access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "publicKeyJwk": {
+          "type": "string",
+          "minLength": 40,
+          "maxLength": 600
+        },
+        "privateKeyJwk": {
+          "type": "string",
+          "minLength": 60,
+          "maxLength": 900
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "publicKeyJwk", "privateKeyJwk", "version", "createdAt", "updatedAt"]
+    },
     "AdminRole": {
       "title": "AdminRole",
       "description": "Server-managed administrator role assignment document.",
@@ -580,6 +647,10 @@
     "/feedBroadcasts/{broadcastId}": {
       "schema": { "$ref": "#/entities/FeedBroadcastDoc" },
       "description": "Real-time feed post activity broadcasts notifying connected chefs when someone posts."
+    },
+    "/chefEncryptionKeys/{uid}": {
+      "schema": { "$ref": "#/entities/ChefEncryptionKeyVault" },
+      "description": "Strictly owner-only E2EE private key vault (zero admin or peer read/list access)."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },

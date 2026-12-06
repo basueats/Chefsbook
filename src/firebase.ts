@@ -20,6 +20,18 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import type { Chef, ChefNotification, CommunityPost, DirectMessage, MessageThread, PostCategory } from './types';
 import { REAL_CHEF_PHOTOS } from './data/realPhotos';
+import {
+  ChefE2EEKeyPair,
+  decryptMessagePayload,
+  E2EE_VERSION,
+  EncryptedEnvelope,
+  generateE2EEKeyPair,
+  getLocalKeyPair,
+  isValidPrivateKeyJwkString,
+  isValidPublicKeyJwkString,
+  isWebCryptoAvailable,
+  saveLocalKeyPair,
+} from './utils/e2ee';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -453,6 +465,10 @@ function mapFirestorePublicChef(
         ? pub.introVideoDurationSec
         : undefined,
     introVideoTitle: typeof pub?.introVideoTitle === 'string' ? pub.introVideoTitle : undefined,
+    e2eePublicKey:
+      typeof pub?.e2eePublicKey === 'string' && isValidPublicKeyJwkString(pub.e2eePublicKey)
+        ? pub.e2eePublicKey
+        : undefined,
   };
 }
 
@@ -729,12 +745,141 @@ export async function fetchFollowedChefIdsFromFirestore(): Promise<string[]> {
   }
 }
 
+export async function ensureChefE2EEIdentityInFirestore(
+  chefIdHint?: string
+): Promise<ChefE2EEKeyPair | null> {
+  if (!isWebCryptoAvailable()) return null;
+
+  const user = auth.currentUser;
+  const scope = user?.uid || chefIdHint || '';
+  if (!scope) return null;
+
+  let keyPair: ChefE2EEKeyPair | null = null;
+
+  // 1. Prefer strictly owner-only Firestore vault so iPhone & Desktop share the same P2P identity
+  if (user && user.emailVerified) {
+    try {
+      const vaultSnap = await getDoc(doc(db, 'chefEncryptionKeys', user.uid));
+      if (vaultSnap.exists()) {
+        const d = vaultSnap.data() as Record<string, unknown>;
+        if (
+          isValidPublicKeyJwkString(d.publicKeyJwk) &&
+          isValidPrivateKeyJwkString(d.privateKeyJwk)
+        ) {
+          keyPair = {
+            publicKeyJwk: d.publicKeyJwk,
+            privateKeyJwk: d.privateKeyJwk,
+            createdAtMs: Date.now(),
+          };
+          saveLocalKeyPair(user.uid, keyPair);
+          if (chefIdHint) saveLocalKeyPair(chefIdHint, keyPair);
+        }
+      }
+    } catch {
+      // fall back to local keypair if offline
+    }
+  }
+
+  // 2. Check local device storage
+  if (!keyPair) {
+    keyPair = getLocalKeyPair(scope) || (chefIdHint ? getLocalKeyPair(chefIdHint) : null);
+  }
+
+  // 3. Generate a brand-new ECDH P-256 keypair if first time ever
+  if (!keyPair) {
+    keyPair = await generateE2EEKeyPair();
+    saveLocalKeyPair(scope, keyPair);
+    if (chefIdHint) saveLocalKeyPair(chefIdHint, keyPair);
+  }
+
+  // 4. Sync strictly to owner-only vault + publish public key on chefsPublic/{uid}
+  if (user && user.emailVerified) {
+    try {
+      const vaultRef = doc(db, 'chefEncryptionKeys', user.uid);
+      const vaultSnap = await getDoc(vaultRef);
+      if (!vaultSnap.exists()) {
+        await setDoc(vaultRef, {
+          uid: user.uid,
+          publicKeyJwk: keyPair.publicKeyJwk,
+          privateKeyJwk: keyPair.privateKeyJwk,
+          version: E2EE_VERSION,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // non-fatal if offline; local keypair still encrypts/decrypts
+    }
+
+    try {
+      const pubRef = doc(db, 'chefsPublic', user.uid);
+      const pubSnap = await getDoc(pubRef);
+      if (pubSnap.exists()) {
+        const existingPubKey = pubSnap.data()?.e2eePublicKey;
+        if (existingPubKey !== keyPair.publicKeyJwk) {
+          await updateDoc(pubRef, {
+            e2eePublicKey: keyPair.publicKeyJwk,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch {
+      // non-fatal if chefsPublic doc not created yet
+    }
+  }
+
+  return keyPair;
+}
+
+export async function fetchPeerE2EEPublicKeyFromFirestore(peerChef: Chef): Promise<string | null> {
+  if (isValidPublicKeyJwkString(peerChef.e2eePublicKey)) {
+    return peerChef.e2eePublicKey;
+  }
+  const user = auth.currentUser;
+  if (!user) return null;
+
+  if (peerChef.firebaseUid) {
+    try {
+      const snap = await getDoc(doc(db, 'chefsPublic', peerChef.firebaseUid));
+      if (snap.exists()) {
+        const key = snap.data()?.e2eePublicKey;
+        if (isValidPublicKeyJwkString(key)) return key;
+      }
+    } catch {
+      // ignore lookup miss
+    }
+  }
+
+  // Match deterministic chef-g-<uidPrefix> against public profiles if firebaseUid wasn't cached yet
+  if (peerChef.id.startsWith('chef-g-')) {
+    const prefix = peerChef.id.slice('chef-g-'.length);
+    if (prefix.length >= 12) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'chefsPublic'), where('isPublic', '==', true), limit(200))
+        );
+        for (const d of snap.docs) {
+          if (d.id.startsWith(prefix)) {
+            const key = d.data()?.e2eePublicKey;
+            if (isValidPublicKeyJwkString(key)) return key;
+          }
+        }
+      } catch {
+        // ignore lookup miss
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function saveDirectMessageToFirestore(params: {
   id: string;
   sender: Chef;
   recipient: Chef;
   text: string;
   image?: string;
+  envelope?: EncryptedEnvelope;
   time: string;
   createdAtMs: number;
 }): Promise<void> {
@@ -752,46 +897,88 @@ export async function saveDirectMessageToFirestore(params: {
       ? params.recipient.firebaseUid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128)
       : '';
 
+  const isEncrypted = Boolean(
+    params.envelope &&
+      params.envelope.ciphertext &&
+      params.envelope.ciphertext.length <= 620000 &&
+      params.envelope.iv
+  );
+
+  const payload: Record<string, unknown> = {
+    id: safeMsgId,
+    senderUid: user.uid,
+    senderChefId,
+    senderName: safeMinString(params.sender.name, 1, 80, 'Chef'),
+    senderRole: (params.sender.title || 'Chef').trim().slice(0, 100),
+    senderWorkplace: (params.sender.currentWorkplace || 'Chefsbook Kitchen').trim().slice(0, 120),
+    senderAvatar: safeAvatarForFirestore(params.sender.avatar, ''),
+    recipientUid,
+    recipientChefId,
+    recipientName: safeMinString(params.recipient.name, 1, 80, 'Chef'),
+    recipientRole: (params.recipient.title || 'Chef').trim().slice(0, 100),
+    recipientWorkplace: (params.recipient.currentWorkplace || 'Chefsbook Kitchen')
+      .trim()
+      .slice(0, 120),
+    recipientAvatar: safeAvatarForFirestore(params.recipient.avatar, ''),
+    // Zero plaintext in Firestore when end-to-end encrypted!
+    text: isEncrypted ? '' : params.text.trim().slice(0, 1500),
+    image: isEncrypted ? '' : safePostMediaForFirestore(params.image, ''),
+    time: params.time.slice(0, 40),
+    createdAtMs: Math.max(1, Math.round(params.createdAtMs)),
+    deliveredAtMs: 0,
+    seenAtMs: 0,
+    readByRecipient: false,
+    createdAt: serverTimestamp(),
+  };
+
+  if (isEncrypted && params.envelope) {
+    payload.ciphertext = params.envelope.ciphertext;
+    payload.iv = params.envelope.iv;
+    payload.e2eeVersion = params.envelope.e2eeVersion.slice(0, 48);
+    payload.senderPublicKey = params.envelope.senderPublicKey.slice(0, 600);
+    payload.recipientPublicKey = params.envelope.recipientPublicKey.slice(0, 600);
+  }
+
   const path = `directMessages/${safeMsgId}`;
   try {
-    await setDoc(doc(db, 'directMessages', safeMsgId), {
-      id: safeMsgId,
-      senderUid: user.uid,
-      senderChefId,
-      senderName: safeMinString(params.sender.name, 1, 80, 'Chef'),
-      senderRole: (params.sender.title || 'Chef').trim().slice(0, 100),
-      senderWorkplace: (params.sender.currentWorkplace || 'Chefsbook Kitchen').trim().slice(0, 120),
-      senderAvatar: safeAvatarForFirestore(params.sender.avatar, ''),
-      recipientUid,
-      recipientChefId,
-      recipientName: safeMinString(params.recipient.name, 1, 80, 'Chef'),
-      recipientRole: (params.recipient.title || 'Chef').trim().slice(0, 100),
-      recipientWorkplace: (params.recipient.currentWorkplace || 'Chefsbook Kitchen')
-        .trim()
-        .slice(0, 120),
-      recipientAvatar: safeAvatarForFirestore(params.recipient.avatar, ''),
-      text: params.text.trim().slice(0, 1500),
-      image: safePostMediaForFirestore(params.image, ''),
-      time: params.time.slice(0, 40),
-      createdAtMs: Math.max(1, Math.round(params.createdAtMs)),
-      readByRecipient: false,
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'directMessages', safeMsgId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function markFirestoreMessagesRead(messageIds: string[]): Promise<void> {
+export async function markFirestoreMessagesDelivered(messageIds: string[]): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified || messageIds.length === 0) return;
+  const nowMs = Date.now();
   await Promise.all(
     messageIds.slice(0, 25).map(async (id) => {
       const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
       if (!safeId) return;
       try {
         await updateDoc(doc(db, 'directMessages', safeId), {
+          deliveredAtMs: nowMs,
+        });
+      } catch {
+        // non-fatal if already delivered or permission mismatch
+      }
+    })
+  );
+}
+
+export async function markFirestoreMessagesRead(messageIds: string[]): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || messageIds.length === 0) return;
+  const nowMs = Date.now();
+  await Promise.all(
+    messageIds.slice(0, 25).map(async (id) => {
+      const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+      if (!safeId) return;
+      try {
+        await updateDoc(doc(db, 'directMessages', safeId), {
+          deliveredAtMs: nowMs,
           readByRecipient: true,
+          seenAtMs: nowMs,
         });
       } catch {
         // non-fatal if already read or permission mismatch
@@ -800,7 +987,7 @@ export async function markFirestoreMessagesRead(messageIds: string[]): Promise<v
   );
 }
 
-interface FirestoreRawDirectMsg {
+export interface FirestoreRawDirectMsg {
   id: string;
   senderUid: string;
   senderChefId: string;
@@ -816,13 +1003,21 @@ interface FirestoreRawDirectMsg {
   recipientAvatar: string;
   text: string;
   image?: string;
+  ciphertext?: string;
+  iv?: string;
+  e2eeVersion?: string;
+  senderPublicKey?: string;
+  recipientPublicKey?: string;
   time: string;
   createdAtMs: number;
+  deliveredAtMs?: number;
+  seenAtMs?: number;
   readByRecipient: boolean;
 }
 
 export function subscribeDirectMessagesFromFirestore(params: {
   currentChefId: string;
+  myPrivateKeyJwk?: string;
   onThreadsUpdate: (threads: MessageThread[], incomingUnreadMsgs: FirestoreRawDirectMsg[]) => void;
 }): () => void {
   const user = auth.currentUser;
@@ -833,11 +1028,16 @@ export function subscribeDirectMessagesFromFirestore(params: {
   const uid = user.uid;
   const deterministicChefId = `chef-g-${uid.slice(0, 24)}`;
   const docsById = new Map<string, FirestoreRawDirectMsg>();
+  const deliveredAckedIds = new Set<string>();
+  const decryptedCache = new Map<string, { text: string; image?: string }>();
   const path = 'directMessages';
+  let emitSeq = 0;
 
-  const emit = () => {
+  const emit = async () => {
+    const seq = ++emitSeq;
     const threadMap = new Map<string, MessageThread & { lastMs: number }>();
     const incomingUnreadMsgs: FirestoreRawDirectMsg[] = [];
+    const toAckDelivered: string[] = [];
     const sorted = Array.from(docsById.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
 
     for (const m of sorted) {
@@ -847,8 +1047,43 @@ export function subscribeDirectMessagesFromFirestore(params: {
         m.recipientChefId === deterministicChefId ||
         m.recipientChefId === params.currentChefId;
 
+      if (isForMe && !isMine && !m.deliveredAtMs && !deliveredAckedIds.has(m.id)) {
+        deliveredAckedIds.add(m.id);
+        toAckDelivered.push(m.id);
+      }
+
+      let resolvedText = m.text;
+      let resolvedImage = m.image;
+      const isEncrypted = Boolean(m.ciphertext && m.iv);
+
+      if (isEncrypted) {
+        const cached = decryptedCache.get(m.id);
+        if (cached) {
+          resolvedText = cached.text;
+          resolvedImage = cached.image;
+        } else if (params.myPrivateKeyJwk) {
+          const peerKey = isMine ? m.recipientPublicKey : m.senderPublicKey;
+          if (peerKey) {
+            const plain = await decryptMessagePayload(params.myPrivateKeyJwk, peerKey, {
+              ciphertext: m.ciphertext!,
+              iv: m.iv!,
+            });
+            if (plain) {
+              decryptedCache.set(m.id, plain);
+              resolvedText = plain.text;
+              resolvedImage = plain.image;
+            }
+          }
+        }
+      }
+
+      if (seq !== emitSeq) return;
+
       if (isForMe && !isMine && !m.readByRecipient) {
-        incomingUnreadMsgs.push(m);
+        incomingUnreadMsgs.push({
+          ...m,
+          text: isEncrypted ? 'End-to-end encrypted message — tap to open' : resolvedText,
+        });
       }
 
       const otherId = isMine ? m.recipientChefId : m.senderChefId;
@@ -857,13 +1092,29 @@ export function subscribeDirectMessagesFromFirestore(params: {
       const otherWorkplace = isMine ? m.recipientWorkplace : m.senderWorkplace;
       const otherAvatar = isMine ? m.recipientAvatar : m.senderAvatar;
 
+      const status: DirectMessage['status'] = m.readByRecipient
+        ? 'seen'
+        : m.deliveredAtMs
+        ? 'delivered'
+        : 'sent';
+
       const dm: DirectMessage = {
         id: m.id,
         sender: isMine ? 'me' : 'them',
-        text: m.text,
-        image: m.image || undefined,
+        text: resolvedText,
+        image: resolvedImage || undefined,
         time: m.time,
         createdAtMs: m.createdAtMs,
+        status,
+        deliveredAtMs: m.deliveredAtMs,
+        seenAtMs: m.seenAtMs,
+        notificationSent: true,
+        encrypted: isEncrypted,
+        ciphertext: m.ciphertext,
+        iv: m.iv,
+        e2eeVersion: m.e2eeVersion,
+        senderPublicKey: m.senderPublicKey,
+        recipientPublicKey: m.recipientPublicKey,
       };
 
       const existing = threadMap.get(otherId);
@@ -881,7 +1132,9 @@ export function subscribeDirectMessagesFromFirestore(params: {
           lastMs: m.createdAtMs,
         });
       } else {
-        existing.messages.push(dm);
+        if (!existing.messages.some((item) => item.id === dm.id)) {
+          existing.messages.push(dm);
+        }
         if (isForMe && !isMine && !m.readByRecipient) existing.unread = true;
         if (m.createdAtMs > existing.lastMs) {
           existing.lastMs = m.createdAtMs;
@@ -889,6 +1142,10 @@ export function subscribeDirectMessagesFromFirestore(params: {
           if (otherName) existing.participantName = otherName;
         }
       }
+    }
+
+    if (toAckDelivered.length > 0) {
+      void markFirestoreMessagesDelivered(toAckDelivered).catch(() => {});
     }
 
     const result = Array.from(threadMap.values())
@@ -916,12 +1173,24 @@ export function subscribeDirectMessagesFromFirestore(params: {
         recipientAvatar: String(raw.recipientAvatar || ''),
         text: String(raw.text || ''),
         image: typeof raw.image === 'string' && raw.image ? raw.image : undefined,
+        ciphertext: typeof raw.ciphertext === 'string' && raw.ciphertext ? raw.ciphertext : undefined,
+        iv: typeof raw.iv === 'string' && raw.iv ? raw.iv : undefined,
+        e2eeVersion: typeof raw.e2eeVersion === 'string' ? raw.e2eeVersion : undefined,
+        senderPublicKey: typeof raw.senderPublicKey === 'string' ? raw.senderPublicKey : undefined,
+        recipientPublicKey:
+          typeof raw.recipientPublicKey === 'string' ? raw.recipientPublicKey : undefined,
         time: String(raw.time || 'Just now'),
         createdAtMs: typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now(),
+        deliveredAtMs:
+          typeof raw.deliveredAtMs === 'number' && raw.deliveredAtMs > 0
+            ? raw.deliveredAtMs
+            : undefined,
+        seenAtMs:
+          typeof raw.seenAtMs === 'number' && raw.seenAtMs > 0 ? raw.seenAtMs : undefined,
         readByRecipient: Boolean(raw.readByRecipient),
       });
     }
-    emit();
+    void emit();
   };
 
   const qByRecipientUid = query(

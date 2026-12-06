@@ -755,6 +755,10 @@ export function mergeCloudChefIntoDb(
       typeof incoming.firebaseUid === 'string' && incoming.firebaseUid.trim()
         ? incoming.firebaseUid.trim().slice(0, 128)
         : existing?.firebaseUid,
+    e2eePublicKey:
+      typeof incoming.e2eePublicKey === 'string' && incoming.e2eePublicKey.trim().length <= 600
+        ? incoming.e2eePublicKey.trim()
+        : existing?.e2eePublicKey,
   };
   merged.profileCompleted = existing?.profileCompleted ? true : isChefProfileComplete(merged);
 
@@ -773,6 +777,39 @@ export function toggleChefVerifiedInDb(chefId: string): Chef | null {
   const updated = chefsDb.map((c) => (c.id === chefId ? updatedChef : c));
   saveDb(updated);
   return updatedChef;
+}
+
+export function isValidE2EEPublicKeyJwk(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 600) return false;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    return (
+      parsed.kty === 'EC' &&
+      parsed.crv === 'P-256' &&
+      typeof parsed.x === 'string' &&
+      parsed.x.length >= 20 &&
+      typeof parsed.y === 'string' &&
+      parsed.y.length >= 20 &&
+      parsed.d === undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function saveChefE2EEPublicKeyInDb(chefId: string, publicKeyJwk: string): Chef | null {
+  if (!isValidE2EEPublicKeyJwk(publicKeyJwk)) return null;
+  const target = chefsById.get(chefId);
+  if (!target) return null;
+  const cleanKey = publicKeyJwk.trim();
+  if (target.e2eePublicKey === cleanKey) {
+    return enrichChefWithFollows(target);
+  }
+  const updatedChef: Chef = { ...target, e2eePublicKey: cleanKey };
+  saveDb(chefsDb.map((c) => (c.id === chefId ? updatedChef : c)));
+  return enrichChefWithFollows(updatedChef);
 }
 
 export function normalizeEmail(raw: unknown): string {

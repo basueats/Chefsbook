@@ -167,6 +167,7 @@ export async function sendWebPushToRecipients(params: {
     targetSection?: string;
     targetId?: string;
     url?: string;
+    priority?: 'high' | 'normal';
   };
 }): Promise<number> {
   const idSet = new Set(params.recipientIds.map((id) => id.trim()).filter(Boolean));
@@ -190,6 +191,7 @@ export async function sendWebPushToRecipients(params: {
     targetSection: params.payload.targetSection || 'feed',
     targetId: params.payload.targetId,
     url: params.payload.url || '/',
+    priority: params.payload.priority || 'normal',
   });
 
   const staleEndpoints: string[] = [];

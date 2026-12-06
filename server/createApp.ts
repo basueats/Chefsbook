@@ -18,12 +18,14 @@ import {
   getRegisteredChefEmailsForIds,
   getSmtpDiagnostics,
   getSmtpStatus,
+  isValidE2EEPublicKeyJwk,
   issueEmailOtp,
   mergeCloudChefIntoDb,
   queryChefsPaginated,
   REMEMBER_SESSION_MAX_AGE_SEC,
   resolveChefAvatarFile,
   resolveChefVideoFile,
+  saveChefE2EEPublicKeyInDb,
   saveUploadedChefVideo,
   toggleChefVerifiedInDb,
   toggleFollowChefInDb,
@@ -1107,13 +1109,38 @@ export function createApiApp(): express.Express {
     res.json({ threads: getMessageThreadsForChef(chef.id, chef.email) });
   });
 
-  app.post('/api/messages/send', (req, res) => {
+  app.post('/api/chefs/e2ee-key', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to register encryption key.' });
+      return;
+    }
+    const publicKeyJwk = typeof req.body?.publicKeyJwk === 'string' ? req.body.publicKeyJwk.trim() : '';
+    if (!isValidE2EEPublicKeyJwk(publicKeyJwk)) {
+      res.status(400).json({ error: 'Valid ECDH P-256 public JWK is required.' });
+      return;
+    }
+    const updated = saveChefE2EEPublicKeyInDb(chef.id, publicKeyJwk);
+    if (!updated) {
+      res.status(404).json({ error: 'Chef account not found.' });
+      return;
+    }
+    res.json({ ok: true, e2eePublicKey: updated.e2eePublicKey });
+  });
+
+  app.post('/api/messages/send', async (req, res) => {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required to send messages.' });
       return;
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawId = typeof body.id === 'string' ? body.id.trim() : '';
+    const clientMsgId = /^[a-zA-Z0-9_-]{4,128}$/.test(rawId) ? rawId : undefined;
+    const clientCreatedAtMs =
+      typeof body.createdAtMs === 'number' && Number.isFinite(body.createdAtMs)
+        ? body.createdAtMs
+        : undefined;
     const recipientId = cleanText(body.recipientId, 128);
     const text = cleanText(body.text, 1500);
     const rawImage = typeof body.image === 'string' ? body.image.trim() : '';
@@ -1124,12 +1151,32 @@ export function createApiApp(): express.Express {
         ? rawImage
         : undefined;
 
+    const rawCiphertext = typeof body.ciphertext === 'string' ? body.ciphertext.trim() : '';
+    const rawIv = typeof body.iv === 'string' ? body.iv.trim() : '';
+    const rawVersion = typeof body.e2eeVersion === 'string' ? body.e2eeVersion.trim().slice(0, 48) : '';
+    const rawSenderPub =
+      typeof body.senderPublicKey === 'string' && isValidE2EEPublicKeyJwk(body.senderPublicKey)
+        ? body.senderPublicKey.trim()
+        : undefined;
+    const rawRecipientPub =
+      typeof body.recipientPublicKey === 'string' && isValidE2EEPublicKeyJwk(body.recipientPublicKey)
+        ? body.recipientPublicKey.trim()
+        : undefined;
+
+    const hasValidEncryption =
+      rawCiphertext.length >= 16 &&
+      rawCiphertext.length <= 6_500_000 &&
+      rawIv.length >= 8 &&
+      rawIv.length <= 64 &&
+      Boolean(rawSenderPub) &&
+      Boolean(rawRecipientPub);
+
     if (!recipientId || recipientId === chef.id) {
       res.status(400).json({ error: 'Valid recipient chef ID is required.' });
       return;
     }
-    if (!text && !image) {
-      res.status(400).json({ error: 'Message text or photo is required.' });
+    if (!hasValidEncryption && !text && !image) {
+      res.status(400).json({ error: 'Message text, photo, or encrypted payload is required.' });
       return;
     }
 
@@ -1157,15 +1204,25 @@ export function createApiApp(): express.Express {
               : '',
         };
 
-    const saved = sendDirectMessageInDb({
+    const result = await sendDirectMessageInDb({
+      id: clientMsgId,
+      createdAtMs: clientCreatedAtMs,
       sender: chef,
       recipient,
-      text,
-      image,
+      text: hasValidEncryption ? '' : text,
+      image: hasValidEncryption ? undefined : image,
+      ciphertext: hasValidEncryption ? rawCiphertext : undefined,
+      iv: hasValidEncryption ? rawIv : undefined,
+      e2eeVersion: hasValidEncryption ? rawVersion || 'ecdh-p256-aes256gcm-v1' : undefined,
+      senderPublicKey: hasValidEncryption ? rawSenderPub : undefined,
+      recipientPublicKey: hasValidEncryption ? rawRecipientPub : undefined,
     });
 
-    res.status(201).json({
-      message: saved,
+    res.status(result.deduplicated ? 200 : 201).json({
+      message: result.message,
+      deduplicated: result.deduplicated,
+      notificationSent: result.notificationSent,
+      pushDeliveredCount: result.pushDeliveredCount,
       threads: getMessageThreadsForChef(chef.id, chef.email),
     });
   });

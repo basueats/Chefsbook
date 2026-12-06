@@ -170,7 +170,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [doubleTapHeartId, setDoubleTapHeartId] = useState<string | null>(null);
   const lastTapRef = useRef<Record<string, number>>({});
   const [railReelIndex, setRailReelIndex] = useState(0);
-  const [railReelMuted, setRailReelMuted] = useState(true);
+  const [railReelMuted, setRailReelMuted] = useState(false);
   const [railReelComment, setRailReelComment] = useState('');
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -1397,9 +1397,27 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     src={activeRailReel.video}
                     poster={activeRailReel.image}
                     playsInline
-                    loop
+                    preload="auto"
                     muted={railReelMuted}
                     autoPlay
+                    onPlay={(e) => {
+                      e.currentTarget.volume = 1;
+                    }}
+                    onEnded={() =>
+                      setRailReelIndex((prev) => (prev + 1) % Math.max(1, reels.length))
+                    }
+                    onCanPlay={(e) => {
+                      const v = e.currentTarget;
+                      if (v.paused) {
+                        v.play().catch(() => {
+                          if (!railReelMuted) {
+                            v.muted = true;
+                            setRailReelMuted(true);
+                            v.play().catch(() => {});
+                          }
+                        });
+                      }
+                    }}
                     className="w-full h-full object-cover"
                   />
                 ) : (

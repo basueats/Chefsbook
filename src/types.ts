@@ -66,6 +66,7 @@ export interface Chef {
   loginCount?: number;
   profileDetailsAdded?: boolean;
   firebaseUid?: string;
+  e2eePublicKey?: string;
 }
 
 export interface GroundingSource {
@@ -183,6 +184,17 @@ export interface DirectMessage {
   image?: string;
   time: string;
   createdAtMs?: number;
+  status?: 'sending' | 'sent' | 'delivered' | 'seen';
+  deliveredAtMs?: number;
+  seenAtMs?: number;
+  notificationSent?: boolean;
+  pushDeliveredCount?: number;
+  encrypted?: boolean;
+  ciphertext?: string;
+  iv?: string;
+  e2eeVersion?: string;
+  senderPublicKey?: string;
+  recipientPublicKey?: string;
 }
 
 export interface MessageThread {
@@ -235,4 +247,6 @@ export interface ChefNotification {
   read: boolean;
   targetSection: NavSection;
   targetId?: string;
+  priority?: 'high' | 'normal';
+  messageId?: string;
 }

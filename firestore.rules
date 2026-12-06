@@ -59,7 +59,7 @@ service cloud.firestore {
           'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'verified', 'bio',
           'languages', 'headline', 'certifications', 'learning', 'skills', 'awards',
           'availability', 'websiteUrl', 'introVideoUrl', 'introVideoDurationSec',
-          'introVideoTitle', 'createdAt', 'updatedAt'
+          'introVideoTitle', 'e2eePublicKey', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.isPublic is bool && data.isPublic == true &&
@@ -87,6 +87,7 @@ service cloud.firestore {
         (!('introVideoUrl' in data) || (data.introVideoUrl is string && data.introVideoUrl.size() <= 500)) &&
         (!('introVideoDurationSec' in data) || (data.introVideoDurationSec is number && data.introVideoDurationSec >= 0 && data.introVideoDurationSec <= 120)) &&
         (!('introVideoTitle' in data) || (data.introVideoTitle is string && data.introVideoTitle.size() <= 140)) &&
+        (!('e2eePublicKey' in data) || (data.e2eePublicKey is string && data.e2eePublicKey.size() <= 600)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -110,6 +111,22 @@ service cloud.firestore {
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.lastLoginAt is timestamp;
+    }
+
+    // Validation Blueprint: ChefEncryptionKeyVault (strictly owner-only private key vault)
+    function isValidEncryptionKeyVault(data) {
+      return data.keys().hasAll([
+          'uid', 'publicKeyJwk', 'privateKeyJwk', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'publicKeyJwk', 'privateKeyJwk', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.publicKeyJwk is string && data.publicKeyJwk.size() >= 40 && data.publicKeyJwk.size() <= 600 &&
+        data.privateKeyJwk is string && data.privateKeyJwk.size() >= 60 && data.privateKeyJwk.size() <= 900 &&
+        data.version is string && data.version.size() >= 1 && data.version.size() <= 48 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // Validation Blueprint: CommunityPostDoc (permanent real chef feed posts)
@@ -158,7 +175,7 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Validation Blueprint: DirectMessageDoc (real-time cross-device 1-on-1 private chat)
+    // Validation Blueprint: DirectMessageDoc (real-time E2EE 1-on-1 private chat with delivery & seen receipts)
     function isValidDirectMessage(data) {
       return data.keys().hasAll([
           'id', 'senderUid', 'senderChefId', 'senderName', 'senderRole',
@@ -170,7 +187,9 @@ service cloud.firestore {
           'id', 'senderUid', 'senderChefId', 'senderName', 'senderRole',
           'senderWorkplace', 'senderAvatar', 'recipientUid', 'recipientChefId',
           'recipientName', 'recipientRole', 'recipientWorkplace', 'recipientAvatar',
-          'text', 'image', 'time', 'createdAtMs', 'readByRecipient', 'createdAt'
+          'text', 'image', 'time', 'createdAtMs', 'readByRecipient',
+          'deliveredAtMs', 'seenAtMs', 'ciphertext', 'iv', 'e2eeVersion',
+          'senderPublicKey', 'recipientPublicKey', 'createdAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.senderUid) &&
@@ -190,6 +209,13 @@ service cloud.firestore {
         data.time is string && data.time.size() <= 40 &&
         data.createdAtMs is number && data.createdAtMs > 0 &&
         data.readByRecipient is bool &&
+        (!('deliveredAtMs' in data) || (data.deliveredAtMs is number && data.deliveredAtMs >= 0)) &&
+        (!('seenAtMs' in data) || (data.seenAtMs is number && data.seenAtMs >= 0)) &&
+        (!('ciphertext' in data) || (data.ciphertext is string && data.ciphertext.size() <= 620000)) &&
+        (!('iv' in data) || (data.iv is string && data.iv.size() <= 64)) &&
+        (!('e2eeVersion' in data) || (data.e2eeVersion is string && data.e2eeVersion.size() <= 48)) &&
+        (!('senderPublicKey' in data) || (data.senderPublicKey is string && data.senderPublicKey.size() <= 600)) &&
+        (!('recipientPublicKey' in data) || (data.recipientPublicKey is string && data.recipientPublicKey.size() <= 600)) &&
         data.createdAt is timestamp;
     }
 
@@ -231,7 +257,7 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Collection 1: Public Chef Profiles (zero PII; real chefs directory)
+    // Collection 1: Public Chef Profiles (zero PII; real chefs directory + E2EE public key)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
       allow list: if isSignedIn() && resource.data.isPublic == true;
@@ -259,7 +285,7 @@ service cloud.firestore {
               'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'bio', 'languages',
               'headline', 'certifications', 'learning', 'skills', 'awards',
               'availability', 'websiteUrl', 'introVideoUrl', 'introVideoDurationSec',
-              'introVideoTitle', 'updatedAt'
+              'introVideoTitle', 'e2eePublicKey', 'updatedAt'
             ])
           ) ||
           (
@@ -359,7 +385,7 @@ service cloud.firestore {
         existing().followerUid == request.auth.uid;
     }
 
-    // Collection 5: Direct Messages (strictly sender and recipient only)
+    // Collection 5: Direct Messages (strictly sender and recipient only — zero admin access)
     match /directMessages/{msgId} {
       allow get: if isValidId(msgId) && isMessageParticipant(existing());
       allow list: if isMessageParticipant(resource.data);
@@ -380,10 +406,12 @@ service cloud.firestore {
         incoming().recipientUid == existing().recipientUid &&
         incoming().recipientChefId == existing().recipientChefId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().readByRecipient == true &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['readByRecipient']);
+        (!existing().readByRecipient || incoming().readByRecipient == true) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'deliveredAtMs', 'readByRecipient', 'seenAtMs'
+        ]);
 
-      allow delete: if isValidId(msgId) && isVerifiedUser() && (existing().senderUid == request.auth.uid || isAdmin());
+      allow delete: if isValidId(msgId) && isVerifiedUser() && existing().senderUid == request.auth.uid;
     }
 
     // Collection 6: Feed Post Activity Broadcasts (notifies signed-in chefs across devices)
@@ -403,7 +431,34 @@ service cloud.firestore {
       allow delete: if isValidId(broadcastId) && isVerifiedUser() && (isOwner(existing().authorUid) || isAdmin());
     }
 
-    // Collection 7: Trusted Admin Role Registry (client writes permanently blocked)
+    // Collection 7: E2EE Key Vault (strictly owner-only — ZERO admin or peer access)
+    match /chefEncryptionKeys/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidEncryptionKeyVault(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidEncryptionKeyVault(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'publicKeyJwk', 'privateKeyJwk', 'version', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
+    }
+
+    // Collection 8: Trusted Admin Role Registry (client writes permanently blocked)
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;
