@@ -1901,8 +1901,9 @@ export function triggerSocialFeedBackgroundRefresh(force = false): void {
   const lastSyncMs = feedsCache.meta?.social?.lastSyncedAt
     ? Date.parse(feedsCache.meta.social.lastSyncedAt)
     : 0;
-  const stale = !Number.isFinite(lastSyncMs) || now - lastSyncMs > 45_000;
-  if ((force || stale) && !socialSyncPromise && now - lastBackgroundSocialTriggerMs > 20_000) {
+  const stale = !Number.isFinite(lastSyncMs) || now - lastSyncMs > 30_000;
+  const cooldownMs = force ? 8_000 : 20_000;
+  if ((force || stale) && !socialSyncPromise && now - lastBackgroundSocialTriggerMs > cooldownMs) {
     lastBackgroundSocialTriggerMs = now;
     syncSocialCommunityFeeds().catch(() => {});
   }

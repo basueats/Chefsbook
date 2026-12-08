@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, BellRing, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import {
   Chef,
   ChefNotification,
@@ -192,7 +192,6 @@ export default function App() {
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [iosInstallGuideOpen, setIosInstallGuideOpen] = useState(false);
-  const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
   const [messageSendError, setMessageSendError] = useState('');
   const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
@@ -704,10 +703,10 @@ export default function App() {
     };
     syncAll();
 
-    // Periodic live check every 20s while user is on Feed: silently updates top if unscrolled or shows new posts pill
+    // Periodic live check every 15s while user is on Feed: silently auto-refreshes fresh live website & chef posts
     const feedLiveInterval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || activeSectionRef.current !== 'feed') return;
-      if (window.scrollY < 160) {
+      if (window.scrollY < 240) {
         void refreshFeedFresh(true);
       } else {
         const probeQs = new URLSearchParams({
@@ -735,7 +734,7 @@ export default function App() {
           })
           .catch(() => {});
       }
-    }, 20_000);
+    }, 15_000);
 
     const intervalId = window.setInterval(() => {
       fetchLiveJobsCache();
@@ -2359,41 +2358,6 @@ export default function App() {
         canAccessAdmin={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
         onOpenAdminPanel={() => navigateAdminRoute(true)}
       />
-
-      {supportsPush &&
-        !pushBannerDismissed &&
-        (notificationPermission !== 'granted' || !pushSubscribed) && (
-          <div className="bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-6 py-2">
-            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <BellRing className="w-4 h-4 text-[#E86F24] shrink-0" />
-                <p className="truncate sm:whitespace-normal">
-                  {notificationPermission === 'denied'
-                    ? 'Background alerts are blocked in browser settings. Allow notifications to receive messages & feed posts when the app is closed.'
-                    : 'Enable always-on push notifications to receive messages & feed posts even when Chefsbook is closed or your phone is locked.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {notificationPermission !== 'denied' && (
-                  <button
-                    type="button"
-                    onClick={() => void requestNotificationsNow()}
-                    className="px-3 py-1.5 rounded-lg bg-[#E86F24] hover:bg-[#C85814] text-white font-semibold cursor-pointer"
-                  >
-                    Turn On Background Alerts
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPushBannerDismissed(true)}
-                  className="px-2 py-1 text-slate-300 hover:text-white cursor-pointer"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
       <div className={`flex-1 ${activeSection === 'reels' ? 'pb-14 lg:pb-0' : 'pb-16 lg:pb-0'}`}>
         {activeSection === 'feed' && (

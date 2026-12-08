@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, Share, X } from 'lucide-react';
+import { Share, X } from 'lucide-react';
 import { BrowserNotificationPermission } from '../hooks/useAutoNotifications';
 import {
   isIosBannerRecentlyDismissed,
@@ -25,15 +25,10 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
   hasMobileBottomNav = false,
   externalGuideOpen = false,
   onExternalGuideClose,
-  notificationPermission = 'default',
-  pushSubscribed = false,
-  supportsPush = false,
-  onEnableLockScreenAlerts,
 }) => {
   const { isInstalled, isIos, isIpad, isInIframe, iosBrowserKind } = usePWAInstall();
   const [visible, setVisible] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [enablingPush, setEnablingPush] = useState(false);
 
   const modalOpen = guideOpen || externalGuideOpen;
 
@@ -51,31 +46,13 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
     return () => window.clearTimeout(timer);
   }, [isIos, isInstalled]);
 
-  const showLockScreenPrompt =
-    hasMobileBottomNav &&
-    supportsPush &&
-    (notificationPermission === 'default' ||
-      (notificationPermission === 'granted' && !pushSubscribed)) &&
-    Boolean(onEnableLockScreenAlerts) &&
-    (!isIos || isInstalled);
-
-  if (!modalOpen && !visible && !showLockScreenPrompt) {
+  if (!modalOpen && !visible) {
     return null;
   }
 
   const handleDismiss = () => {
     markIosBannerDismissed();
     setVisible(false);
-  };
-
-  const handleEnablePush = async () => {
-    if (!onEnableLockScreenAlerts) return;
-    setEnablingPush(true);
-    try {
-      await onEnableLockScreenAlerts();
-    } finally {
-      setEnablingPush(false);
-    }
   };
 
   const positionClass = hasMobileBottomNav
@@ -102,10 +79,10 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
               </p>
               <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
                 {iosBrowserKind === 'in-app' || isInIframe
-                  ? 'Open in Safari/Chrome → Add to Home Screen & alerts'
+                  ? 'Open in Safari/Chrome → Add to Home Screen'
                   : iosBrowserKind === 'chrome-edge'
-                  ? 'Tap top-right Share → Add to Home Screen & alerts'
-                  : 'Tap Share → Add to Home Screen & lock-screen alerts'}
+                  ? 'Tap top-right Share → Add to Home Screen'
+                  : 'Tap Share → Add to Home Screen'}
               </p>
             </div>
             <button
@@ -123,36 +100,6 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({
               className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showLockScreenPrompt && !(visible && isIos && !isInstalled) && (
-        <div
-          role="region"
-          aria-label="Enable lock-screen notifications"
-          className={`fixed z-50 ${positionClass} transition-all duration-300`}
-        >
-          <div className="bg-slate-900 text-white border border-slate-800 shadow-xl rounded-2xl p-3.5 flex items-center gap-3">
-            <span className="w-10 h-10 rounded-xl bg-[#E86F24]/20 text-[#F59E64] flex items-center justify-center shrink-0">
-              <BellRing className="w-5 h-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-white truncate">
-                Allow Lock-Screen Notifications
-              </p>
-              <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
-                Get alerts for private messages &amp; new feed posts even when locked.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={enablingPush}
-              onClick={() => void handleEnablePush()}
-              className="px-3 py-2 rounded-xl bg-[#E86F24] hover:bg-[#C85814] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-            >
-              {enablingPush ? 'Enabling...' : 'Allow'}
             </button>
           </div>
         </div>

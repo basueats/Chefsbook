@@ -21,6 +21,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   if (isInstalled) return null;
 
   const handleClick = async () => {
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'default'
+      ) {
+        void Notification.requestPermission().catch(() => {});
+      }
+    } catch {
+      // ignore unsupported environments
+    }
     const outcome = await promptInstall();
     if (outcome === 'manual') {
       setGuideOpen(true);

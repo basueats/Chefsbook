@@ -22,6 +22,20 @@ interface ChefAuthGateProps {
   }) => void;
 }
 
+function primeAutoNotificationsOnGesture() {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'default'
+    ) {
+      void Notification.requestPermission().catch(() => {});
+    }
+  } catch {
+    // ignore unsupported browsers
+  }
+}
+
 async function parseJsonSafely(
   res: Response
 ): Promise<{ data: Record<string, unknown>; isJson: boolean }> {
@@ -77,6 +91,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
   };
 
   const handleGoogleSignIn = async () => {
+    primeAutoNotificationsOnGesture();
     setErrorMsg('');
     setGoogleLoading(true);
     try {
@@ -122,6 +137,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
   const handleRequestOtp = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    primeAutoNotificationsOnGesture();
     setErrorMsg('');
     const cleanEmail = email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -170,6 +186,7 @@ export const ChefAuthGate: React.FC<ChefAuthGateProps> = ({ onAuthenticated }) =
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    primeAutoNotificationsOnGesture();
     setErrorMsg('');
     const cleanOtp = otpInput.replace(/\D/g, '');
     if (cleanOtp.length !== 6) {

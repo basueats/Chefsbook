@@ -1,19 +1,15 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Bell,
-  BellRing,
   CheckCheck,
-  CheckCircle2,
   FileText,
   Heart,
   MessageCircle,
-  Share,
   UserPlus,
   X,
 } from 'lucide-react';
 import type { ChefNotification } from '../types';
 import { BrowserNotificationPermission } from '../hooks/useAutoNotifications';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ResilientImage } from './ResilientImage';
 
 function formatNotifAge(createdAtMs: number): string {
@@ -150,35 +146,11 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
   isOpen,
   notifications,
   unreadCount,
-  notificationPermission = 'default',
-  pushSubscribed = false,
-  onEnableLockScreenAlerts,
-  onOpenInstallGuide,
   onClose,
   onOpenNotification,
   onMarkAllRead,
 }) => {
-  const [enablingPush, setEnablingPush] = useState(false);
-  const [statusNote, setStatusNote] = useState('');
-  const { isIos, isInstalled } = usePWAInstall();
-
   if (!isOpen) return null;
-
-  const handleEnableAlerts = async () => {
-    if (!onEnableLockScreenAlerts) return;
-    setEnablingPush(true);
-    setStatusNote('');
-    try {
-      const result = await onEnableLockScreenAlerts();
-      if (result.permission === 'granted') {
-        setStatusNote('Lock-screen alerts are now enabled!');
-      } else if (result.permission === 'denied') {
-        setStatusNote('Blocked in browser settings — allow notifications for Chefsbook in site settings.');
-      }
-    } finally {
-      setEnablingPush(false);
-    }
-  };
 
   return (
     <div
@@ -220,73 +192,6 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-        </div>
-
-        {/* Lock-screen / iPhone Home Screen Alert Control Banner */}
-        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
-          {isIos && !isInstalled ? (
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900">
-                  Lock-screen alerts on iPhone / iPad
-                </p>
-                <p className="text-[11px] text-slate-600 leading-snug">
-                  Add Chefsbook to your Home Screen to get notifications even when your iPhone is
-                  locked.
-                </p>
-              </div>
-              {onOpenInstallGuide && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenInstallGuide();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#E86F24] hover:bg-[#C85814] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <Share className="w-3 h-3" />
-                  Install
-                </button>
-              )}
-            </div>
-          ) : notificationPermission === 'granted' ? (
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-emerald-800">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                {pushSubscribed
-                  ? 'Lock-screen push alerts active (messages & feed posts)'
-                  : 'Device notifications allowed for messages & feed posts'}
-              </span>
-            </div>
-          ) : notificationPermission === 'denied' ? (
-            <p className="text-[11px] text-amber-800 leading-snug">
-              Notifications are blocked in your browser/device settings. Allow notifications for
-              Chefsbook to receive message and post alerts while locked.
-            </p>
-          ) : (
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900">
-                  Allow lock-screen notifications
-                </p>
-                <p className="text-[11px] text-slate-600 leading-snug">
-                  Get notified for new messages &amp; feed posts even when your phone is locked.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={enablingPush}
-                onClick={() => void handleEnableAlerts()}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
-              >
-                <BellRing className="w-3.5 h-3.5 text-[#E86F24]" />
-                <span>{enablingPush ? 'Enabling...' : 'Allow'}</span>
-              </button>
-            </div>
-          )}
-          {statusNote && (
-            <p className="text-[11px] font-medium text-emerald-700">{statusNote}</p>
-          )}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100">

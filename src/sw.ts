@@ -243,3 +243,24 @@ sw.addEventListener(
     );
   }
 );
+
+// Keep live feed fresh in the background when the installed PWA wakes up via Periodic Background Sync
+sw.addEventListener('periodicsync', (event: { tag?: string; waitUntil: (p: Promise<unknown>) => void }) => {
+  if (event.tag === 'chefsbook-bg-feed') {
+    event.waitUntil(
+      fetch('/api/feed/posts?page=1&limit=25&refresh=1&seed=' + Date.now(), { cache: 'no-store' }).catch(
+        () => undefined
+      )
+    );
+  }
+});
+
+sw.addEventListener('sync', (event: { tag?: string; waitUntil: (p: Promise<unknown>) => void }) => {
+  if (event.tag === 'chefsbook-bg-sync') {
+    event.waitUntil(
+      fetch('/api/feed/posts?page=1&limit=25&refresh=1&seed=' + Date.now(), { cache: 'no-store' }).catch(
+        () => undefined
+      )
+    );
+  }
+});

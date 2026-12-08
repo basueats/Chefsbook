@@ -207,6 +207,19 @@ export function useAutoNotifications({
 
       if (subRes.ok) {
         setPushSubscribed(true);
+        // Register Periodic Background Sync & Background Sync where supported so the PWA stays fresh in the background
+        const syncReg = reg as ServiceWorkerRegistration & {
+          periodicSync?: { register: (tag: string, options?: { minInterval?: number }) => Promise<void> };
+          sync?: { register: (tag: string) => Promise<void> };
+        };
+        if (syncReg.periodicSync && typeof syncReg.periodicSync.register === 'function') {
+          void syncReg.periodicSync
+            .register('chefsbook-bg-feed', { minInterval: 5 * 60 * 1000 })
+            .catch(() => {});
+        }
+        if (syncReg.sync && typeof syncReg.sync.register === 'function') {
+          void syncReg.sync.register('chefsbook-bg-sync').catch(() => {});
+        }
         return true;
       }
     } catch {
@@ -359,6 +372,7 @@ export function useAutoNotifications({
     if (!currentChef || !authToken) return;
     ensureOsNotificationPermission();
 
+    let gesturePrompted = false;
     const onValidGesture = () => {
       if (typeof window === 'undefined' || !('Notification' in window)) return;
       setNotificationPermission(Notification.permission);
@@ -366,14 +380,23 @@ export function useAutoNotifications({
         if (!pushSubscribed) {
           void syncWebPushSubscription();
         }
-      } else if (Notification.permission === 'default') {
+      } else if (Notification.permission === 'default' && !gesturePrompted) {
+        gesturePrompted = true;
         permissionRequestedRef.current = false;
         ensureOsNotificationPermission();
       }
     };
 
-    const onVisibilityOrFocus = () => {
+    const onVisibilityOrOnline = () => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      setNotificationPermission(Notification.permission);
       if (document.visibilityState !== 'hidden' && Notification.permission === 'granted') {
+        void syncWebPushSubscription();
+      }
+    };
+
+    const onSwControllerChange = () => {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         void syncWebPushSubscription();
       }
     };
@@ -382,16 +405,24 @@ export function useAutoNotifications({
     window.addEventListener('touchend', onValidGesture, { passive: true });
     window.addEventListener('keydown', onValidGesture);
     window.addEventListener('appinstalled', onValidGesture);
-    window.addEventListener('focus', onVisibilityOrFocus);
-    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrOnline);
+    window.addEventListener('online', onVisibilityOrOnline);
+    document.addEventListener('visibilitychange', onVisibilityOrOnline);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', onSwControllerChange);
+    }
 
     return () => {
       window.removeEventListener('click', onValidGesture);
       window.removeEventListener('touchend', onValidGesture);
       window.removeEventListener('keydown', onValidGesture);
       window.removeEventListener('appinstalled', onValidGesture);
-      window.removeEventListener('focus', onVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrOnline);
+      window.removeEventListener('online', onVisibilityOrOnline);
+      document.removeEventListener('visibilitychange', onVisibilityOrOnline);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', onSwControllerChange);
+      }
     };
   }, [currentChef, authToken, pushSubscribed, ensureOsNotificationPermission, syncWebPushSubscription]);
 
