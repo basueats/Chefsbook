@@ -22,7 +22,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  Sparkles,
   UserCheck,
   UserPlus,
   Users,
@@ -195,7 +194,6 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [playingEmbedIds, setPlayingEmbedIds] = useState<Record<string, boolean>>({});
   const [expandedSocialEmbeds, setExpandedSocialEmbeds] = useState<Record<string, boolean>>({});
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [doubleTapHeartId, setDoubleTapHeartId] = useState<string | null>(null);
   const lastTapRef = useRef<Record<string, number>>({});
   const [railReelIndex, setRailReelIndex] = useState(0);
@@ -650,55 +648,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </div>
           </div>
 
-          {/* MOBILE SINGLE AUTO-REFRESHING LIVE FEED BAR (< lg) */}
-          <div className="lg:hidden bg-white border-b border-slate-200 px-3 py-2 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeFeedFilter({ category: 'All', communityId: 'all', sort: 'algorithm' });
-                  onRefreshFeedNow?.();
-                }}
-                className="py-1 border-b-2 border-slate-950 text-xs font-semibold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[#E86F24]" />
-                <span>Live Feed</span>
-              </button>
-              <div className="flex items-center gap-1">
-                {onRefreshFeedNow && (
-                  <button
-                    type="button"
-                    onClick={onRefreshFeedNow}
-                    disabled={isRefreshingFeed}
-                    aria-label="Refresh feed"
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setMobileSearchOpen((v) => !v)}
-                  aria-label="Search posts"
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-              </div>
+          {/* Sleek visual auto-refresh progress bar (zero tab or status-text clutter) */}
+          {isRefreshingFeed && (
+            <div className="h-1 w-full bg-orange-100/80 overflow-hidden lg:rounded-full" aria-hidden="true">
+              <div className="h-full w-1/2 bg-[#E86F24] animate-pulse rounded-full" />
             </div>
-            {mobileSearchOpen && (
-              <div className="relative pb-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={feedFilter.q}
-                  onChange={(e) => onChangeFeedFilter({ q: e.target.value })}
-                  placeholder="Search chefs, dishes, recipes, videos..."
-                  className="w-full pl-8 pr-3 py-2 text-sm border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
-                />
-              </div>
-            )}
-          </div>
+          )}
 
           {/* 1. DESKTOP Compact "What's on your mind?" Composer Bar (>= lg) */}
           <div className="hidden lg:block bg-white border border-slate-200 rounded-xl p-4 space-y-3">
@@ -808,9 +763,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
             ))}
           </div>
 
-          {/* 3. DESKTOP Single Auto-Refreshing Live Feed Bar (>= lg) */}
-          <div className="hidden lg:block bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
-            <div className="relative">
+          {/* 3. DESKTOP Search Bar (no feed-type tabs) (>= lg) */}
+          <div className="hidden lg:flex items-center gap-2 bg-white border border-slate-200 rounded-xl p-2.5">
+            <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
@@ -820,36 +775,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 className="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white"
               />
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            {onRefreshFeedNow && (
               <button
                 type="button"
-                onClick={() => {
-                  onChangeFeedFilter({ category: 'All', communityId: 'all', sort: 'algorithm' });
-                  onRefreshFeedNow?.();
-                }}
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-slate-900 text-white inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={onRefreshFeedNow}
+                disabled={isRefreshingFeed}
+                aria-label="Refresh feed"
+                title="Refresh feed now"
+                className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer disabled:opacity-50 shrink-0"
               >
-                <Sparkles className="w-3 h-3 text-[#E86F24]" />
-                Live Feed
+                <RefreshCw className={`w-4 h-4 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
               </button>
-              <div className="flex flex-wrap items-center gap-2">
-                {onRefreshFeedNow && (
-                  <button
-                    type="button"
-                    onClick={onRefreshFeedNow}
-                    disabled={isRefreshingFeed}
-                    className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-orange-50 text-[#C85814] hover:bg-orange-100 border border-orange-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isRefreshingFeed ? 'animate-spin' : ''}`} />
-                    {isRefreshingFeed ? 'Refreshing...' : 'Refresh'}
-                  </button>
-                )}
-                <span className="text-[11px] text-slate-400 tabular-nums">
-                  {totalFilteredPosts.toLocaleString()} posts
-                </span>
-              </div>
-            </div>
+            )}
           </div>
 
           {pendingNewPostsCount > 0 && onRefreshFeedNow && (
@@ -867,7 +804,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
           )}
 
           {/* 4. Live Embedded Chef Feed Stream (Instagram Edge-to-Edge on Mobile, Rich Cards on Desktop) */}
-          <div className="divide-y divide-slate-200 lg:divide-y-0 lg:space-y-4">
+          <div
+            className={`divide-y divide-slate-200 lg:divide-y-0 lg:space-y-4 transition-opacity duration-300 ${
+              isRefreshingFeed ? 'opacity-80' : 'opacity-100'
+            }`}
+          >
             {filteredPosts.length === 0 ? (
               <div className="bg-white lg:border border-slate-200 lg:rounded-xl p-10 text-center space-y-3">
                 <p className="text-sm text-slate-500">

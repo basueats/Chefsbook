@@ -271,7 +271,8 @@ function inferPostCreatedAtMs(post: CommunityPost, indexHint = 0): number {
   }
   const now = Date.now();
   if (post.timestamp === 'Just now') return now - 30_000;
-  return now - (indexHint + 1) * 3_600_000;
+  // Spread live synced posts evenly across a realistic recent 8-hour window so they stay fresh
+  return now - ((indexHint % 24) + 1) * 20 * 60_000;
 }
 
 export function computeAlgorithmScore(
@@ -287,28 +288,25 @@ export function computeAlgorithmScore(
   const boostScore = Number(post.boostScore) || 0;
   const isBoosted = Boolean(post.isBoosted);
 
-  // Facebook EdgeRank + Instagram Feed ranking score:
-  // Engagement (comments x6, likes x2.5, upvotes x2, log10(views) x8, save +6)
-  // + Affinity (+38 if viewer follows the author, +45 if real chef community post)
-  // * Time Decay (gravity curve) + Admin Boost override weight
   const engagement =
-    likes * 2.5 +
-    commentsCount * 6.0 +
-    upvotes * 2.0 +
-    Math.log10(Math.max(10, views + 10)) * 8.0 +
-    (post.savedByMe ? 6 : 0);
-
-  const affinity =
-    (followedAuthorIds.has(post.authorId) ? 38 : 0) + (post.isUserPost ? 45 : 0);
+    Math.min(likes, 120) * 1.4 +
+    Math.min(commentsCount, 30) * 4.0 +
+    Math.min(upvotes, 120) * 1.0 +
+    Math.log10(Math.max(10, views + 10)) * 6.0 +
+    (post.savedByMe ? 4 : 0);
 
   const createdMs = inferPostCreatedAtMs(post, indexHint);
   const ageHours = Math.max(0.15, (nowMs - createdMs) / 3_600_000);
-  const recencyMultiplier = 1 / Math.pow(ageHours + 2, 0.62);
+  const recencyMultiplier = 1 / Math.pow(ageHours + 2, 0.58);
+
+  // Only give a fresh-post boost if a user post is genuinely recent (< 30 min); older user posts rotate naturally
+  const freshUserLift = post.isUserPost && ageHours < 0.5 ? 24 : post.isUserPost ? 6 : 0;
+  const affinity = (followedAuthorIds.has(post.authorId) ? 14 : 0) + freshUserLift;
 
   const rawScore =
     (engagement + affinity + 16) * recencyMultiplier +
-    (isBoosted ? 180 : 0) +
-    boostScore;
+    (isBoosted ? 65 : 0) +
+    Math.min(boostScore, 80);
 
   return Math.round(rawScore * 100) / 100;
 }
@@ -466,9 +464,9 @@ export function queryCommunityFeed(params: {
     const baseScore = computeAlgorithmScore(post, followedSet, nowMs, idx);
     // Give fresh live social posts (Reddit/LinkedIn/Instagram/Facebook) strong discovery lift
     const liveSocialLift =
-      post.communityId === 'grp-social' ? 28 + (post.image ? 18 : 0) + (post.embedUrl ? 12 : 0) : 0;
-    const freshnessSpread = hasSeed ? jitter * 64 : 0;
-    const seenPenalty = isSeen ? -240 : 0;
+      post.communityId === 'grp-social' ? 38 + (post.image ? 22 : 0) + (post.embedUrl ? 14 : 0) : 0;
+    const freshnessSpread = hasSeed ? jitter * 160 : 0;
+    const seenPenalty = isSeen ? -500 : 0;
 
     filtered.push({
       ...post,
@@ -494,7 +492,6 @@ export function queryCommunityFeed(params: {
       if (freshUnseenCount > 0 && a._seen !== b._seen) {
         return a._seen ? 1 : -1;
       }
-      // Keep truly recent posts at the top, breaking ties with session seed jitter for variety
       const ageDiff = b._createdMs - a._createdMs;
       if (Math.abs(ageDiff) > 45 * 60_000) return ageDiff;
       return b._jitter - a._jitter;
@@ -511,8 +508,27 @@ export function queryCommunityFeed(params: {
     });
   }
 
+  // Diversify authors across consecutive cards so no single chef dominates back-to-back top slots
+  const diversified: typeof filtered = [];
+  const deferred: typeof filtered = [];
+  for (const item of filtered) {
+    const prev = diversified[diversified.length - 1];
+    const prevAuthor = prev ? prev.authorName.trim().toLowerCase() : '';
+    const currAuthor = item.authorName.trim().toLowerCase();
+    if (prev && currAuthor && prevAuthor === currAuthor) {
+      deferred.push(item);
+    } else {
+      diversified.push(item);
+      // Pull one deferred item back in once another author has separated it
+      if (deferred.length > 0 && deferred[0].authorName.trim().toLowerCase() !== currAuthor) {
+        diversified.push(deferred.shift()!);
+      }
+    }
+  }
+  diversified.push(...deferred);
+
   const start = (params.page - 1) * params.limit;
-  const pagePosts: CommunityPost[] = filtered
+  const pagePosts: CommunityPost[] = diversified
     .slice(start, start + params.limit)
     .map(({ _seen: _s, _jitter: _j, _createdMs: _c, ...clean }) => clean);
 

@@ -453,8 +453,37 @@ export default function App() {
       }) => {
         setCommunityFeedPosts((prev) => {
           if (!append) {
+            const localById = new Map<string, CommunityPost>(
+              userPostsRef.current.map((up) => [up.id, up])
+            );
+
+            // Preserve server's exact unseen-first live order while hydrating any locally cached media/likes
+            const hydrated: CommunityPost[] = data.posts.map((p) => {
+              const local = localById.get(p.id);
+              if (!local) return p;
+              return {
+                ...local,
+                ...p,
+                image: p.image || local.image,
+                authorAvatar: local.authorAvatar || p.authorAvatar,
+                likes: Math.max(p.likes ?? 0, local.likes ?? 0),
+                views: Math.max(p.views ?? 0, local.views ?? 0),
+                boostScore: Math.max(p.boostScore ?? 0, local.boostScore ?? 0),
+                isBoosted: Boolean(p.isBoosted || local.isBoosted),
+                comments:
+                  (p.comments?.length || 0) >= (local.comments?.length || 0)
+                    ? p.comments
+                    : local.comments,
+                isUserPost: Boolean(p.isUserPost || local.isUserPost),
+              };
+            });
+
+            // Only prepend a brand-new local post created within the last 3 minutes if not yet in server batch
+            const nowMs = Date.now();
             const qLower = filterState.q.trim().toLowerCase();
-            const matchingLocalUserPosts = userPostsRef.current.filter((up) => {
+            const returnedIds = new Set(hydrated.map((p) => p.id));
+            const justPublished = userPostsRef.current.filter((up) => {
+              if (returnedIds.has(up.id)) return false;
               if (filterState.communityId !== 'all' && up.communityId !== filterState.communityId) {
                 return false;
               }
@@ -462,76 +491,19 @@ export default function App() {
                 const hay = `${up.title} ${up.body} ${up.authorName} ${up.authorWorkplace} ${up.city}`.toLowerCase();
                 if (!hay.includes(qLower)) return false;
               }
-              return true;
+              const tsMatch = /(\d{12,14})/.exec(up.id);
+              const createdMs =
+                up.createdAtMs || (tsMatch ? Number(tsMatch[1]) : 0);
+              return createdMs > 0 && nowMs - createdMs < 3 * 60_000;
             });
 
-            const byId = new Map<string, CommunityPost>();
-            for (const p of matchingLocalUserPosts) {
-              byId.set(p.id, { ...p, isUserPost: true });
-            }
-            for (const p of data.posts) {
-              const existing = byId.get(p.id);
-              if (!existing) {
-                byId.set(p.id, p);
-              } else {
-                byId.set(p.id, {
-                  ...existing,
-                  ...p,
-                  image: p.image || existing.image,
-                  authorAvatar: existing.authorAvatar || p.authorAvatar,
-                  likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
-                  views: Math.max(p.views ?? 0, existing.views ?? 0),
-                  boostScore: Math.max(p.boostScore ?? 0, existing.boostScore ?? 0),
-                  isBoosted: Boolean(p.isBoosted || existing.isBoosted),
-                  comments:
-                    (p.comments?.length || 0) >= (existing.comments?.length || 0)
-                      ? p.comments
-                      : existing.comments,
-                  isUserPost: Boolean(p.isUserPost || existing.isUserPost),
-                });
-              }
-            }
-
-            const merged = Array.from(byId.values());
-            if (filterState.sort === 'top') {
-              merged.sort((a, b) => (b.upvotes + b.likes) - (a.upvotes + a.likes));
-            } else if (filterState.sort === 'algorithm') {
-              const followedSet = new Set(followingIdsRef.current);
-              const serverOrder = new Map<string, number>();
-              data.posts.forEach((p, idx) => serverOrder.set(p.id, idx));
-              merged.sort((a, b) => {
-                // Respect server freshness & unseen ranking while lifting followed chefs and own uploads
-                const userBoostA = (followedSet.has(a.authorId) ? 240 : 0) + (a.isUserPost ? 180 : 0);
-                const userBoostB = (followedSet.has(b.authorId) ? 240 : 0) + (b.isUserPost ? 180 : 0);
-                if (userBoostA !== userBoostB) return userBoostB - userBoostA;
-                const ordA = serverOrder.get(a.id);
-                const ordB = serverOrder.get(b.id);
-                if (ordA !== undefined && ordB !== undefined) return ordA - ordB;
-                const scoreA =
-                  a.algorithmScore ??
-                  a.likes * 3 +
-                    a.comments.length * 6 +
-                    a.upvotes * 2 +
-                    (a.views ?? 0) * 0.08 +
-                    (a.boostScore ?? 0) * 4 +
-                    (a.isBoosted ? 600 : 0);
-                const scoreB =
-                  b.algorithmScore ??
-                  b.likes * 3 +
-                    b.comments.length * 6 +
-                    b.upvotes * 2 +
-                    (b.views ?? 0) * 0.08 +
-                    (b.boostScore ?? 0) * 4 +
-                    (b.isBoosted ? 600 : 0);
-                return scoreB - scoreA;
-              });
-            }
-            return merged;
+            return [...justPublished, ...hydrated];
           }
           const existingIds = new Set(prev.map((p) => p.id));
           return [...prev, ...data.posts.filter((p) => !existingIds.has(p.id))];
         });
-        recordSeenFeedIds(data.posts.filter((p) => !p.isUserPost).map((p) => p.id));
+        // Mark ALL shown posts (including user posts) as seen so reopening/refreshing always rotates fresh content to the top
+        recordSeenFeedIds(data.posts.slice(0, 18).map((p) => p.id));
         if (!append) {
           setPendingNewPostsCount(0);
         }
@@ -703,10 +675,11 @@ export default function App() {
     };
     syncAll();
 
-    // Periodic live check every 15s while user is on Feed: silently auto-refreshes fresh live website & chef posts
+    // Automatic hands-free refresh every 12s while user is on Feed:
+    // Visually refreshes the feed automatically when near the top, or silently updates & brings fresh posts ready
     const feedLiveInterval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || activeSectionRef.current !== 'feed') return;
-      if (window.scrollY < 240) {
+      if (window.scrollY < 420) {
         void refreshFeedFresh(true);
       } else {
         const probeQs = new URLSearchParams({
@@ -714,7 +687,7 @@ export default function App() {
           limit: '10',
           category: feedFilterRef.current.category,
           communityId: feedFilterRef.current.communityId,
-          sort: 'new',
+          sort: 'algorithm',
           q: feedFilterRef.current.q,
           seed: String(Date.now()),
           refresh: '1',
@@ -734,7 +707,7 @@ export default function App() {
           })
           .catch(() => {});
       }
-    }, 15_000);
+    }, 12_000);
 
     const intervalId = window.setInterval(() => {
       fetchLiveJobsCache();
@@ -1561,32 +1534,22 @@ export default function App() {
             return Array.from(byId.values());
           });
 
-          setCommunityFeedPosts((prev) => {
-            const byId = new Map<string, CommunityPost>();
-            for (const p of [...userPostsRef.current, ...cloudPosts]) {
-              const existing = byId.get(p.id);
-              if (!existing) {
-                byId.set(p.id, { ...p, isUserPost: true });
-              } else {
-                byId.set(p.id, {
-                  ...existing,
-                  ...p,
-                  image: existing.image || p.image,
-                  likes: Math.max(existing.likes ?? 0, p.likes ?? 0),
-                  views: Math.max(existing.views ?? 0, p.views ?? 0),
-                  boostScore: Math.max(existing.boostScore ?? 0, p.boostScore ?? 0),
-                  isBoosted: Boolean(existing.isBoosted || p.isBoosted),
-                  isUserPost: true,
-                });
-              }
-            }
-            for (const p of prev) {
-              if (!byId.has(p.id)) {
-                byId.set(p.id, p);
-              }
-            }
-            return Array.from(byId.values());
-          });
+          // Only hydrate matching post fields in-place — NEVER prepend old Firestore posts ahead of the live feed!
+          const cloudById = new Map<string, CommunityPost>(cloudPosts.map((cp) => [cp.id, cp]));
+          setCommunityFeedPosts((prev) =>
+            prev.map((p) => {
+              const cp = cloudById.get(p.id);
+              if (!cp) return p;
+              return {
+                ...p,
+                image: p.image || cp.image,
+                likes: Math.max(p.likes ?? 0, cp.likes ?? 0),
+                views: Math.max(p.views ?? 0, cp.views ?? 0),
+                boostScore: Math.max(p.boostScore ?? 0, cp.boostScore ?? 0),
+                isBoosted: Boolean(p.isBoosted || cp.isBoosted),
+              };
+            })
+          );
         }
       } catch {
         // ignore if Firestore unavailable
@@ -2381,7 +2344,10 @@ export default function App() {
             onChangeFeedFilter={handleChangeFeedFilter}
             onLoadMorePosts={handleLoadMoreFeedPosts}
             pendingNewPostsCount={pendingNewPostsCount}
-            onRefreshFeedNow={() => void refreshFeedFresh(true)}
+            onRefreshFeedNow={() => {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              void refreshFeedFresh(true);
+            }}
             isRefreshingFeed={isRefreshingFeed}
             jobs={displayJobs}
             liveSyncMeta={liveSyncMeta}
