@@ -58,7 +58,80 @@ const OTP_MAX_ATTEMPTS = 5;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const REMEMBER_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+export const PRESENCE_TTL_MS = 45 * 1000;
 const DEFAULT_CHEF_AVATAR = REAL_CHEF_PHOTOS.chefJulian;
+
+interface LivePresenceEntry {
+  chefId: string;
+  firebaseUid?: string;
+  online: boolean;
+  lastActiveAtMs: number;
+}
+
+const presenceMap = new Map<string, LivePresenceEntry>();
+
+function pruneExpiredPresence(nowMs = Date.now()) {
+  for (const [key, entry] of presenceMap.entries()) {
+    if (!entry.online || nowMs - entry.lastActiveAtMs > PRESENCE_TTL_MS) {
+      presenceMap.delete(key);
+    }
+  }
+}
+
+export function markChefPresenceOnline(
+  chef: Pick<Chef, 'id' | 'firebaseUid'>,
+  online: boolean
+): { onlineChefIds: string[]; presenceByChefId: Record<string, { chefId: string; online: boolean; lastActiveAtMs: number }>; serverNowMs: number } {
+  const nowMs = Date.now();
+  const cleanId = chef.id.trim();
+  if (cleanId) {
+    if (online) {
+      presenceMap.set(cleanId, {
+        chefId: cleanId,
+        firebaseUid: chef.firebaseUid,
+        online: true,
+        lastActiveAtMs: nowMs,
+      });
+    } else {
+      presenceMap.delete(cleanId);
+    }
+  }
+  return getChefPresenceSnapshot(nowMs);
+}
+
+export function getLivePresenceForChef(
+  chefId: string,
+  nowMs = Date.now()
+): { isOnline: boolean; lastActiveAtMs?: number } {
+  const entry = presenceMap.get(chefId);
+  if (!entry || !entry.online) return { isOnline: false };
+  if (nowMs - entry.lastActiveAtMs > PRESENCE_TTL_MS) {
+    presenceMap.delete(chefId);
+    return { isOnline: false };
+  }
+  return { isOnline: true, lastActiveAtMs: entry.lastActiveAtMs };
+}
+
+export function getChefPresenceSnapshot(nowMs = Date.now()): {
+  onlineChefIds: string[];
+  presenceByChefId: Record<string, { chefId: string; online: boolean; lastActiveAtMs: number }>;
+  serverNowMs: number;
+} {
+  pruneExpiredPresence(nowMs);
+  const onlineChefIds: string[] = [];
+  const presenceByChefId: Record<string, { chefId: string; online: boolean; lastActiveAtMs: number }> = {};
+  for (const entry of presenceMap.values()) {
+    if (entry.online && nowMs - entry.lastActiveAtMs <= PRESENCE_TTL_MS) {
+      onlineChefIds.push(entry.chefId);
+      presenceByChefId[entry.chefId] = {
+        chefId: entry.chefId,
+        online: true,
+        lastActiveAtMs: entry.lastActiveAtMs,
+      };
+    }
+  }
+  return { onlineChefIds, presenceByChefId, serverNowMs: nowMs };
+}
 
 interface PersistedFollowStore {
   followingByChef: Record<string, string[]>;
@@ -315,6 +388,7 @@ function hasAddedProfileDetails(chef: Partial<Chef> | null | undefined): boolean
 }
 
 function enrichChefWithFollows(chef: Chef): Chef {
+  const livePresence = getLivePresenceForChef(chef.id);
   return {
     ...chef,
     avatarLocked: Boolean(chef.avatarLocked || isCustomUploadedAvatar(chef.avatar)),
@@ -322,6 +396,8 @@ function enrichChefWithFollows(chef: Chef): Chef {
     followingCount: getChefFollowingCount(chef.id),
     loginCount: Math.max(1, Number(chef.loginCount) || 1),
     profileDetailsAdded: hasAddedProfileDetails(chef),
+    isOnline: livePresence.isOnline,
+    lastActiveAtMs: livePresence.lastActiveAtMs,
   };
 }
 

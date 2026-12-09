@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Chef, CommunityPost } from '../types';
 import { compressPortraitForCloud } from '../utils/imageUpload';
+import { isChefOnlineOnWebsite } from '../utils/presence';
 import { ResilientImage } from './ResilientImage';
 import { ChefProfileCard } from './ChefProfileCard';
 import { EditChefProfileModal } from './EditChefProfileModal';
@@ -363,6 +364,12 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                     className="w-4 h-4 text-[#0095F6] shrink-0"
                     aria-label="Verified chef account"
                   />
+                )}
+                {isChefOnlineOnWebsite(displayedChef) && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                    Online now
+                  </span>
                 )}
                 {displayedChef.availability && (
                   <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">

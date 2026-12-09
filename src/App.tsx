@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import {
   Chef,
@@ -37,6 +37,7 @@ import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
+  deleteStoryFromFirestore,
   ensureChefE2EEIdentityInFirestore,
   fetchAllChefsForAdminFromFirestore,
   fetchFollowedChefIdsFromFirestore,
@@ -49,9 +50,14 @@ import {
   saveChefFollowToFirestore,
   saveChefProfileToFirestore,
   saveDirectMessageToFirestore,
+  saveStoryToFirestore,
   saveUserPostToFirestore,
   signOutFirebaseChef,
+  subscribeActiveStoriesFromFirestore,
+  subscribeChefPresenceFromFirestore,
   syncRecoveredPostMediaToFirestore,
+  updateChefPresenceInFirestore,
+  WEBSITE_PRESENCE_TTL_MS,
 } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
 import { EditChefProfileModal } from './components/EditChefProfileModal';
@@ -99,6 +105,40 @@ const INITIAL_FALLBACK_PAGE = queryFallbackCommunityFeed({
   sort: 'algorithm',
   q: '',
 });
+
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+function isStoryActive24h(story: ChefStory, nowMs = Date.now()): boolean {
+  const createdMs =
+    typeof story.createdAtMs === 'number' && Number.isFinite(story.createdAtMs)
+      ? story.createdAtMs
+      : 0;
+  const expiresMs =
+    typeof story.expiresAtMs === 'number' && Number.isFinite(story.expiresAtMs)
+      ? story.expiresAtMs
+      : createdMs > 0
+      ? createdMs + STORY_TTL_MS
+      : 0;
+  return expiresMs > nowMs && (createdMs <= 0 || expiresMs - createdMs <= STORY_TTL_MS + 60_000);
+}
+
+function formatStoryRelativeTime(story: ChefStory, nowMs = Date.now()): string {
+  const createdMs = story.createdAtMs;
+  if (!createdMs || createdMs <= 0) return story.timeAgo || 'Just now';
+  const diffSec = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return '23h ago';
+}
+
+interface LivePresenceRecord {
+  chefId: string;
+  online: boolean;
+  lastActiveAtMs: number;
+}
 
 export default function App() {
   // Server-verified session tokens & authenticated records kept in React memory only
@@ -201,7 +241,27 @@ export default function App() {
     'chefsbook_communities_v7',
     INITIAL_COMMUNITIES
   );
-  const [stories, setStories] = usePersistedState<ChefStory[]>('chefsbook_stories_v5', INITIAL_STORIES);
+  const [rawStories, setRawStories] = usePersistedState<ChefStory[]>(
+    'chefsbook_stories_v5',
+    INITIAL_STORIES
+  );
+  const [presenceTickMs, setPresenceTickMs] = useState<number>(() => Date.now());
+  const stories = useMemo(() => {
+    const now = presenceTickMs;
+    return rawStories
+      .filter((s) => isStoryActive24h(s, now))
+      .map((s) => ({
+        ...s,
+        timeAgo: formatStoryRelativeTime(s, now),
+      }))
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  }, [rawStories, presenceTickMs]);
+  const [serverPresenceByChefId, setServerPresenceByChefId] = useState<
+    Record<string, LivePresenceRecord>
+  >({});
+  const [cloudPresenceByChefId, setCloudPresenceByChefId] = useState<
+    Record<string, LivePresenceRecord>
+  >({});
   const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v3', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
@@ -1243,6 +1303,69 @@ export default function App() {
     }
   }, [setUserPosts]);
 
+  const mergeSharedStories = useCallback(
+    (incoming: ChefStory[]) => {
+      const now = Date.now();
+      setRawStories((prev) => {
+        const byId = new Map<string, ChefStory>();
+        for (const s of prev) {
+          if (isStoryActive24h(s, now)) byId.set(s.id, s);
+        }
+        for (const s of incoming) {
+          if (!isStoryActive24h(s, now)) continue;
+          const existing = byId.get(s.id);
+          byId.set(s.id, existing ? { ...existing, ...s } : s);
+        }
+        return Array.from(byId.values())
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          .slice(0, 200);
+      });
+    },
+    [setRawStories]
+  );
+
+  const fetchSharedStories = useCallback(
+    async (tokenOverride?: string) => {
+      const token = tokenOverride || authTokenRef.current;
+      if (!token) return;
+      try {
+        const res = await fetch('/api/stories', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { stories?: ChefStory[] };
+        if (Array.isArray(data.stories)) {
+          mergeSharedStories(data.stories);
+        }
+      } catch {
+        // ignore transient offline error
+      }
+    },
+    [mergeSharedStories]
+  );
+
+  const fetchLivePresence = useCallback(async (tokenOverride?: string) => {
+    const token = tokenOverride || authTokenRef.current;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/presence', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        presenceByChefId?: Record<string, LivePresenceRecord>;
+      };
+      if (data.presenceByChefId && typeof data.presenceByChefId === 'object') {
+        setServerPresenceByChefId(data.presenceByChefId);
+        setPresenceTickMs(Date.now());
+      }
+    } catch {
+      // ignore transient network error
+    }
+  }, []);
+
   const handleAuthenticated = useCallback(
     (payload: {
       token: string;
@@ -1299,6 +1422,8 @@ export default function App() {
 
       fetchChefsDirectory({ page: 1, q: '', cuisine: 'All Cuisines', tokenOverride: payload.token });
       void hydrateFollowsAndUserPosts(payload.token);
+      void fetchSharedStories(payload.token);
+      void fetchLivePresence(payload.token);
       void refreshFeedFresh(true);
       // Immediately refresh fresh unseen reels on login
       reelsSessionSeedRef.current = Date.now();
@@ -1308,6 +1433,8 @@ export default function App() {
     [
       fetchChefsDirectory,
       hydrateFollowsAndUserPosts,
+      fetchSharedStories,
+      fetchLivePresence,
       refreshFeedFresh,
       fetchFreshReelsTick,
     ]
@@ -1568,7 +1695,189 @@ export default function App() {
     };
   }, [currentChef, authToken, effectiveAdminToken, fetchAdminDatabase, setUserPosts]);
 
+  // Active Website-Only Presence + Shared 24-Hour Story Subscriptions & Periodic Expiry Pruner
+  useEffect(() => {
+    const expiryPruner = window.setInterval(() => {
+      const now = Date.now();
+      setPresenceTickMs(now);
+      setRawStories((prev) => {
+        const filtered = prev.filter((s) => isStoryActive24h(s, now));
+        return filtered.length === prev.length ? prev : filtered;
+      });
+    }, 15_000);
+    return () => window.clearInterval(expiryPruner);
+  }, [setRawStories]);
+
+  useEffect(() => {
+    if (!currentChef || !authToken) return;
+    let cancelled = false;
+    let unsubCloudStories: (() => void) | null = null;
+    let unsubCloudPresence: (() => void) | null = null;
+
+    const sendHeartbeat = (online: boolean) => {
+      if (!authToken) return;
+      const isOnlineNow = online && (typeof navigator === 'undefined' || navigator.onLine !== false);
+      if (isOnlineNow) {
+        void fetch('/api/presence/heartbeat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ online: true }),
+          keepalive: true,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { presenceByChefId?: Record<string, LivePresenceRecord> } | null) => {
+            if (!cancelled && data?.presenceByChefId) {
+              setServerPresenceByChefId(data.presenceByChefId);
+              setPresenceTickMs(Date.now());
+            }
+          })
+          .catch(() => {});
+      } else {
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            navigator.sendBeacon(
+              '/api/presence/offline',
+              new Blob([JSON.stringify({ token: authToken, online: false })], {
+                type: 'application/json',
+              })
+            );
+          }
+        } catch {
+          // fallback below
+        }
+        void fetch('/api/presence/offline', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'Chefsbook-Client',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ token: authToken, online: false }),
+          keepalive: true,
+        }).catch(() => {});
+      }
+
+      if (auth.currentUser?.emailVerified) {
+        void updateChefPresenceInFirestore(currentChef.id, isOnlineNow).catch(() => {});
+      }
+    };
+
+    const bindCloudListeners = () => {
+      if (!auth.currentUser) return;
+      if (!unsubCloudStories) {
+        unsubCloudStories = subscribeActiveStoriesFromFirestore((cloudStories) => {
+          if (cancelled) return;
+          mergeSharedStories(cloudStories);
+          if (cloudStories.length > 0 && authToken) {
+            void fetch('/api/stories/sync-cloud', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({ stories: cloudStories }),
+            }).catch(() => {});
+          }
+        });
+      }
+      if (!unsubCloudPresence) {
+        unsubCloudPresence = subscribeChefPresenceFromFirestore((map) => {
+          if (cancelled) return;
+          setCloudPresenceByChefId(map);
+          setPresenceTickMs(Date.now());
+        });
+      }
+    };
+
+    if (document.visibilityState === 'visible') {
+      sendHeartbeat(true);
+    }
+    void fetchSharedStories(authToken);
+    void fetchLivePresence(authToken);
+    bindCloudListeners();
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && !cancelled) {
+        bindCloudListeners();
+        if (document.visibilityState === 'visible') {
+          void updateChefPresenceInFirestore(currentChef.id, true).catch(() => {});
+        }
+      }
+    });
+
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        sendHeartbeat(true);
+      }
+    }, 20_000);
+
+    const presencePollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchLivePresence(authToken);
+      }
+    }, 12_000);
+
+    const storiesPollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchSharedStories(authToken);
+      }
+    }, 25_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        sendHeartbeat(false);
+      } else {
+        sendHeartbeat(true);
+        void fetchLivePresence(authToken);
+        void fetchSharedStories(authToken);
+      }
+    };
+    const handleFocusOrShow = () => {
+      if (document.visibilityState !== 'hidden') {
+        sendHeartbeat(true);
+        void fetchLivePresence(authToken);
+        void fetchSharedStories(authToken);
+      }
+    };
+    const handlePageExit = () => {
+      sendHeartbeat(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocusOrShow);
+    window.addEventListener('pageshow', handleFocusOrShow);
+    window.addEventListener('online', handleFocusOrShow);
+    window.addEventListener('offline', handlePageExit);
+    window.addEventListener('pagehide', handlePageExit);
+    window.addEventListener('beforeunload', handlePageExit);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeatTimer);
+      window.clearInterval(presencePollTimer);
+      window.clearInterval(storiesPollTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocusOrShow);
+      window.removeEventListener('pageshow', handleFocusOrShow);
+      window.removeEventListener('online', handleFocusOrShow);
+      window.removeEventListener('offline', handlePageExit);
+      window.removeEventListener('pagehide', handlePageExit);
+      window.removeEventListener('beforeunload', handlePageExit);
+      unsubAuth();
+      unsubCloudStories?.();
+      unsubCloudPresence?.();
+    };
+  }, [currentChef?.id, authToken, fetchLivePresence, fetchSharedStories, mergeSharedStories]);
+
   const handleLogout = async () => {
+    const logoutChefId = currentChef?.id;
+    const logoutToken = authToken;
+    if (logoutChefId && auth.currentUser?.emailVerified) {
+      void updateChefPresenceInFirestore(logoutChefId, false).catch(() => {});
+    }
     setAuthToken(null);
     setCurrentChef(null);
     setAdminToken(null);
@@ -1581,7 +1890,10 @@ export default function App() {
       await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'X-Requested-With': 'Chefsbook-Client' },
+        headers: {
+          'X-Requested-With': 'Chefsbook-Client',
+          ...(logoutToken ? { Authorization: `Bearer ${logoutToken}` } : {}),
+        },
       });
     } catch {
       // ignore if static hosting
@@ -1776,10 +2088,54 @@ export default function App() {
     return <ChefAuthGate onAuthenticated={handleAuthenticated} />;
   }
 
+  // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
+  const chefsWithLivePresence = useMemo(() => {
+    const now = presenceTickMs;
+    return chefs.map((c) => {
+      if (currentChef && c.id === currentChef.id) {
+        return { ...c, isOnline: true, lastActiveAtMs: now };
+      }
+      const srv = serverPresenceByChefId[c.id];
+      const cld = cloudPresenceByChefId[c.id];
+      const latestRecord =
+        srv && cld
+          ? srv.lastActiveAtMs >= cld.lastActiveAtMs
+            ? srv
+            : cld
+          : srv || cld;
+      if (latestRecord) {
+        const active =
+          latestRecord.online &&
+          latestRecord.lastActiveAtMs > 0 &&
+          now - latestRecord.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
+        return {
+          ...c,
+          isOnline: active,
+          lastActiveAtMs: latestRecord.lastActiveAtMs,
+        };
+      }
+      const fallbackActive =
+        Boolean(c.isOnline) &&
+        typeof c.lastActiveAtMs === 'number' &&
+        now - c.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
+      return {
+        ...c,
+        isOnline: fallbackActive,
+      };
+    });
+  }, [chefs, currentChef, serverPresenceByChefId, cloudPresenceByChefId, presenceTickMs]);
+
+  const currentChefWithPresence = useMemo(
+    () => ({ ...currentChef, isOnline: true, lastActiveAtMs: presenceTickMs }),
+    [currentChef, presenceTickMs]
+  );
+
   const selectedChef =
-    (activeSection === 'admin' ? adminChefs : chefs).find((c) => c.id === selectedChefId) ||
-    chefs.find((c) => c.id === selectedChefId) ||
-    (selectedChefId === currentChef.id ? currentChef : null);
+    (activeSection === 'admin' ? adminChefs : chefsWithLivePresence).find(
+      (c) => c.id === selectedChefId
+    ) ||
+    chefsWithLivePresence.find((c) => c.id === selectedChefId) ||
+    (selectedChefId === currentChef.id ? currentChefWithPresence : null);
   const unreadMessagesCount = threads.filter((t) => t.unread).length;
 
   // User-uploaded media/recipes/books stay separate from 500 community feed posts so Instagram/Allrecipes/Chefest extractors stay active when empty
@@ -1811,7 +2167,7 @@ export default function App() {
       );
     setUserPosts(patchAuthor);
     setCommunityFeedPosts(patchAuthor);
-    setStories((prev) =>
+    setRawStories((prev) =>
       prev.map((s) =>
         s.chefId === updatedChef.id
           ? { ...s, chefAvatar: updatedChef.avatar, chefName: updatedChef.name }
@@ -1882,8 +2238,62 @@ export default function App() {
     publishFeedBroadcastToFirestore(persistedPost).catch(() => {});
   };
 
-  const handleCreateStory = (story: ChefStory) => {
-    setStories((prev) => [story, ...prev]);
+  const handleCreateStory = async (story: ChefStory) => {
+    const nowMs = Date.now();
+    const createdAtMs =
+      typeof story.createdAtMs === 'number' && story.createdAtMs > 0
+        ? story.createdAtMs
+        : nowMs;
+    const stampedStory: ChefStory = {
+      ...story,
+      authorUid: currentChef.firebaseUid,
+      createdAtMs,
+      expiresAtMs: createdAtMs + STORY_TTL_MS,
+      timeAgo: 'Just now',
+    };
+
+    setRawStories((prev) => [
+      stampedStory,
+      ...prev.filter((s) => s.id !== stampedStory.id && isStoryActive24h(s, nowMs)),
+    ]);
+
+    let persistedStory = stampedStory;
+    if (authToken) {
+      try {
+        const res = await fetch('/api/stories', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(stampedStory),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { story?: ChefStory; stories?: ChefStory[] };
+          if (data.story) {
+            persistedStory = data.story;
+          }
+          if (Array.isArray(data.stories)) {
+            mergeSharedStories(data.stories);
+          }
+        }
+      } catch {
+        // optimistic local story stays active
+      }
+    }
+
+    void saveStoryToFirestore(persistedStory).catch(() => {});
+  };
+
+  const handleDeleteStory = async (storyId: string) => {
+    setRawStories((prev) => prev.filter((s) => s.id !== storyId));
+    if (authToken) {
+      void fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    void deleteStoryFromFirestore(storyId).catch(() => {});
   };
 
   const syncPostMutation = async (postId: string, body: Record<string, unknown>) => {
@@ -2288,7 +2698,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
       <PublicHeader
-        currentChef={currentChef}
+        currentChef={currentChefWithPresence}
         activeSection={activeSection}
         onNavigate={handleNavigate}
         onViewMyProfile={() => handleSelectChefProfile(currentChef)}
@@ -2325,8 +2735,8 @@ export default function App() {
       <div className={`flex-1 ${activeSection === 'reels' ? 'pb-14 lg:pb-0' : 'pb-16 lg:pb-0'}`}>
         {activeSection === 'feed' && (
           <FeedView
-            currentChef={currentChef}
-            chefs={chefs}
+            currentChef={currentChefWithPresence}
+            chefs={chefsWithLivePresence}
             followingIds={followingIds}
             onToggleFollowChef={handleToggleFollowChef}
             onViewPost={handleViewPost}
@@ -2357,6 +2767,7 @@ export default function App() {
             onOpenPrivateChat={handleOpenPrivateChat}
             onCreatePost={handleCreatePost}
             onCreateStory={handleCreateStory}
+            onDeleteStory={handleDeleteStory}
             onCreateJobFromPost={handleCreateJob}
             onVotePost={handleVotePost}
             onToggleLikePost={handleToggleLikePost}
@@ -2371,7 +2782,7 @@ export default function App() {
 
         {activeSection === 'reels' && (
           <ReelsView
-            currentChef={currentChef}
+            currentChef={currentChefWithPresence}
             reels={externalFeeds.reels || []}
             reelsMeta={externalFeeds.meta.reels}
             isSyncing={syncingExternalKind === 'reels'}
@@ -2394,8 +2805,8 @@ export default function App() {
 
         {activeSection === 'media' && (
           <MediaGalleryView
-            currentChef={currentChef}
-            chefs={chefs}
+            currentChef={currentChefWithPresence}
+            chefs={chefsWithLivePresence}
             posts={userPosts}
             externalMedia={externalFeeds.media}
             externalVideos={externalFeeds.videos || []}
@@ -2420,8 +2831,8 @@ export default function App() {
         {(activeSection === 'recipes' || activeSection === 'books') && (
           <CategoryHubView
             mode={activeSection}
-            currentChef={currentChef}
-            chefs={chefs}
+            currentChef={currentChefWithPresence}
+            chefs={chefsWithLivePresence}
             communities={communities}
             posts={userPosts}
             externalItems={
@@ -2456,9 +2867,9 @@ export default function App() {
 
         {activeSection === 'chefs' && (
           <ChefsView
-            currentChef={currentChef}
+            currentChef={currentChefWithPresence}
             authToken={authToken}
-            chefs={chefs}
+            chefs={chefsWithLivePresence}
             followingIds={followingIds}
             onToggleFollowChef={handleToggleFollowChef}
             totalChefsCount={totalChefsCount}
@@ -2501,8 +2912,8 @@ export default function App() {
 
         {activeSection === 'messages' && (
           <WhatsAppChatView
-            currentChef={currentChef}
-            chefs={chefs}
+            currentChef={currentChefWithPresence}
+            chefs={chefsWithLivePresence}
             threads={threads}
             selectedChefId={chatChefId}
             myPublicKeyJwk={myE2EEKeyPair?.publicKeyJwk}

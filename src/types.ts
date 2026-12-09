@@ -12,6 +12,7 @@ export type NavSection =
 export interface ChefStory {
   id: string;
   chefId: string;
+  authorUid?: string;
   chefName: string;
   chefAvatar: string;
   chefWorkplace: string;
@@ -19,6 +20,8 @@ export interface ChefStory {
   mediaImage: string;
   mediaVideo?: string;
   timeAgo: string;
+  createdAtMs?: number;
+  expiresAtMs?: number;
 }
 
 export type PostCategory =
@@ -67,6 +70,8 @@ export interface Chef {
   profileDetailsAdded?: boolean;
   firebaseUid?: string;
   e2eePublicKey?: string;
+  isOnline?: boolean;
+  lastActiveAtMs?: number;
 }
 
 export interface GroundingSource {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckCircle2, MessageCircle, UserCheck, UserPlus } from 'lucide-react';
 import { Chef } from '../types';
+import { isChefOnlineOnWebsite } from '../utils/presence';
 import { ResilientImage } from './ResilientImage';
 
 interface ChefProfileCardProps {
@@ -54,6 +55,15 @@ export const ChefProfileCard: React.FC<ChefProfileCardProps> = ({
             </h3>
             {chef.verified && (
               <CheckCircle2 className="w-4 h-4 text-[#0095F6] shrink-0" aria-label="Verified chef" />
+            )}
+            {isChefOnlineOnWebsite(chef) && (
+              <span
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 ml-auto shrink-0"
+                title="Active on Chefsbook now"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                Online
+              </span>
             )}
           </div>
           <p className="text-sm text-slate-700 leading-snug">{chef.title}</p>

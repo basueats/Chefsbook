@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -39,7 +40,8 @@ import {
   PostCategory,
 } from '../types';
 import { ASSETS, autoClassifyPost } from '../data/seedData';
-import { compressFeedImageForCloud } from '../utils/imageUpload';
+import { compressFeedImageForCloud, extractVideoThumbnailDataUrl } from '../utils/imageUpload';
+import { formatStoryTimeRemaining, isChefOnlineOnWebsite, STORY_TTL_MS } from '../utils/presence';
 import { ResilientImage } from './ResilientImage';
 
 function safeExternalUrl(raw: string): string | undefined {
@@ -135,6 +137,7 @@ interface FeedViewProps {
   onOpenPrivateChat: (chef: Chef) => void;
   onCreatePost: (post: CommunityPost) => void;
   onCreateStory: (story: ChefStory) => void;
+  onDeleteStory?: (storyId: string) => void;
   onCreateJobFromPost?: (job: CulinaryJob) => void;
   onVotePost: (postId: string, dir: 1 | -1) => void;
   onToggleLikePost: (postId: string) => void;
@@ -175,6 +178,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onOpenPrivateChat,
   onCreatePost,
   onCreateStory,
+  onDeleteStory,
   onCreateJobFromPost,
   onVotePost,
   onToggleLikePost,
@@ -226,6 +230,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [body, setBody] = useState('');
   const [imageData, setImageData] = useState('');
   const [videoData, setVideoData] = useState('');
+  const [videoPosterData, setVideoPosterData] = useState('');
+  const [mediaProcessing, setMediaProcessing] = useState(false);
+  const [shareToStoryAlso, setShareToStoryAlso] = useState(false);
   const [jobAdUrl, setJobAdUrl] = useState('');
   const [showJobLinkInput, setShowJobLinkInput] = useState(false);
 
@@ -235,6 +242,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [storyTitle, setStoryTitle] = useState('');
   const [storyImage, setStoryImage] = useState('');
   const [storyVideo, setStoryVideo] = useState('');
+  const [storyProcessing, setStoryProcessing] = useState(false);
 
   // Create Community Modal State
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -290,13 +298,20 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   const handleMediaFile = async (file: File | undefined) => {
     if (!file) return;
+    setMediaProcessing(true);
     if (file.type.startsWith('video/')) {
+      const thumbPromise = extractVideoThumbnailDataUrl(file).catch(() => null);
       const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result !== 'string') return;
-        setVideoData(reader.result);
-        setImageData('');
+      reader.onload = async () => {
+        if (typeof reader.result === 'string') {
+          setVideoData(reader.result);
+          setImageData('');
+          const thumb = await thumbPromise;
+          setVideoPosterData(thumb || '');
+        }
+        setMediaProcessing(false);
       };
+      reader.onerror = () => setMediaProcessing(false);
       reader.readAsDataURL(file);
       return;
     }
@@ -304,14 +319,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
       const compressed = await compressFeedImageForCloud(file);
       setImageData(compressed);
       setVideoData('');
+      setVideoPosterData('');
     } catch {
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result !== 'string') return;
         setImageData(reader.result);
         setVideoData('');
+        setVideoPosterData('');
       };
       reader.readAsDataURL(file);
+    } finally {
+      setMediaProcessing(false);
     }
   };
 
@@ -322,9 +341,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
     const chosenGroup = communities.find((g) => g.id === composerCommunityId);
     const finalCategory = detectedCategory;
     const validJobLink = safeExternalUrl(jobAdUrl);
+    const nowMs = Date.now();
 
     onCreatePost({
-      id: `post-${Date.now()}`,
+      id: `post-${nowMs}`,
       communityId: chosenGroup?.id,
       communityName: chosenGroup?.slug,
       authorId: currentChef.id,
@@ -350,6 +370,22 @@ export const FeedView: React.FC<FeedViewProps> = ({
       comments: [],
     });
 
+    if (shareToStoryAlso && (imageData || videoData)) {
+      onCreateStory({
+        id: `story-${nowMs}`,
+        chefId: currentChef.id,
+        chefName: currentChef.name,
+        chefAvatar: currentChef.avatar,
+        chefWorkplace: currentChef.currentWorkplace,
+        title: title.trim(),
+        mediaImage: imageData || videoPosterData || ASSETS.dishFeast,
+        mediaVideo: videoData || undefined,
+        timeAgo: 'Just now',
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + STORY_TTL_MS,
+      });
+    }
+
     if (finalCategory === 'Job Posting' && validJobLink && onCreateJobFromPost) {
       onCreateJobFromPost({
         id: `JOB-${Math.floor(400 + Math.random() * 590)}`,
@@ -374,6 +410,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
     setBody('');
     setImageData('');
     setVideoData('');
+    setVideoPosterData('');
+    setShareToStoryAlso(false);
     setJobAdUrl('');
     setShowJobLinkInput(false);
     setComposerMode('Auto');
@@ -384,8 +422,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const handleCreateStorySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!storyTitle.trim() || (!storyImage && !storyVideo)) return;
+    const nowMs = Date.now();
     onCreateStory({
-      id: `story-${Date.now()}`,
+      id: `story-${nowMs}`,
       chefId: currentChef.id,
       chefName: currentChef.name,
       chefAvatar: currentChef.avatar,
@@ -394,6 +433,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
       mediaImage: storyImage || ASSETS.dishFeast,
       mediaVideo: storyVideo || undefined,
       timeAgo: 'Just now',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + STORY_TTL_MS,
     });
     setStoryTitle('');
     setStoryImage('');
@@ -624,27 +665,38 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 </span>
               </button>
 
-              {stories.map((story) => (
-                <button
-                  key={story.id}
-                  type="button"
-                  onClick={() => setActiveStory(story)}
-                  className="flex flex-col items-center gap-1.5 w-[70px] shrink-0 cursor-pointer"
-                >
-                  <div className="w-[64px] h-[64px] rounded-full p-[2.5px] bg-gradient-to-tr from-[#FCAF45] via-[#E86F24] to-[#C13584]">
-                    <div className="w-full h-full rounded-full p-[2px] bg-white">
-                      <ResilientImage
-                        src={story.chefAvatar}
-                        alt={story.chefName}
-                        className="w-full h-full rounded-full object-cover object-top"
-                      />
+              {stories.map((story) => {
+                const storyChef = chefs.find((c) => c.id === story.chefId);
+                const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
+                return (
+                  <button
+                    key={story.id}
+                    type="button"
+                    onClick={() => setActiveStory(story)}
+                    className="flex flex-col items-center gap-1.5 w-[70px] shrink-0 cursor-pointer"
+                  >
+                    <div className="relative w-[64px] h-[64px] rounded-full p-[2.5px] bg-gradient-to-tr from-[#FCAF45] via-[#E86F24] to-[#C13584]">
+                      <div className="w-full h-full rounded-full p-[2px] bg-white">
+                        <ResilientImage
+                          src={story.chefAvatar}
+                          alt={story.chefName}
+                          className="w-full h-full rounded-full object-cover object-top"
+                        />
+                      </div>
+                      {isStoryChefOnline && (
+                        <span
+                          className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                          title="Online now"
+                          aria-label="Online now"
+                        />
+                      )}
                     </div>
-                  </div>
-                  <span className="text-[11px] text-slate-800 truncate w-full text-center">
-                    {story.chefName.split(' ')[0]}
-                  </span>
-                </button>
-              ))}
+                    <span className="text-[11px] text-slate-800 truncate w-full text-center">
+                      {story.chefName.split(' ')[0]}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -731,36 +783,47 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </div>
             </button>
 
-            {stories.map((story) => (
-              <button
-                key={story.id}
-                type="button"
-                onClick={() => setActiveStory(story)}
-                className="relative w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 text-left cursor-pointer group"
-              >
-                <ResilientImage
-                  src={story.mediaImage}
-                  alt={story.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
-                <div
-                  className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25"
-                  aria-hidden="true"
-                />
-                <div className="absolute top-2.5 left-2.5 w-8 h-8 rounded-full p-0.5 bg-[#E86F24]">
+            {stories.map((story) => {
+              const storyChef = chefs.find((c) => c.id === story.chefId);
+              const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
+              return (
+                <button
+                  key={story.id}
+                  type="button"
+                  onClick={() => setActiveStory(story)}
+                  className="relative w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 text-left cursor-pointer group"
+                >
                   <ResilientImage
-                    src={story.chefAvatar}
-                    alt={story.chefName}
-                    className="w-full h-full rounded-full object-cover object-top"
+                    src={story.mediaImage}
+                    alt={story.title}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
-                </div>
-                <div className="absolute bottom-2.5 left-2.5 right-2.5">
-                  <p className="text-[11px] font-semibold text-white leading-tight line-clamp-2">
-                    {story.chefName}
-                  </p>
-                </div>
-              </button>
-            ))}
+                  <div
+                    className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25"
+                    aria-hidden="true"
+                  />
+                  <div className="absolute top-2.5 left-2.5 w-8 h-8 rounded-full p-0.5 bg-[#E86F24]">
+                    <ResilientImage
+                      src={story.chefAvatar}
+                      alt={story.chefName}
+                      className="w-full h-full rounded-full object-cover object-top"
+                    />
+                    {isStoryChefOnline && (
+                      <span
+                        className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-slate-900"
+                        title="Online now"
+                        aria-label="Online now"
+                      />
+                    )}
+                  </div>
+                  <div className="absolute bottom-2.5 left-2.5 right-2.5">
+                    <p className="text-[11px] font-semibold text-white leading-tight line-clamp-2">
+                      {story.chefName}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           {/* 3. DESKTOP Search Bar (no feed-type tabs) (>= lg) */}
@@ -1557,62 +1620,97 @@ export const FeedView: React.FC<FeedViewProps> = ({
           </div>
 
           {/* Chef Contacts / Private Chat */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">Chef Contacts</h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('chefs')}
-                className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
-              >
-                All Chefs
-              </button>
-            </div>
-            <div className="divide-y divide-slate-100">
-              {chefs.filter((c) => c.id !== currentChef.id).length === 0 ? (
-                <p className="text-xs text-slate-500 py-2">
-                  Other verified chefs will appear here as they register on Chefsbook.
-                </p>
-              ) : (
-                chefs
-                  .filter((c) => c.id !== currentChef.id)
-                  .slice(0, 5)
-                  .map((chef) => (
-                    <div
-                      key={chef.id}
-                      className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectChef(chef)}
-                        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
-                      >
-                        <ResilientImage
-                          src={chef.avatar}
-                          alt={chef.name}
-                          className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
-                            {chef.name}
-                          </p>
-                          <p className="text-[11px] text-slate-500 truncate">
-                            {chef.city} · {chef.experienceYears} yrs exp
-                          </p>
+          {(() => {
+            const otherContacts = chefs
+              .filter((c) => c.id !== currentChef.id)
+              .sort((a, b) => {
+                const onlineDiff =
+                  Number(isChefOnlineOnWebsite(b)) - Number(isChefOnlineOnWebsite(a));
+                if (onlineDiff !== 0) return onlineDiff;
+                const followDiff =
+                  Number(followingIds.includes(b.id)) - Number(followingIds.includes(a.id));
+                if (followDiff !== 0) return followDiff;
+                return a.name.localeCompare(b.name);
+              });
+            const onlineCount = otherContacts.filter((c) => isChefOnlineOnWebsite(c)).length;
+
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold text-slate-900">Chef Contacts</h2>
+                    {onlineCount > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                        {onlineCount} online
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('chefs')}
+                    className="text-xs font-semibold text-[#C85814] hover:text-slate-900 cursor-pointer"
+                  >
+                    All Chefs
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {otherContacts.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-2">
+                      Other verified chefs will appear here as they register on Chefsbook.
+                    </p>
+                  ) : (
+                    otherContacts.slice(0, 5).map((chef) => {
+                      const onlineNow = isChefOnlineOnWebsite(chef);
+                      return (
+                        <div
+                          key={chef.id}
+                          className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectChef(chef)}
+                            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+                          >
+                            <div className="relative shrink-0">
+                              <ResilientImage
+                                src={chef.avatar}
+                                alt={chef.name}
+                                className="w-9 h-9 rounded-full object-cover object-top"
+                              />
+                              {onlineNow && (
+                                <span
+                                  className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                                  title="Online now"
+                                  aria-label="Online now"
+                                />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-900 group-hover:text-[#C85814] truncate">
+                                {chef.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {onlineNow ? 'Online now · ' : ''}
+                                {chef.city} · {chef.experienceYears} yrs exp
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenPrivateChat(chef)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
+                          >
+                            Chat
+                          </button>
                         </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenPrivateChat(chef)}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer shrink-0"
-                      >
-                        Chat
-                      </button>
-                    </div>
-                  ))
-              )}
-            </div>
-          </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </aside>
       </div>
 
@@ -1709,15 +1807,23 @@ export const FeedView: React.FC<FeedViewProps> = ({
             )}
 
             {imageData && (
-              <div className="relative rounded-lg overflow-hidden border border-slate-200 max-h-60 bg-slate-100">
-                <img src={imageData} alt="Post upload preview" className="w-full max-h-60 object-cover" />
-                <button
-                  type="button"
-                  onClick={() => setImageData('')}
-                  className="absolute top-2 right-2 p-1.5 bg-slate-900/80 text-white rounded-lg cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+              <div className="space-y-1.5">
+                <div className="relative rounded-lg overflow-hidden border border-slate-200 max-h-60 bg-slate-100">
+                  <img src={imageData} alt="Post upload preview" className="w-full max-h-60 object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImageData('');
+                      setShareToStoryAlso(false);
+                    }}
+                    className="absolute top-2 right-2 p-1.5 bg-slate-900/80 text-white rounded-lg cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-emerald-700 font-medium">
+                  Photo auto-enhanced to HD
+                </p>
               </div>
             )}
 
@@ -1726,7 +1832,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
                 <video src={videoData} controls className="w-full max-h-64" />
                 <button
                   type="button"
-                  onClick={() => setVideoData('')}
+                  onClick={() => {
+                    setVideoData('');
+                    setVideoPosterData('');
+                    setShareToStoryAlso(false);
+                  }}
                   className="absolute top-2 right-2 p-1.5 bg-slate-900/80 text-white rounded-lg cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -1734,15 +1844,30 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </div>
             )}
 
+            {(imageData || videoData) && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={shareToStoryAlso}
+                  onChange={(e) => setShareToStoryAlso(e.target.checked)}
+                  className="rounded border-slate-300 text-[#E86F24] focus:ring-[#E86F24]"
+                />
+                <span>Also share to 24-hour Kitchen Story for friends &amp; chefs</span>
+              </label>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
               <div className="flex flex-wrap items-center gap-2">
                 <label className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer">
                   <ImagePlus className="w-4 h-4 text-emerald-600" />
-                  Photo / Video
+                  {mediaProcessing ? 'Enhancing to HD...' : 'Photo / Video'}
                   <input
                     type="file"
                     accept="image/*,video/*"
-                    onChange={(e) => handleMediaFile(e.target.files?.[0])}
+                    onChange={(e) => {
+                      void handleMediaFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
                     className="hidden"
                   />
                 </label>
@@ -1759,7 +1884,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
               <button
                 type="submit"
-                className="px-5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer"
+                disabled={mediaProcessing}
+                className="px-5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
               >
                 Publish Post
               </button>
@@ -1776,7 +1902,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
             className="w-full max-w-md bg-white rounded-xl border border-slate-200 p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-editorial text-2xl text-slate-900">Share Kitchen Story</h3>
+              <div>
+                <h3 className="font-editorial text-2xl text-slate-900">Share Kitchen Story</h3>
+                <p className="text-[11px] text-slate-500">
+                  Visible to connected friends &amp; chefs for 24 hours · Photos auto-enhanced to HD
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreateStoryModal(false)}
@@ -1789,21 +1920,30 @@ export const FeedView: React.FC<FeedViewProps> = ({
             <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-slate-300 rounded-xl p-5 bg-slate-50 cursor-pointer hover:bg-slate-100">
               <ImagePlus className="w-5 h-5 text-[#E86F24]" />
               <span className="text-xs font-semibold text-slate-800">
-                Upload Dish Photo or Cooking Video
+                {storyProcessing
+                  ? 'Enhancing photo to HD...'
+                  : 'Upload Dish Photo or Cooking Video'}
               </span>
               <input
                 type="file"
                 accept="image/*,video/*"
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (!file) return;
+                  setStoryProcessing(true);
                   if (file.type.startsWith('video/')) {
+                    const thumbPromise = extractVideoThumbnailDataUrl(file).catch(() => null);
                     const reader = new FileReader();
-                    reader.onload = () => {
-                      if (typeof reader.result !== 'string') return;
-                      setStoryVideo(reader.result);
-                      setStoryImage(ASSETS.dishFeast);
+                    reader.onload = async () => {
+                      if (typeof reader.result === 'string') {
+                        const thumb = await thumbPromise;
+                        setStoryVideo(reader.result);
+                        setStoryImage(thumb || ASSETS.dishFeast);
+                      }
+                      setStoryProcessing(false);
                     };
+                    reader.onerror = () => setStoryProcessing(false);
                     reader.readAsDataURL(file);
                     return;
                   }
@@ -1819,6 +1959,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       setStoryVideo('');
                     };
                     reader.readAsDataURL(file);
+                  } finally {
+                    setStoryProcessing(false);
                   }
                 }}
                 className="hidden"
@@ -1826,7 +1968,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </label>
 
             {storyImage && !storyVideo && (
-              <img src={storyImage} alt="Story preview" className="w-full max-h-48 object-cover rounded-lg" />
+              <div className="space-y-1">
+                <img src={storyImage} alt="Story preview" className="w-full max-h-48 object-cover rounded-lg" />
+                <p className="text-[11px] text-emerald-700 font-medium">
+                  HD enhanced · Active for 24 hours
+                </p>
+              </div>
             )}
             {storyVideo && (
               <video src={storyVideo} controls className="w-full max-h-48 rounded-lg bg-slate-950" />
@@ -1854,10 +2001,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={!storyImage && !storyVideo}
+                disabled={storyProcessing || (!storyImage && !storyVideo)}
                 className="px-5 py-2 text-sm font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
               >
-                Share Story
+                {storyProcessing ? 'Enhancing...' : 'Share Story'}
               </button>
             </div>
           </form>
@@ -1865,69 +2012,101 @@ export const FeedView: React.FC<FeedViewProps> = ({
       )}
 
       {/* Story Lightbox Viewer */}
-      {activeStory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
-          <div className="relative w-full max-w-md bg-slate-900 rounded-2xl overflow-hidden border border-slate-800">
-            <div className="p-4 flex items-center justify-between gap-3 bg-gradient-to-b from-black/70 to-transparent absolute top-0 left-0 right-0 z-10">
-              <button
-                type="button"
-                onClick={() => {
-                  const found = chefs.find((c) => c.id === activeStory.chefId);
-                  setActiveStory(null);
-                  if (found) onSelectChef(found);
-                }}
-                className="flex items-center gap-2.5 text-left cursor-pointer"
-              >
-                <ResilientImage
-                  src={activeStory.chefAvatar}
-                  alt={activeStory.chefName}
-                  className="w-9 h-9 rounded-full object-cover object-top ring-2 ring-[#E86F24]"
-                />
-                <div>
-                  <p className="text-xs font-semibold text-white">{activeStory.chefName}</p>
-                  <p className="text-[11px] text-slate-300">
-                    {activeStory.chefWorkplace} · {activeStory.timeAgo}
-                  </p>
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveStory(null)}
-                className="p-1.5 text-white hover:bg-white/10 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {activeStory && (() => {
+        const storyChef = chefs.find((c) => c.id === activeStory.chefId);
+        const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
+        const isOwnStory = activeStory.chefId === currentChef.id;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
+            <div className="relative w-full max-w-md bg-slate-900 rounded-2xl overflow-hidden border border-slate-800">
+              <div className="p-4 flex items-center justify-between gap-3 bg-gradient-to-b from-black/70 to-transparent absolute top-0 left-0 right-0 z-10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const found = chefs.find((c) => c.id === activeStory.chefId);
+                    setActiveStory(null);
+                    if (found) onSelectChef(found);
+                  }}
+                  className="flex items-center gap-2.5 text-left cursor-pointer min-w-0"
+                >
+                  <div className="relative shrink-0">
+                    <ResilientImage
+                      src={activeStory.chefAvatar}
+                      alt={activeStory.chefName}
+                      className="w-9 h-9 rounded-full object-cover object-top ring-2 ring-[#E86F24]"
+                    />
+                    {isStoryChefOnline && (
+                      <span
+                        className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-slate-900"
+                        title="Online now"
+                        aria-label="Online now"
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-white truncate">
+                      {activeStory.chefName}
+                    </p>
+                    <p className="text-[11px] text-slate-300 truncate">
+                      {activeStory.chefWorkplace} · {activeStory.timeAgo} ·{' '}
+                      {formatStoryTimeRemaining(activeStory)}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStory(null)}
+                  className="p-1.5 text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-            <div className="aspect-[3/4] bg-black">
-              {activeStory.mediaVideo ? (
-                <video src={activeStory.mediaVideo} controls autoPlay className="w-full h-full object-cover" />
-              ) : (
-                <ResilientImage
-                  src={activeStory.mediaImage}
-                  alt={activeStory.title}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
+              <div className="aspect-[3/4] bg-black">
+                {activeStory.mediaVideo ? (
+                  <video src={activeStory.mediaVideo} controls autoPlay className="w-full h-full object-cover" />
+                ) : (
+                  <ResilientImage
+                    src={activeStory.mediaImage}
+                    alt={activeStory.title}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
 
-            <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-3">
-              <p className="text-xs text-slate-200 font-medium">{activeStory.title}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  const found = chefs.find((c) => c.id === activeStory.chefId);
-                  setActiveStory(null);
-                  if (found) onOpenPrivateChat(found);
-                }}
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg shrink-0 cursor-pointer"
-              >
-                Message Chef
-              </button>
+              <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-3">
+                <p className="text-xs text-slate-200 font-medium">{activeStory.title}</p>
+                {isOwnStory && onDeleteStory ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idToDelete = activeStory.id;
+                      setActiveStory(null);
+                      onDeleteStory(idToDelete);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-rose-200 bg-rose-950/70 hover:bg-rose-900 border border-rose-800 rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const found = chefs.find((c) => c.id === activeStory.chefId);
+                      setActiveStory(null);
+                      if (found) onOpenPrivateChat(found);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg shrink-0 cursor-pointer"
+                  >
+                    Message Chef
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Create Community Modal */}
       {showCreateGroup && (

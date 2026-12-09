@@ -17,42 +17,257 @@ function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Could not decode selected image. Please use JPG, PNG, or WebP.'));
+    img.onerror = () =>
+      reject(new Error('Could not decode selected image. Please use JPG, PNG, or WebP.'));
     img.src = src;
   });
 }
 
-function renderResizedJpeg(
-  img: HTMLImageElement,
-  maxDimension: number,
-  quality: number
-): string {
-  const width = img.naturalWidth || img.width;
-  const height = img.naturalHeight || img.height;
-  if (!width || !height) {
-    throw new Error('Selected image has invalid dimensions.');
-  }
-  const scale = Math.min(1, maxDimension / Math.max(width, height));
-  const targetW = Math.max(1, Math.round(width * scale));
-  const targetH = Math.max(1, Math.round(height * scale));
+function clampByte(n: number): number {
+  return n <= 0 ? 0 : n >= 255 ? 255 : Math.round(n);
+}
 
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
+/**
+ * Multi-step bicubic-style Canvas scaling so low-res images upscale smoothly to HD
+ * without blocky pixel artifacts, and high-res images downscale cleanly without moire.
+ */
+function drawScaledToCanvas(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number
+): HTMLCanvasElement {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+
+  let currentCanvas = document.createElement('canvas');
+  currentCanvas.width = srcW;
+  currentCanvas.height = srcH;
+  const initCtx = currentCanvas.getContext('2d');
+  if (!initCtx) {
     throw new Error('Canvas image processing unavailable.');
   }
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, targetW, targetH);
-  ctx.drawImage(img, 0, 0, targetW, targetH);
-  return canvas.toDataURL('image/jpeg', quality);
+  initCtx.fillStyle = '#ffffff';
+  initCtx.fillRect(0, 0, srcW, srcH);
+  initCtx.drawImage(img, 0, 0, srcW, srcH);
+
+  // Step up or down gradually (max 1.65x upscale or 0.5x downscale per pass) for crisp edges
+  let curW = srcW;
+  let curH = srcH;
+  while (curW !== targetW || curH !== targetH) {
+    let nextW = targetW;
+    let nextH = targetH;
+    if (curW < targetW && targetW / curW > 1.65) {
+      nextW = Math.min(targetW, Math.round(curW * 1.65));
+      nextH = Math.min(targetH, Math.round(curH * 1.65));
+    } else if (curW > targetW && curW / targetW > 2) {
+      nextW = Math.max(targetW, Math.round(curW * 0.5));
+      nextH = Math.max(targetH, Math.round(curH * 0.5));
+    }
+
+    const stepCanvas = document.createElement('canvas');
+    stepCanvas.width = nextW;
+    stepCanvas.height = nextH;
+    const stepCtx = stepCanvas.getContext('2d');
+    if (!stepCtx) break;
+    stepCtx.imageSmoothingEnabled = true;
+    stepCtx.imageSmoothingQuality = 'high';
+    stepCtx.drawImage(currentCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+
+    currentCanvas = stepCanvas;
+    curW = nextW;
+    curH = nextH;
+  }
+
+  return currentCanvas;
+}
+
+/**
+ * Automatic non-destructive HD photo enhancement:
+ * 1. Auto-exposure & percentile dynamic-range contrast balancing for dim/flat images.
+ * 2. Gentle culinary vibrance enhancement (saturates muted tones while protecting highlights).
+ * 3. Luminance-aware 3x3 unsharp-mask clarity sharpening (stronger for upscaled low-res inputs).
+ */
+function enhanceCanvasPixelsToHD(
+  canvas: HTMLCanvasElement,
+  options: { sharpenAmount: number; vibranceBoost: number; toneBlend: number }
+): HTMLCanvasElement {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 8 || h < 8) return canvas;
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+  const totalPixels = w * h;
+
+  // Step 1: Luminance histogram for safe percentile contrast & shadow balance
+  const hist = new Uint32Array(256);
+  let sumLum = 0;
+  let sampled = 0;
+  const step = Math.max(1, Math.floor(totalPixels / 25000));
+  for (let p = 0; p < totalPixels; p += step) {
+    const idx = p * 4;
+    const lum = clampByte(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+    hist[lum]++;
+    sumLum += lum;
+    sampled++;
+  }
+
+  let lowCutoff = 0;
+  let highCutoff = 255;
+  if (sampled > 0) {
+    const lowTarget = sampled * 0.02;
+    const highTarget = sampled * 0.98;
+    let acc = 0;
+    for (let i = 0; i < 256; i++) {
+      acc += hist[i];
+      if (acc >= lowTarget) {
+        lowCutoff = i;
+        break;
+      }
+    }
+    acc = 0;
+    for (let i = 255; i >= 0; i--) {
+      acc += hist[i];
+      if (sampled - acc <= highTarget) {
+        highCutoff = i;
+        break;
+      }
+    }
+  }
+
+  const range = Math.max(40, highCutoff - lowCutoff);
+  const rawGain = Math.min(1.42, 245 / range);
+  const gain = 1 + (rawGain - 1) * options.toneBlend;
+  const meanLum = sampled > 0 ? sumLum / sampled : 128;
+  // Subtle gamma-like shadow lift for dark kitchen/phone photos
+  const shadowLift = meanLum < 105 ? Math.min(18, (105 - meanLum) * 0.28) : 0;
+
+  // Compute luminance map & apply tone + vibrance adjustment
+  const lumMap = new Float32Array(totalPixels);
+  for (let p = 0; p < totalPixels; p++) {
+    const idx = p * 4;
+    let r = (data[idx] - lowCutoff * options.toneBlend) * gain + shadowLift;
+    let g = (data[idx + 1] - lowCutoff * options.toneBlend) * gain + shadowLift;
+    let b = (data[idx + 2] - lowCutoff * options.toneBlend) * gain + shadowLift;
+
+    r = Math.max(0, Math.min(255, r));
+    g = Math.max(0, Math.min(255, g));
+    b = Math.max(0, Math.min(255, b));
+
+    // Selective vibrance (enhances muted regions more than already-vivid colors)
+    const maxCh = Math.max(r, g, b);
+    const minCh = Math.min(r, g, b);
+    const sat = maxCh > 0 ? (maxCh - minCh) / 255 : 0;
+    const avg = (r + g + b) / 3;
+    const vibAmt = options.vibranceBoost * (1 - sat * 0.75);
+    r = clampByte(avg + (r - avg) * (1 + vibAmt));
+    g = clampByte(avg + (g - avg) * (1 + vibAmt));
+    b = clampByte(avg + (b - avg) * (1 + vibAmt));
+
+    data[idx] = r;
+    data[idx + 1] = g;
+    data[idx + 2] = b;
+    lumMap[p] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  // Step 2: Luminance Unsharp Mask (3x3 Gaussian-like blur subtraction) for HD crispness
+  const amt = options.sharpenAmount;
+  if (amt > 0.01 && w >= 4 && h >= 4) {
+    for (let y = 1; y < h - 1; y++) {
+      const rowOffset = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const p = rowOffset + x;
+        const center = lumMap[p];
+        const blur =
+          (lumMap[p - w - 1] +
+            2 * lumMap[p - w] +
+            lumMap[p - w + 1] +
+            2 * lumMap[p - 1] +
+            4 * center +
+            2 * lumMap[p + 1] +
+            lumMap[p + w - 1] +
+            2 * lumMap[p + w] +
+            lumMap[p + w + 1]) /
+          16;
+
+        const detail = center - blur;
+        // Micro-noise gate so dark flat noise isn't amplified
+        if (Math.abs(detail) < 2) continue;
+        const delta = Math.max(-28, Math.min(28, detail * amt));
+        const idx = p * 4;
+        data[idx] = clampByte(data[idx] + delta);
+        data[idx + 1] = clampByte(data[idx + 1] + delta);
+        data[idx + 2] = clampByte(data[idx + 2] + delta);
+      }
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  return canvas;
+}
+
+function buildHdEnhancedCanvas(
+  img: HTMLImageElement,
+  minLongEdge: number,
+  maxLongEdge: number,
+  isPortrait: boolean
+): HTMLCanvasElement {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (!srcW || !srcH) {
+    throw new Error('Selected image has invalid dimensions.');
+  }
+
+  const longEdge = Math.max(srcW, srcH);
+  // Auto-upscale low-res images up to HD long edge, or cap oversized ones cleanly
+  const desiredLongEdge =
+    longEdge < minLongEdge ? minLongEdge : Math.min(maxLongEdge, longEdge);
+  const scale = desiredLongEdge / longEdge;
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+
+  const wasLowRes = longEdge < minLongEdge;
+  const canvas = drawScaledToCanvas(img, targetW, targetH);
+
+  return enhanceCanvasPixelsToHD(canvas, {
+    sharpenAmount: isPortrait ? (wasLowRes ? 0.34 : 0.22) : wasLowRes ? 0.5 : 0.32,
+    vibranceBoost: isPortrait ? 0.08 : 0.14,
+    toneBlend: isPortrait ? 0.35 : 0.48,
+  });
+}
+
+function encodeCanvasAtTargetDimension(
+  sourceCanvas: HTMLCanvasElement,
+  maxDim: number,
+  quality: number
+): string {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  const longEdge = Math.max(w, h);
+  if (longEdge <= maxDim) {
+    return sourceCanvas.toDataURL('image/jpeg', quality);
+  }
+  const scale = maxDim / longEdge;
+  const nextW = Math.max(1, Math.round(w * scale));
+  const nextH = Math.max(1, Math.round(h * scale));
+  const down = document.createElement('canvas');
+  down.width = nextW;
+  down.height = nextH;
+  const ctx = down.getContext('2d');
+  if (!ctx) return sourceCanvas.toDataURL('image/jpeg', quality);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, 0, 0, w, h, 0, 0, nextW, nextH);
+  return down.toDataURL('image/jpeg', quality);
 }
 
 export async function compressChefImageFile(
   file: File,
-  maxDimension = 640,
-  quality = 0.84
+  maxDimension = 1280,
+  quality = 0.88
 ): Promise<string> {
   const rawDataUrl = await readFileAsDataUrl(file);
   if (typeof document === 'undefined') {
@@ -61,7 +276,8 @@ export async function compressChefImageFile(
 
   try {
     const img = await loadHtmlImage(rawDataUrl);
-    return renderResizedJpeg(img, maxDimension, quality);
+    const enhanced = buildHdEnhancedCanvas(img, Math.min(960, maxDimension), maxDimension, false);
+    return enhanced.toDataURL('image/jpeg', quality);
   } catch {
     if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)) {
       return rawDataUrl;
@@ -77,19 +293,21 @@ export async function compressPortraitForCloud(file: File): Promise<string> {
   }
 
   const img = await loadHtmlImage(rawDataUrl);
+  // Auto-enhance & upscale small portraits to crisp 720px–900px HD portrait
+  const enhancedCanvas = buildHdEnhancedCanvas(img, 720, 900, true);
   const passes: Array<[number, number]> = [
-    [520, 0.84],
-    [440, 0.76],
-    [360, 0.68],
-    [300, 0.6],
-    [240, 0.52],
-    [200, 0.45],
+    [900, 0.88],
+    [720, 0.82],
+    [600, 0.76],
+    [480, 0.7],
+    [360, 0.62],
+    [280, 0.52],
   ];
 
   let result = '';
   for (const [dim, quality] of passes) {
-    result = renderResizedJpeg(img, dim, quality);
-    if (result.length <= 180_000) {
+    result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
+    if (result.length <= 215_000) {
       return result;
     }
   }
@@ -103,20 +321,85 @@ export async function compressFeedImageForCloud(file: File): Promise<string> {
   }
 
   const img = await loadHtmlImage(rawDataUrl);
+  // Auto-enhance & upscale even low-quality uploads to 1280px–1600px HD
+  const enhancedCanvas = buildHdEnhancedCanvas(img, 1280, 1600, false);
   const passes: Array<[number, number]> = [
-    [1080, 0.84],
-    [900, 0.76],
-    [760, 0.68],
-    [640, 0.6],
-    [520, 0.52],
+    [1600, 0.88],
+    [1440, 0.84],
+    [1280, 0.8],
+    [1280, 0.72],
+    [1080, 0.66],
+    [900, 0.58],
   ];
 
   let result = '';
   for (const [dim, quality] of passes) {
-    result = renderResizedJpeg(img, dim, quality);
-    if (result.length <= 360_000) {
+    result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
+    if (result.length <= 390_000) {
       return result;
     }
   }
   return result;
+}
+
+/**
+ * Extracts a crisp HD frame thumbnail from a user-selected video file so Story trays
+ * show an authentic still from the chef's cooking video rather than a generic stock placeholder.
+ */
+export async function extractVideoThumbnailDataUrl(file: File): Promise<string | null> {
+  if (typeof document === 'undefined' || !file.type.startsWith('video/')) {
+    return null;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<string | null>((resolve) => {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+
+      let settled = false;
+      const finish = (val: string | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+
+      const timer = window.setTimeout(() => finish(null), 3500);
+
+      video.onloadeddata = () => {
+        try {
+          video.currentTime = Math.min(0.8, (video.duration || 1) * 0.2);
+        } catch {
+          finish(null);
+        }
+      };
+
+      video.onseeked = () => {
+        try {
+          const vw = video.videoWidth || 720;
+          const vh = video.videoHeight || 1280;
+          const scale = Math.min(1, 1080 / Math.max(vw, vh));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(vw * scale));
+          canvas.height = Math.max(1, Math.round(vh * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(null);
+            return;
+          }
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          finish(canvas.toDataURL('image/jpeg', 0.84));
+        } catch {
+          finish(null);
+        }
+      };
+
+      video.onerror = () => finish(null);
+      video.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }

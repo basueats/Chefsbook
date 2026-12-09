@@ -117,7 +117,7 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/gif': '.gif',
 };
 
-function persistOversizedBase64ImageToDisk(
+export function persistOversizedBase64ImageToDisk(
   postId: string,
   rawImage?: string
 ): string | undefined {

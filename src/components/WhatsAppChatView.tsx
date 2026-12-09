@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { Chef, DirectMessage, MessageThread } from '../types';
 import { computeKeyFingerprint } from '../utils/e2ee';
+import { compressFeedImageForCloud } from '../utils/imageUpload';
+import { isChefOnlineOnWebsite } from '../utils/presence';
 import { ResilientImage } from './ResilientImage';
 
 interface WhatsAppChatViewProps {
@@ -166,10 +168,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
       threadLastMs.set(t.participantId, Math.max(threadLastMs.get(t.participantId) || 0, ms));
     }
 
-    // Messenger-style sorting: most recently active conversations at the top
+    // Messenger-style sorting: most recently active conversations at the top, then live online chefs
     return Array.from(contactsMap.values()).sort((a, b) => {
       const msDiff = (threadLastMs.get(b.id) || 0) - (threadLastMs.get(a.id) || 0);
       if (msDiff !== 0) return msDiff;
+      const onlineDiff = Number(isChefOnlineOnWebsite(b)) - Number(isChefOnlineOnWebsite(a));
+      if (onlineDiff !== 0) return onlineDiff;
       return a.name.localeCompare(b.name);
     });
   }, [otherChefs, threads, currentChef.id, currentChef.avatar]);
@@ -182,6 +186,7 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState('');
   const [chatImage, setChatImage] = useState('');
+  const [chatImageProcessing, setChatImageProcessing] = useState(false);
   const [safetyCode, setSafetyCode] = useState('');
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -377,10 +382,13 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                         alt={chef.name}
                         className="w-12 h-12 rounded-full object-cover object-top border border-slate-200"
                       />
-                      <span
-                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white"
-                        aria-hidden="true"
-                      />
+                      {isChefOnlineOnWebsite(chef) && (
+                        <span
+                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white"
+                          title="Online now"
+                          aria-label="Online now"
+                        />
+                      )}
                     </div>
 
                     <div className="min-w-0 flex-1">
@@ -472,10 +480,13 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                         alt={activeRecipient.name}
                         className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
                       />
-                      <span
-                        className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
-                        aria-hidden="true"
-                      />
+                      {isChefOnlineOnWebsite(activeRecipient) && (
+                        <span
+                          className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                          title="Online now"
+                          aria-label="Online now"
+                        />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900 group-hover:text-[#0084FF] truncate">
@@ -485,8 +496,12 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                         <Lock className="w-3 h-3 text-emerald-700 shrink-0" />
                         <span className="truncate">
                           {isEndToEndEncrypted
-                            ? 'End-to-end encrypted · Active'
-                            : `${activeRecipient.currentWorkplace} · Private chat`}
+                            ? `End-to-end encrypted · ${
+                                isChefOnlineOnWebsite(activeRecipient) ? 'Online now' : 'Offline'
+                              }`
+                            : `${activeRecipient.currentWorkplace} · ${
+                                isChefOnlineOnWebsite(activeRecipient) ? 'Online now' : 'Offline'
+                              }`}
                         </span>
                       </p>
                     </div>
@@ -673,8 +688,8 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                   />
                   <span className="text-xs text-slate-600 flex-1">
                     {isEndToEndEncrypted
-                      ? 'Encrypted photo ready to send'
-                      : 'Photo ready to send'}
+                      ? 'HD encrypted photo ready to send'
+                      : 'HD photo ready to send'}
                   </span>
                   <button
                     type="button"
@@ -710,22 +725,32 @@ export const WhatsAppChatView: React.FC<WhatsAppChatViewProps> = ({
                 className="px-3 sm:px-4 py-2.5 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0"
               >
                 <label
-                  className="w-11 h-11 rounded-full text-[#0084FF] hover:bg-slate-100 flex items-center justify-center cursor-pointer shrink-0"
-                  title="Attach photo"
+                  className={`w-11 h-11 rounded-full text-[#0084FF] hover:bg-slate-100 flex items-center justify-center cursor-pointer shrink-0 ${
+                    chatImageProcessing ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                  title={chatImageProcessing ? 'Enhancing photo to HD...' : 'Attach HD photo'}
                 >
                   <ImagePlus className="w-5 h-5" />
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const f = e.target.files?.[0];
-                      if (!f) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === 'string') setChatImage(reader.result);
-                      };
-                      reader.readAsDataURL(f);
                       e.target.value = '';
+                      if (!f) return;
+                      setChatImageProcessing(true);
+                      try {
+                        const hdPhoto = await compressFeedImageForCloud(f);
+                        setChatImage(hdPhoto);
+                      } catch {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') setChatImage(reader.result);
+                        };
+                        reader.readAsDataURL(f);
+                      } finally {
+                        setChatImageProcessing(false);
+                      }
                     }}
                     className="hidden"
                   />

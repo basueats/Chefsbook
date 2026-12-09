@@ -19,7 +19,15 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { Chef, ChefNotification, CommunityPost, DirectMessage, MessageThread, PostCategory } from './types';
+import type {
+  Chef,
+  ChefNotification,
+  ChefStory,
+  CommunityPost,
+  DirectMessage,
+  MessageThread,
+  PostCategory,
+} from './types';
 import { REAL_CHEF_PHOTOS } from './data/realPhotos';
 import {
   ChefE2EEKeyPair,
@@ -1351,4 +1359,252 @@ export function subscribeFeedBroadcastsFromFirestore(params: {
 
   return unsub;
 }
+
+const STORY_TTL_MS = 24 * 60 * 60 * 1000;
+
+function formatRelativeStoryTimeClient(createdAtMs: number, nowMs = Date.now()): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return '23h ago';
+}
+
+export async function saveStoryToFirestore(story: ChefStory): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const safeStoryId =
+    story.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `st-${Date.now()}`;
+  const safeChefId =
+    (story.chefId || `chef-g-${user.uid.slice(0, 24)}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) ||
+    `chef-g-${user.uid.slice(0, 24)}`;
+  const nowMs = Date.now();
+  const createdAtMs =
+    typeof story.createdAtMs === 'number' && Number.isFinite(story.createdAtMs) && story.createdAtMs > 0
+      ? Math.round(story.createdAtMs)
+      : nowMs;
+  const expiresAtMs =
+    typeof story.expiresAtMs === 'number' &&
+    story.expiresAtMs > createdAtMs &&
+    story.expiresAtMs <= createdAtMs + STORY_TTL_MS + 30_000
+      ? Math.round(story.expiresAtMs)
+      : createdAtMs + STORY_TTL_MS;
+
+  const safeAvatar = safeAvatarForFirestore(story.chefAvatar, REAL_CHEF_PHOTOS.chefJulian);
+  const safeMediaImage =
+    safePostMediaForFirestore(story.mediaImage, '') ||
+    safeAvatar ||
+    REAL_CHEF_PHOTOS.chefJulian;
+  const safeVideo = safeBlueprintUrl(story.mediaVideo, '');
+
+  const payload: Record<string, unknown> = {
+    id: safeStoryId,
+    authorUid: user.uid,
+    chefId: safeChefId,
+    chefName: safeMinString(story.chefName, 1, 80, 'Chef'),
+    chefAvatar: safeAvatar,
+    chefWorkplace: (story.chefWorkplace || 'Chefsbook Kitchen').trim().slice(0, 120),
+    visibility: 'public',
+    title: safeMinString(story.title, 1, 180, 'Kitchen Moment'),
+    mediaImage: safeMediaImage,
+    createdAtMs,
+    expiresAtMs,
+    createdAt: serverTimestamp(),
+  };
+  if (safeVideo) {
+    payload.mediaVideo = safeVideo;
+  }
+
+  const path = `chefStories/${safeStoryId}`;
+  try {
+    await setDoc(doc(db, 'chefStories', safeStoryId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteStoryFromFirestore(storyId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeStoryId = storyId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safeStoryId) return;
+  const path = `chefStories/${safeStoryId}`;
+  try {
+    await deleteDoc(doc(db, 'chefStories', safeStoryId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeActiveStoriesFromFirestore(
+  onStories: (stories: ChefStory[]) => void
+): () => void {
+  const user = auth.currentUser;
+  if (!user) {
+    return () => {};
+  }
+  const path = 'chefStories';
+  const q = query(collection(db, path), where('visibility', '==', 'public'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowMs = Date.now();
+      const active: ChefStory[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const createdAtMs =
+          typeof d.createdAtMs === 'number' && Number.isFinite(d.createdAtMs)
+            ? d.createdAtMs
+            : 0;
+        const expiresAtMs =
+          typeof d.expiresAtMs === 'number' && Number.isFinite(d.expiresAtMs)
+            ? d.expiresAtMs
+            : createdAtMs > 0
+            ? createdAtMs + STORY_TTL_MS
+            : 0;
+        if (!expiresAtMs || expiresAtMs <= nowMs) return;
+        const mediaImage = typeof d.mediaImage === 'string' ? d.mediaImage : '';
+        const mediaVideo = typeof d.mediaVideo === 'string' && d.mediaVideo ? d.mediaVideo : undefined;
+        if (!mediaImage && !mediaVideo) return;
+        active.push({
+          id: String(d.id || docSnap.id),
+          chefId: String(d.chefId || `chef-g-${String(d.authorUid || '').slice(0, 24)}`),
+          authorUid: typeof d.authorUid === 'string' ? d.authorUid : undefined,
+          chefName: String(d.chefName || 'Chef'),
+          chefAvatar: String(d.chefAvatar || REAL_CHEF_PHOTOS.chefJulian),
+          chefWorkplace: String(d.chefWorkplace || 'Chefsbook Kitchen'),
+          title: String(d.title || 'Kitchen Story'),
+          mediaImage,
+          mediaVideo,
+          timeAgo: formatRelativeStoryTimeClient(createdAtMs || nowMs, nowMs),
+          createdAtMs: createdAtMs || nowMs,
+          expiresAtMs,
+        });
+      });
+      active.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      onStories(active);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch {
+        // logged via handleFirestoreError
+      }
+    }
+  );
+}
+
+let lastPresenceWriteState: { uid: string; online: boolean; writtenAtMs: number } | null = null;
+
+export async function updateChefPresenceInFirestore(
+  chefId: string,
+  online: boolean
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const nowMs = Date.now();
+  // Throttle duplicate online heartbeats to at most once every 20s unless online status flipped
+  if (
+    lastPresenceWriteState &&
+    lastPresenceWriteState.uid === user.uid &&
+    lastPresenceWriteState.online === online &&
+    online &&
+    nowMs - lastPresenceWriteState.writtenAtMs < 20_000
+  ) {
+    return;
+  }
+
+  const safeChefId =
+    chefId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `chef-g-${user.uid.slice(0, 24)}`;
+  const presenceRef = doc(db, 'chefPresence', user.uid);
+  const path = `chefPresence/${user.uid}`;
+
+  lastPresenceWriteState = { uid: user.uid, online, writtenAtMs: nowMs };
+
+  try {
+    await updateDoc(presenceRef, {
+      online,
+      lastActiveAtMs: nowMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err: unknown) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code === 'not-found') {
+      try {
+        await setDoc(presenceRef, {
+          uid: user.uid,
+          chefId: safeChefId,
+          visibility: 'public',
+          online,
+          lastActiveAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (createErr) {
+        try {
+          handleFirestoreError(createErr, OperationType.WRITE, path);
+        } catch {
+          // non-fatal heartbeat error
+        }
+        return;
+      }
+    }
+    try {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    } catch {
+      // non-fatal heartbeat error
+    }
+  }
+}
+
+export const WEBSITE_PRESENCE_TTL_MS = 45_000;
+
+export function subscribeChefPresenceFromFirestore(
+  onPresence: (
+    byChefId: Record<string, { chefId: string; online: boolean; lastActiveAtMs: number }>
+  ) => void
+): () => void {
+  const user = auth.currentUser;
+  if (!user) {
+    return () => {};
+  }
+  const path = 'chefPresence';
+  const q = query(collection(db, path), where('visibility', '==', 'public'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowMs = Date.now();
+      const map: Record<string, { chefId: string; online: boolean; lastActiveAtMs: number }> = {};
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const chefId = typeof d.chefId === 'string' && d.chefId ? d.chefId : `chef-g-${docSnap.id.slice(0, 24)}`;
+        const online = Boolean(d.online);
+        const lastActiveAtMs =
+          typeof d.lastActiveAtMs === 'number' && Number.isFinite(d.lastActiveAtMs)
+            ? d.lastActiveAtMs
+            : 0;
+        const isCurrentlyActive = online && lastActiveAtMs > 0 && nowMs - lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
+        map[chefId] = {
+          chefId,
+          online: isCurrentlyActive,
+          lastActiveAtMs,
+        };
+      });
+      onPresence(map);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch {
+        // logged via handleFirestoreError
+      }
+    }
+  );
+}
+
 

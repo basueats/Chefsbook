@@ -604,6 +604,120 @@
       },
       "required": ["uid", "publicKeyJwk", "privateKeyJwk", "version", "createdAt", "updatedAt"]
     },
+    "ChefStoryDoc": {
+      "title": "ChefStoryDoc",
+      "description": "24-hour shared kitchen story uploaded by a verified Chefsbook member and visible across connections.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chefName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "chefAvatar": {
+          "type": "string",
+          "maxLength": 260000
+        },
+        "chefWorkplace": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "mediaImage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 450000
+        },
+        "mediaVideo": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "chefId",
+        "chefName",
+        "chefAvatar",
+        "chefWorkplace",
+        "visibility",
+        "title",
+        "mediaImage",
+        "createdAtMs",
+        "expiresAtMs",
+        "createdAt"
+      ]
+    },
+    "ChefPresenceDoc": {
+      "title": "ChefPresenceDoc",
+      "description": "Real-time website-only active online presence indicator for Chefsbook members.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "lastActiveAtMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "chefId", "visibility", "online", "lastActiveAtMs", "updatedAt"]
+    },
     "AdminRole": {
       "title": "AdminRole",
       "description": "Server-managed administrator role assignment document.",
@@ -651,6 +765,14 @@
     "/chefEncryptionKeys/{uid}": {
       "schema": { "$ref": "#/entities/ChefEncryptionKeyVault" },
       "description": "Strictly owner-only E2EE private key vault (zero admin or peer read/list access)."
+    },
+    "/chefStories/{storyId}": {
+      "schema": { "$ref": "#/entities/ChefStoryDoc" },
+      "description": "24-hour shared chef and friend stories visible across sessions and expiring automatically after 24 hours."
+    },
+    "/chefPresence/{uid}": {
+      "schema": { "$ref": "#/entities/ChefPresenceDoc" },
+      "description": "Active website-only online heartbeat and offline state for Chefsbook members."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },

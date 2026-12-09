@@ -7,6 +7,8 @@
 4. `communityPosts/{postId}` requires verified auth on create/update/delete, binds `authorUid == request.auth.uid`, enforces `visibility == 'public'`, bounded compressed post image (`<= 450000`), immutable `authorUid`/`createdAt`, server timestamps (`request.time`), and restricts non-admin owners from altering boost metrics (`likes`, `views`, `boostScore`, `isBoosted`) during updates.
 5. `chefFollows/{edgeId}` binds every read, list, create, and delete strictly to `followerUid == request.auth.uid`, requires valid IDs and `createdAt == request.time`, and blocks client updates (`update: if false`).
 6. `admins/{uid}` permanently blocks all client writes and list queries.
+7. `chefStories/{storyId}` requires verified auth, `authorUid == request.auth.uid`, `visibility == 'public'`, strictly bounded `expiresAtMs` (`> createdAtMs` and `<= createdAtMs + 86460000`), `createdAt == request.time`, immutable after creation (`update: if false`), and owner/admin-only deletion.
+8. `chefPresence/{uid}` restricts create/update/delete strictly to `isOwner(uid)` with immutable `uid`, `chefId`, and `visibility == 'public'`, server `updatedAt == request.time`, and list queries gated on `resource.data.visibility == 'public'`.
 
 ## 2. Dirty Dozen Attack Payloads (All Must Return PERMISSION_DENIED)
 1. Unauthenticated read of `/chefsPublic/{uid}`

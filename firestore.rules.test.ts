@@ -137,4 +137,27 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     payload: { boostScore: 9999, isBoosted: true },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 'DD-15',
+    description: 'Extending chefStories expiry beyond 24 hours or forging authorUid',
+    collectionPath: '/chefStories/story1',
+    operation: 'create',
+    auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
+    payload: {
+      id: 'story1',
+      authorUid: 'chefB',
+      createdAtMs: 1700000000000,
+      expiresAtMs: 1700900000000,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-16',
+    description: 'Overwriting another chef live website presence status',
+    collectionPath: '/chefPresence/chefB',
+    operation: 'update',
+    auth: { uid: 'chefA', email: 'a@example.com', email_verified: true },
+    payload: { online: false, lastActiveAtMs: 1700000000000 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

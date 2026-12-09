@@ -257,6 +257,49 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: ChefStoryDoc (24-hour shared stories across friends & chefs)
+    function isValidChefStory(data) {
+      return data.keys().hasAll([
+          'id', 'authorUid', 'chefId', 'chefName', 'chefAvatar', 'chefWorkplace',
+          'visibility', 'title', 'mediaImage', 'createdAtMs', 'expiresAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'authorUid', 'chefId', 'chefName', 'chefAvatar', 'chefWorkplace',
+          'visibility', 'title', 'mediaImage', 'mediaVideo', 'createdAtMs', 'expiresAtMs', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.authorUid) &&
+        isValidId(data.chefId) &&
+        data.chefName is string && data.chefName.size() >= 1 && data.chefName.size() <= 80 &&
+        data.chefAvatar is string && data.chefAvatar.size() <= 260000 &&
+        data.chefWorkplace is string && data.chefWorkplace.size() <= 120 &&
+        data.visibility == 'public' &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.mediaImage is string && data.mediaImage.size() >= 1 && data.mediaImage.size() <= 450000 &&
+        (!('mediaVideo' in data) || (data.mediaVideo is string && data.mediaVideo.size() <= 500)) &&
+        data.createdAtMs is number && data.createdAtMs > 0 &&
+        data.expiresAtMs is number &&
+        data.expiresAtMs > data.createdAtMs &&
+        data.expiresAtMs <= data.createdAtMs + 86460000 &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: ChefPresenceDoc (website-only live active status)
+    function isValidChefPresence(data) {
+      return data.keys().hasAll([
+          'uid', 'chefId', 'visibility', 'online', 'lastActiveAtMs', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'chefId', 'visibility', 'online', 'lastActiveAtMs', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidId(data.chefId) &&
+        data.visibility == 'public' &&
+        data.online is bool &&
+        data.lastActiveAtMs is number && data.lastActiveAtMs > 0 &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: Public Chef Profiles (zero PII; real chefs directory + E2EE public key)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
@@ -458,7 +501,51 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(uid) && isOwner(uid);
     }
 
-    // Collection 8: Trusted Admin Role Registry (client writes permanently blocked)
+    // Collection 8: Shared 24-Hour Chef & Friend Stories
+    match /chefStories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId);
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        isValidChefStory(incoming()) &&
+        incoming().id == storyId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() && isValidId(storyId) && (isOwner(existing().authorUid) || isAdmin());
+    }
+
+    // Collection 9: Website-Only Live Active Presence
+    match /chefPresence/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidChefPresence(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidChefPresence(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().chefId == existing().chefId &&
+        incoming().visibility == existing().visibility &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'online', 'lastActiveAtMs', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Collection 10: Trusted Admin Role Registry (client writes permanently blocked)
     match /admins/{uid} {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;

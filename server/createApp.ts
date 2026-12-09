@@ -11,6 +11,7 @@ import {
   findChefById,
   getAllChefsAdmin,
   getAllRegisteredChefIds,
+  getChefPresenceSnapshot,
   getFollowerIdsForChef,
   getFollowSummaryForChef,
   getPublicChefs,
@@ -20,6 +21,7 @@ import {
   getSmtpStatus,
   isValidE2EEPublicKeyJwk,
   issueEmailOtp,
+  markChefPresenceOnline,
   mergeCloudChefIntoDb,
   queryChefsPaginated,
   REMEMBER_SESSION_MAX_AGE_SEC,
@@ -84,6 +86,12 @@ import {
   resolveFeedMediaFile,
   sendCompressedJson,
 } from './scaleEngine.ts';
+import {
+  addChefStoryInDb,
+  deleteChefStoryInDb,
+  getActiveChefStories,
+  mergeCloudStoriesIntoDb,
+} from './storiesStore.ts';
 
 const SYNC_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
 const MANUAL_COOLDOWN_MS = 10 * 1000;
@@ -984,13 +992,55 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Auth: Clear 30-day Remember Me cookie on sign out
+  // Auth: Clear 30-day Remember Me cookie & live presence on sign out
   app.post('/api/auth/logout', (req, res) => {
     if (!hasTrustedOriginOrHeader(req)) {
       res.status(403).json({ error: 'Invalid request origin.' });
       return;
     }
+    const chef = extractBearerChef(req);
+    if (chef) {
+      markChefPresenceOnline(chef, false);
+    }
     clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // Live Website-Only Active Presence (Online ONLY while user actively has the website open/visible)
+  app.get('/api/presence', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(getChefPresenceSnapshot());
+  });
+
+  app.post('/api/presence/heartbeat', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const online = req.body?.online !== false;
+    res.json(markChefPresenceOnline(chef, online));
+  });
+
+  app.post('/api/presence/offline', (req, res) => {
+    if (!hasTrustedOriginOrHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    let chef = extractBearerChef(req);
+    if (!chef && typeof req.body?.token === 'string' && req.body.token.trim()) {
+      chef = verifySessionToken(req.body.token.trim());
+    }
+    if (chef) {
+      markChefPresenceOnline(chef, false);
+    }
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true });
   });
 
@@ -1685,6 +1735,126 @@ export function createApiApp(): express.Express {
     }
 
     res.json({ post: updated });
+  });
+
+  // 24-Hour Shared Stories (visible to all connected/community chefs, auto-expires after 24h)
+  app.get('/api/stories', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      stories: getActiveChefStories(),
+      serverNowMs: Date.now(),
+    });
+  });
+
+  app.post('/api/stories', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to upload a 24-hour story.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const title = cleanText(body.title, 140);
+    const rawImage = typeof body.mediaImage === 'string' ? body.mediaImage.trim() : '';
+    const rawVideo = typeof body.mediaVideo === 'string' ? body.mediaVideo.trim() : '';
+
+    const safeImage =
+      rawImage &&
+      rawImage.length <= 7_000_000 &&
+      (rawImage.startsWith('data:image/') ||
+        rawImage.startsWith('/api/feed/media/') ||
+        isSafeHttpUrl(rawImage))
+        ? rawImage
+        : '';
+    const safeVideo =
+      rawVideo &&
+      rawVideo.length <= 14_000_000 &&
+      (rawVideo.startsWith('data:video/') ||
+        /^\/api\/chefs\/video\/[a-zA-Z0-9._-]+$/.test(rawVideo) ||
+        isSafeHttpUrl(rawVideo))
+        ? rawVideo
+        : undefined;
+
+    if (!title) {
+      res.status(400).json({ error: 'Story caption or title is required.' });
+      return;
+    }
+    if (!safeImage && !safeVideo) {
+      res.status(400).json({ error: 'Please attach a photo or video for your 24-hour story.' });
+      return;
+    }
+
+    const story = addChefStoryInDb({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      chef,
+      title,
+      mediaImage: safeImage,
+      mediaVideo: safeVideo,
+      createdAtMs: typeof body.createdAtMs === 'number' ? body.createdAtMs : undefined,
+    });
+
+    const followers = getFollowerIdsForChef(chef.id);
+    const communityChefs = getAllRegisteredChefIds(250);
+    const pushWatchers = getSubscribedChefIds();
+    const recipients = Array.from(new Set([...followers, ...communityChefs, ...pushWatchers])).filter(
+      (id) => id !== chef.id
+    );
+    const recipientEmails = getRegisteredChefEmailsForIds(recipients);
+    if (recipients.length > 0) {
+      pushChefNotification({
+        recipientIds: recipients,
+        recipientEmails,
+        type: 'post',
+        actorId: chef.id,
+        actorEmail: chef.email,
+        actorName: chef.name,
+        actorAvatar: chef.avatar || '',
+        title: `${chef.name} posted a 24h story`,
+        body: story.title,
+        targetSection: 'feed',
+        targetId: story.id,
+      });
+    }
+
+    res.status(201).json({
+      story,
+      stories: getActiveChefStories(),
+      serverNowMs: Date.now(),
+    });
+  });
+
+  app.post('/api/stories/sync-cloud', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const list = Array.isArray(req.body?.stories) ? req.body.stories : [];
+    const stories = mergeCloudStoriesIntoDb(list);
+    res.json({ stories, serverNowMs: Date.now() });
+  });
+
+  app.delete('/api/stories/:id', (req, res) => {
+    const chef = extractBearerChef(req);
+    const admin = extractAdminSession(req);
+    if (!chef && !admin) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const result = deleteChefStoryInDb(
+      cleanText(req.params.id, 120),
+      chef?.id || '',
+      Boolean(admin)
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, stories: getActiveChefStories(), serverNowMs: Date.now() });
   });
 
   // Scale Topology & Routing Diagnostics
