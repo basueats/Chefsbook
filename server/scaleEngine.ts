@@ -13,6 +13,7 @@ import {
   safeWriteJsonAtomicAsync,
   safeWriteJsonAtomicSync,
 } from './storagePaths.ts';
+import { buildSupritamGalleryPosts } from './supritamGallerySeed.ts';
 
 const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
 const FEED_MEDIA_DIR = path.resolve(getDataDir(), 'feed-media');
@@ -166,15 +167,41 @@ export function resolveFeedMediaFile(filename: string): { filePath: string; cont
   return { filePath: target, contentType };
 }
 
+function mergeSupritamGallerySeed(userPosts: CommunityPost[]): {
+  posts: CommunityPost[];
+  added: number;
+} {
+  const existingIds = new Set(userPosts.map((p) => p.id));
+  const existingImages = new Set(
+    userPosts.map((p) => (typeof p.image === 'string' ? p.image.trim() : '')).filter(Boolean)
+  );
+  const next = [...userPosts];
+  let added = 0;
+  for (const seedPost of buildSupritamGalleryPosts()) {
+    const imgKey = (seedPost.image || '').trim();
+    if (existingIds.has(seedPost.id) || (imgKey && existingImages.has(imgKey))) {
+      continue;
+    }
+    existingIds.add(seedPost.id);
+    if (imgKey) existingImages.add(imgKey);
+    next.push(seedPost);
+    added += 1;
+  }
+  return { posts: next, added };
+}
+
 function loadFeedMutations(): PersistedFeedMutations {
   if (!fs.existsSync(FEED_STORE_FILE)) {
-    return { userPosts: [], interactions: {} };
+    const seeded = mergeSupritamGallerySeed([]);
+    const initial: PersistedFeedMutations = { userPosts: seeded.posts, interactions: {} };
+    safeWriteJsonAtomicSync(FEED_STORE_FILE, initial);
+    return initial;
   }
   try {
     const raw = fs.readFileSync(FEED_STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedFeedMutations>;
     let migrated = false;
-    const userPosts = Array.isArray(parsed.userPosts)
+    const baseUserPosts = Array.isArray(parsed.userPosts)
       ? parsed.userPosts.map((p) => {
           const nextImg = persistOversizedBase64ImageToDisk(p.id, p.image);
           if (nextImg !== p.image) migrated = true;
@@ -186,8 +213,10 @@ function loadFeedMutations(): PersistedFeedMutations {
           };
         })
       : [];
+    const seeded = mergeSupritamGallerySeed(baseUserPosts);
+    if (seeded.added > 0) migrated = true;
     const result: PersistedFeedMutations = {
-      userPosts,
+      userPosts: seeded.posts,
       interactions:
         parsed.interactions && typeof parsed.interactions === 'object' ? parsed.interactions : {},
     };
@@ -196,7 +225,8 @@ function loadFeedMutations(): PersistedFeedMutations {
     }
     return result;
   } catch {
-    return { userPosts: [], interactions: {} };
+    const seeded = mergeSupritamGallerySeed([]);
+    return { userPosts: seeded.posts, interactions: {} };
   }
 }
 
@@ -299,8 +329,10 @@ export function computeAlgorithmScore(
   const ageHours = Math.max(0.15, (nowMs - createdMs) / 3_600_000);
   const recencyMultiplier = 1 / Math.pow(ageHours + 2, 0.58);
 
-  // Only give a fresh-post boost if a user post is genuinely recent (< 30 min); older user posts rotate naturally
-  const freshUserLift = post.isUserPost && ageHours < 0.5 ? 24 : post.isUserPost ? 6 : 0;
+  // Only give a fresh-post boost if a user post is genuinely recent (< 30 min); archive gallery items stay balanced
+  const isSeedArchive = post.id.startsWith('sb-gallery-');
+  const freshUserLift =
+    post.isUserPost && !isSeedArchive ? (ageHours < 0.5 ? 24 : 6) : 0;
   const affinity = (followedAuthorIds.has(post.authorId) ? 14 : 0) + freshUserLift;
 
   const rawScore =
@@ -463,9 +495,10 @@ export function queryCommunityFeed(params: {
     const jitter = hasSeed ? deterministicPostJitter(post.id, seed) : 0;
     const baseScore = computeAlgorithmScore(post, followedSet, nowMs, idx);
     // Give fresh live social posts (Reddit/LinkedIn/Instagram/Facebook) strong discovery lift
+    const isSeedArchive = post.id.startsWith('sb-gallery-');
     const liveSocialLift =
       post.communityId === 'grp-social' ? 38 + (post.image ? 22 : 0) + (post.embedUrl ? 14 : 0) : 0;
-    const freshnessSpread = hasSeed ? jitter * 160 : 0;
+    const freshnessSpread = hasSeed ? jitter * (isSeedArchive ? 18 : 160) : 0;
     const seenPenalty = isSeen ? -500 : 0;
 
     filtered.push({
@@ -811,7 +844,9 @@ export function adminBoostMultiplePosts(params: {
 }
 
 export function getUserUploadedPosts(): CommunityPost[] {
-  return feedMutations.userPosts.map(applySavedInteractions);
+  return [...feedMutations.userPosts]
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+    .map(applySavedInteractions);
 }
 
 // ============================================================================

@@ -277,7 +277,11 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   const topicTabs = [
     'All',
     ...Array.from(
-      new Set(realEmbeddedPhotos.map((p) => p.sourceLabel || p.city).filter(Boolean))
+      new Set(
+        [...chefUploadedMedia, ...realEmbeddedPhotos]
+          .map((p) => p.sourceLabel || p.city)
+          .filter(Boolean)
+      )
     ).slice(0, 8),
   ];
 
@@ -387,9 +391,9 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             Photos &amp; Videos ({sourceMode === 'instagram' ? INSTAGRAM_PAGES.length : activeItems.length})
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
-            Browse {realEmbeddedPhotos.length}+ recent real kitchen, plating, pastry, and dish
-            photographs embedded right here like community posts — click any photo to inspect it
-            full-screen, like, comment, or open the original source.
+            Browse {activeItems.length}+ recent real kitchen, plating, pastry, and dish photographs
+            embedded right here like community posts — click any photo to inspect it full-screen,
+            like, comment, or open the original source.
           </p>
         </div>
 

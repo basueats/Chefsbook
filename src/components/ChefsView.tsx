@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Award,
   BookOpen,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clapperboard,
   ExternalLink,
   Globe,
@@ -159,6 +161,15 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [profileTab, setProfileTab] = useState<'posts' | 'reel' | 'credentials'>('posts');
+  const [postMediaFilter, setPostMediaFilter] = useState<'all' | 'media'>('all');
+  const [visibleProfilePosts, setVisibleProfilePosts] = useState(24);
+  const [profileLightboxId, setProfileLightboxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVisibleProfilePosts(24);
+    setPostMediaFilter('all');
+    setProfileLightboxId(null);
+  }, [selectedChef?.id]);
 
   // Chef Registration Form State
   const [name, setName] = useState('');
@@ -272,10 +283,21 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
       : (displayedChef.followingCount ?? 0);
     const handle = buildHandle(displayedChef);
 
+    const chefMediaPosts = chefPosts.filter(
+      (p) => Boolean(p.image) || Boolean(p.video) || p.category === 'Photo' || p.category === 'Cooking Video'
+    );
+    const filteredProfilePosts = postMediaFilter === 'media' ? chefMediaPosts : chefPosts;
+    const shownProfilePosts = filteredProfilePosts.slice(0, visibleProfilePosts);
+    const activeLightboxIndex = profileLightboxId
+      ? filteredProfilePosts.findIndex((p) => p.id === profileLightboxId)
+      : -1;
+    const profileLightboxPost =
+      activeLightboxIndex >= 0 ? filteredProfilePosts[activeLightboxIndex] : null;
+
     const highlights = [
       {
         id: 'posts' as const,
-        label: `Dishes (${chefPosts.length})`,
+        label: `Photos & Videos (${chefMediaPosts.length})`,
         image: chefPosts.find((p) => p.image)?.image || displayedChef.avatar,
         active: profileTab === 'posts',
       },
@@ -602,60 +624,126 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
           </div>
         )}
 
-        {/* TAB 1: Posts Grid + Stories */}
+        {/* TAB 1: Photos, Videos & Culinary Posts Grid */}
         {profileTab === 'posts' && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-editorial text-2xl text-slate-900">
-                Shared Recipes, Books, Menus &amp; Media ({chefPosts.length})
+                Photos, Videos &amp; Culinary Posts ({filteredProfilePosts.length})
               </h2>
+              {chefMediaPosts.length > 0 && (
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPostMediaFilter('all');
+                      setVisibleProfilePosts(24);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                      postMediaFilter === 'all'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    All ({chefPosts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPostMediaFilter('media');
+                      setVisibleProfilePosts(24);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                      postMediaFilter === 'media'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Photos &amp; Videos ({chefMediaPosts.length})
+                  </button>
+                </div>
+              )}
             </div>
-            {chefPosts.length === 0 ? (
+            {filteredProfilePosts.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
                 <p className="text-sm text-slate-500">No posts shared by this chef yet.</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {chefPosts.map((post) => (
-                  <article
-                    key={post.id}
-                    className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
-                  >
-                    {post.image && (
-                      <div className="aspect-[4/3] bg-slate-100 border-b border-slate-200 overflow-hidden">
-                        <ResilientImage
-                          src={post.image}
-                          alt={post.title}
-                          className="w-full h-full object-cover"
-                        />
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {shownProfilePosts.map((post) => (
+                    <article
+                      key={post.id}
+                      className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+                    >
+                      {post.image && (
+                        <button
+                          type="button"
+                          onClick={() => setProfileLightboxId(post.id)}
+                          aria-label={`Inspect ${post.title}`}
+                          className="aspect-[4/3] bg-slate-100 border-b border-slate-200 overflow-hidden block w-full text-left cursor-pointer group"
+                        >
+                          <ResilientImage
+                            src={post.image}
+                            alt={post.title}
+                            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                          />
+                        </button>
+                      )}
+                      {post.video && !post.image && (
+                        <video src={post.video} controls className="w-full max-h-64 bg-black" />
+                      )}
+                      <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs text-slate-500">
+                            <span className="font-semibold text-[#C85814]">{post.category}</span>
+                            <span>{post.timestamp}</span>
+                          </div>
+                          <h3
+                            onClick={() => post.image && setProfileLightboxId(post.id)}
+                            className={`font-editorial text-base font-semibold text-slate-900 line-clamp-2 ${
+                              post.image ? 'cursor-pointer hover:text-[#C85814]' : ''
+                            }`}
+                          >
+                            {post.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 line-clamp-2">{post.body}</p>
+                        </div>
+                        <div className="pt-2 flex items-center gap-4 text-xs text-slate-500 tabular-nums border-t border-slate-100">
+                          <span className="inline-flex items-center gap-1">
+                            <Heart className="w-3.5 h-3.5 text-[#E86F24]" />
+                            {post.likes}
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            {post.comments.length}
+                          </span>
+                        </div>
                       </div>
-                    )}
-                    {post.video && !post.image && (
-                      <video src={post.video} controls className="w-full max-h-64 bg-black" />
-                    )}
-                    <div className="p-5 space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-500">
-                        <span className="font-semibold text-[#C85814]">{post.category}</span>
-                        <span>{post.timestamp}</span>
-                      </div>
-                      <h3 className="font-editorial text-lg font-semibold text-slate-900">
-                        {post.title}
-                      </h3>
-                      <p className="text-sm text-slate-600 line-clamp-3">{post.body}</p>
-                      <div className="pt-2 flex items-center gap-4 text-xs text-slate-500 tabular-nums">
-                        <span className="inline-flex items-center gap-1">
-                          <Heart className="w-3.5 h-3.5 text-[#E86F24]" />
-                          {post.likes}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          {post.comments.length}
-                        </span>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
+                    </article>
+                  ))}
+                </div>
+
+                {visibleProfilePosts < filteredProfilePosts.length && (
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleProfilePosts((prev) => prev + 24)}
+                      className="px-5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                    >
+                      Load More Photos (Showing {shownProfilePosts.length} of{' '}
+                      {filteredProfilePosts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleProfilePosts(filteredProfilePosts.length)}
+                      className="px-4 py-2.5 text-xs font-semibold text-[#C85814] bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg cursor-pointer"
+                    >
+                      Show All ({filteredProfilePosts.length})
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -828,6 +916,78 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                 </div>
               )}
           </section>
+        )}
+
+        {profileLightboxPost && profileLightboxPost.image && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/90 p-4 sm:p-6 flex items-center justify-center"
+            onClick={() => setProfileLightboxId(null)}
+          >
+            <div
+              className="relative max-w-4xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-editorial text-base sm:text-lg font-semibold text-slate-900 truncate">
+                    {profileLightboxPost.title}
+                  </p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {displayedChef.name} · {profileLightboxPost.timestamp}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {filteredProfilePosts.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Previous photo"
+                        onClick={() => {
+                          const prevIdx =
+                            (activeLightboxIndex - 1 + filteredProfilePosts.length) %
+                            filteredProfilePosts.length;
+                          setProfileLightboxId(filteredProfilePosts[prevIdx].id);
+                        }}
+                        className="w-9 h-9 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Next photo"
+                        onClick={() => {
+                          const nextIdx =
+                            (activeLightboxIndex + 1) % filteredProfilePosts.length;
+                          setProfileLightboxId(filteredProfilePosts[nextIdx].id);
+                        }}
+                        className="w-9 h-9 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setProfileLightboxId(null)}
+                    aria-label="Close photo preview"
+                    className="w-9 h-9 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="bg-slate-950 flex-1 overflow-auto flex items-center justify-center p-2 sm:p-4">
+                <ResilientImage
+                  src={profileLightboxPost.image}
+                  alt={profileLightboxPost.title}
+                  className="max-h-[70vh] w-auto object-contain rounded-lg"
+                />
+              </div>
+              <div className="px-4 py-3 border-t border-slate-200 bg-white">
+                <p className="text-xs sm:text-sm text-slate-700">{profileLightboxPost.body}</p>
+              </div>
+            </div>
+          </div>
         )}
 
         {showEditProfileModal && isOwnProfile && (

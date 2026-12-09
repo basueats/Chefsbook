@@ -728,9 +728,50 @@ export default function App() {
     [effectiveAdminToken, adminPage, adminSearch, adminScope]
   );
 
+  const fetchPublicUserUploads = useCallback(async () => {
+    try {
+      const res = await fetch('/api/feed/user-uploads');
+      if (!res.ok) return;
+      const uploadData = (await res.json()) as { posts?: CommunityPost[] };
+      if (Array.isArray(uploadData.posts) && uploadData.posts.length > 0) {
+        const serverUploads = uploadData.posts;
+        setUserPosts((prev) => {
+          const byId = new Map<string, CommunityPost>();
+          for (const p of prev) byId.set(p.id, p);
+          for (const p of serverUploads) {
+            const existing = byId.get(p.id);
+            if (!existing) {
+              byId.set(p.id, { ...p, isUserPost: true });
+            } else {
+              byId.set(p.id, {
+                ...existing,
+                ...p,
+                image: p.image || existing.image,
+                authorAvatar: existing.authorAvatar || p.authorAvatar,
+                likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
+                views: Math.max(p.views ?? 0, existing.views ?? 0),
+                boostScore: Math.max(p.boostScore ?? 0, existing.boostScore ?? 0),
+                isBoosted: Boolean(p.isBoosted || existing.isBoosted),
+                comments:
+                  (p.comments?.length || 0) >= (existing.comments?.length || 0)
+                    ? p.comments
+                    : existing.comments,
+                isUserPost: true,
+              });
+            }
+          }
+          return Array.from(byId.values());
+        });
+      }
+    } catch {
+      // keep local state if endpoint unavailable
+    }
+  }, [setUserPosts]);
+
   useEffect(() => {
     const syncAll = () => {
       fetchLiveJobsCache();
+      void fetchPublicUserUploads();
       void refreshFeedFresh(true);
     };
     syncAll();
@@ -799,7 +840,7 @@ export default function App() {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('online', handleOnlineSync);
     };
-  }, [fetchLiveJobsCache, fetchExternalFeedsCache, refreshFeedFresh]);
+  }, [fetchLiveJobsCache, fetchExternalFeedsCache, fetchPublicUserUploads, refreshFeedFresh]);
 
   useEffect(() => {
     if (effectiveAdminToken && (isAdminRoute || activeSection === 'admin')) {
@@ -1633,6 +1674,7 @@ export default function App() {
         if (!cancelled && cloudPosts.length > 0) {
           // Repair any Firestore doc whose image was previously stripped if our server/local copy still has it
           for (const localPost of userPostsRef.current) {
+            if (localPost.id.startsWith('sb-gallery-')) continue;
             const match = cloudPosts.find((cp) => cp.id === localPost.id);
             if (localPost.image && (!match || !match.image)) {
               void syncRecoveredPostMediaToFirestore(localPost);
@@ -2009,6 +2051,59 @@ export default function App() {
     );
   };
 
+  // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
+  const chefsWithLivePresence = useMemo(() => {
+    const now = presenceTickMs;
+    return chefs.map((c) => {
+      if (currentChef && c.id === currentChef.id) {
+        return { ...c, isOnline: true, lastActiveAtMs: now };
+      }
+      const srv = serverPresenceByChefId[c.id];
+      const cld = cloudPresenceByChefId[c.id];
+      const latestRecord =
+        srv && cld
+          ? srv.lastActiveAtMs >= cld.lastActiveAtMs
+            ? srv
+            : cld
+          : srv || cld;
+      if (latestRecord) {
+        const active =
+          latestRecord.online &&
+          latestRecord.lastActiveAtMs > 0 &&
+          now - latestRecord.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
+        return {
+          ...c,
+          isOnline: active,
+          lastActiveAtMs: latestRecord.lastActiveAtMs,
+        };
+      }
+      const fallbackActive =
+        Boolean(c.isOnline) &&
+        typeof c.lastActiveAtMs === 'number' &&
+        now - c.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
+      return {
+        ...c,
+        isOnline: fallbackActive,
+      };
+    });
+  }, [chefs, currentChef, serverPresenceByChefId, cloudPresenceByChefId, presenceTickMs]);
+
+  const currentChefWithPresenceMemo = useMemo(
+    () => (currentChef ? { ...currentChef, isOnline: true, lastActiveAtMs: presenceTickMs } : null),
+    [currentChef, presenceTickMs]
+  );
+
+  const chefsViewPosts = useMemo(() => {
+    const feedSlice =
+      communityFeedPosts.length > 0 ? communityFeedPosts : INITIAL_FALLBACK_PAGE.posts;
+    const byId = new Map<string, CommunityPost>();
+    for (const p of userPosts) byId.set(p.id, p);
+    for (const p of feedSlice) {
+      if (!byId.has(p.id)) byId.set(p.id, p);
+    }
+    return Array.from(byId.values());
+  }, [userPosts, communityFeedPosts]);
+
   if (isAdminRoute) {
     return (
       <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -2088,47 +2183,7 @@ export default function App() {
     return <ChefAuthGate onAuthenticated={handleAuthenticated} />;
   }
 
-  // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
-  const chefsWithLivePresence = useMemo(() => {
-    const now = presenceTickMs;
-    return chefs.map((c) => {
-      if (currentChef && c.id === currentChef.id) {
-        return { ...c, isOnline: true, lastActiveAtMs: now };
-      }
-      const srv = serverPresenceByChefId[c.id];
-      const cld = cloudPresenceByChefId[c.id];
-      const latestRecord =
-        srv && cld
-          ? srv.lastActiveAtMs >= cld.lastActiveAtMs
-            ? srv
-            : cld
-          : srv || cld;
-      if (latestRecord) {
-        const active =
-          latestRecord.online &&
-          latestRecord.lastActiveAtMs > 0 &&
-          now - latestRecord.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
-        return {
-          ...c,
-          isOnline: active,
-          lastActiveAtMs: latestRecord.lastActiveAtMs,
-        };
-      }
-      const fallbackActive =
-        Boolean(c.isOnline) &&
-        typeof c.lastActiveAtMs === 'number' &&
-        now - c.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS;
-      return {
-        ...c,
-        isOnline: fallbackActive,
-      };
-    });
-  }, [chefs, currentChef, serverPresenceByChefId, cloudPresenceByChefId, presenceTickMs]);
-
-  const currentChefWithPresence = useMemo(
-    () => ({ ...currentChef, isOnline: true, lastActiveAtMs: presenceTickMs }),
-    [currentChef, presenceTickMs]
-  );
+  const currentChefWithPresence: Chef = currentChefWithPresenceMemo || currentChef;
 
   const selectedChef =
     (activeSection === 'admin' ? adminChefs : chefsWithLivePresence).find(
@@ -2879,7 +2934,7 @@ export default function App() {
             chefSearch={chefSearch}
             chefCuisineTab={chefCuisineTab}
             onChefQueryChange={handleChefQueryChange}
-            posts={activeCommunityPosts}
+            posts={chefsViewPosts}
             selectedChef={selectedChef}
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}

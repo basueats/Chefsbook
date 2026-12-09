@@ -235,6 +235,7 @@ function safePostMediaForFirestore(raw: string | undefined, fallback = ''): stri
   if (!s) return fallback;
   if (s.startsWith('https://') && s.length <= 500) return s;
   if (/^\/api\/feed\/media\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
+  if (/^\/assets\/aistudio\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 450000) {
     return s;
   }
@@ -1498,6 +1499,7 @@ export function subscribeActiveStoriesFromFirestore(
 }
 
 let lastPresenceWriteState: { uid: string; online: boolean; writtenAtMs: number } | null = null;
+let confirmedPresenceDocUid: string | null = null;
 
 export async function updateChefPresenceInFirestore(
   chefId: string,
@@ -1525,7 +1527,28 @@ export async function updateChefPresenceInFirestore(
 
   lastPresenceWriteState = { uid: user.uid, online, writtenAtMs: nowMs };
 
+  const writePresenceCreate = async () => {
+    await setDoc(presenceRef, {
+      uid: user.uid,
+      chefId: safeChefId,
+      visibility: 'public',
+      online,
+      lastActiveAtMs: nowMs,
+      updatedAt: serverTimestamp(),
+    });
+    confirmedPresenceDocUid = user.uid;
+  };
+
   try {
+    if (confirmedPresenceDocUid !== user.uid) {
+      const existingSnap = await getDoc(presenceRef);
+      if (!existingSnap.exists()) {
+        await writePresenceCreate();
+        return;
+      }
+      confirmedPresenceDocUid = user.uid;
+    }
+
     await updateDoc(presenceRef, {
       online,
       lastActiveAtMs: nowMs,
@@ -1534,20 +1557,17 @@ export async function updateChefPresenceInFirestore(
   } catch (err: unknown) {
     const code =
       err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
-    if (code === 'not-found') {
+    if (code === 'not-found' || code === 'permission-denied') {
+      confirmedPresenceDocUid = null;
       try {
-        await setDoc(presenceRef, {
-          uid: user.uid,
-          chefId: safeChefId,
-          visibility: 'public',
-          online,
-          lastActiveAtMs: nowMs,
-          updatedAt: serverTimestamp(),
-        });
-        return;
-      } catch (createErr) {
+        const snap = await getDoc(presenceRef);
+        if (!snap.exists()) {
+          await writePresenceCreate();
+          return;
+        }
+      } catch (retryErr) {
         try {
-          handleFirestoreError(createErr, OperationType.WRITE, path);
+          handleFirestoreError(retryErr, OperationType.WRITE, path);
         } catch {
           // non-fatal heartbeat error
         }
