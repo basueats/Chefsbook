@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import type { Chef } from '../src/types.ts';
 import { REAL_CHEF_PHOTOS } from '../src/data/realPhotos.ts';
+import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import {
   computeShardId,
   invalidateReadCache,
@@ -532,6 +533,12 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     } else if (nextAvatar && /tarek/i.test(nextAvatar)) {
       changed = true;
       nextAvatar = DEFAULT_CHEF_AVATAR;
+    } else if (nextAvatar) {
+      const upgraded = upgradeImageUrlToHd(nextAvatar);
+      if (upgraded !== nextAvatar) {
+        changed = true;
+        nextAvatar = upgraded;
+      }
     }
     const nextProfileCompleted = isChefProfileComplete({
       ...chef,
@@ -903,7 +910,7 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
   if (trimmed.startsWith('/src/assets/images/')) {
     return LEGACY_AVATAR_UPGRADES[trimmed] || DEFAULT_CHEF_AVATAR;
   }
-  if (/^\/api\/(chefs\/avatar|feed\/media)\/[a-zA-Z0-9._-]+$/.test(trimmed) && trimmed.length <= 240) {
+  if (/^\/(?:api\/(?:chefs\/avatar|feed\/media)|assets\/aistudio)\/[a-zA-Z0-9._-]+$/.test(trimmed) && trimmed.length <= 240) {
     return trimmed;
   }
   const compactData = trimmed.replace(/\s+/g, '');
@@ -912,16 +919,19 @@ export function sanitizeAvatarUrl(raw: unknown): string | null {
   }
   try {
     const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const isPrivateHost =
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+      /^172\.(?:1[6-9]|2\d|3[01])\./.test(host);
     if (
-      parsed.protocol === 'https:' &&
-      trimmed.length <= 500 &&
-      (parsed.hostname === 'lh3.googleusercontent.com' ||
-        parsed.hostname.endsWith('.googleusercontent.com') ||
-        parsed.hostname === 'upload.wikimedia.org' ||
-        parsed.hostname === 'thumb.wikimedia.org' ||
-        parsed.hostname === 'live.staticflickr.com')
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !isPrivateHost &&
+      trimmed.length <= 700
     ) {
-      return trimmed;
+      return upgradeImageUrlToHd(trimmed);
     }
   } catch {
     // ignore malformed URLs

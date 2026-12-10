@@ -28,6 +28,10 @@ import {
 import { Chef, CommunityPost } from '../types';
 import { compressPortraitForCloud } from '../utils/imageUpload';
 import { isChefOnlineOnWebsite } from '../utils/presence';
+import {
+  computeChefProfileCompleteness,
+  PROFILE_MINIMUM_COMPLETION_PCT,
+} from '../utils/profileCompleteness';
 import { ResilientImage } from './ResilientImage';
 import { ChefProfileCard } from './ChefProfileCard';
 import { EditChefProfileModal } from './EditChefProfileModal';
@@ -465,6 +469,52 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
               )}
             </div>
           </div>
+
+          {isOwnProfile &&
+            (() => {
+              const completeness = computeChefProfileCompleteness(displayedChef);
+              if (completeness.percentage >= 100) return null;
+              const isBelowMin = completeness.percentage < PROFILE_MINIMUM_COMPLETION_PCT;
+              return (
+                <div
+                  className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isBelowMin
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                      <span className={isBelowMin ? 'text-amber-950' : 'text-slate-900'}>
+                        Profile Strength: {completeness.percentage}%{' '}
+                        {isBelowMin ? `(Minimum ${PROFILE_MINIMUM_COMPLETION_PCT}% required for full visibility)` : 'complete'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-white border border-slate-200 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          isBelowMin ? 'bg-[#E86F24]' : 'bg-emerald-600'
+                        }`}
+                        style={{ width: `${completeness.percentage}%` }}
+                      />
+                    </div>
+                    {completeness.missingItems.length > 0 && (
+                      <p className="text-[11px] text-slate-600">
+                        Next to boost visibility: {completeness.missingItems.slice(0, 3).join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditProfileModal(true)}
+                    className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Update &amp; Boost Profile
+                  </button>
+                </div>
+              );
+            })()}
 
           {/* Instagram Side-by-Side Primary Action Buttons */}
           <div className="grid grid-cols-2 gap-3 pt-1">

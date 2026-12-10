@@ -403,3 +403,98 @@ export async function extractVideoThumbnailDataUrl(file: File): Promise<string |
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+const hdEnhancedUrlCache = new Map<string, string>();
+const hdEnhanceInFlight = new Map<string, Promise<string>>();
+const HD_CACHE_MAX_ENTRIES = 180;
+
+function isSameOriginUrl(url: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('/')) {
+    return true;
+  }
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URL(url, window.location.origin).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Automatically converts any low-res (< minLongEdge) external/Gmail/crawled image
+ * into a sharpened, contrast-balanced HD image via our same-origin /api/media/hd proxy.
+ */
+export async function enhanceImageUrlToHd(
+  rawUrl: string,
+  options?: { minLongEdge?: number; isPortrait?: boolean }
+): Promise<string> {
+  const cleanUrl = (rawUrl || '').trim();
+  if (!cleanUrl || typeof document === 'undefined' || cleanUrl.startsWith('blob:')) {
+    return cleanUrl;
+  }
+  if (/\.svg(?:\?|$)/i.test(cleanUrl) || /^data:image\/svg\+xml/i.test(cleanUrl)) {
+    return cleanUrl;
+  }
+
+  const minLongEdge = Math.max(720, options?.minLongEdge ?? 960);
+  const isPortrait = Boolean(options?.isPortrait);
+  const cacheKey = `${cleanUrl}|${minLongEdge}|${isPortrait ? 'p' : 'l'}`;
+
+  const cached = hdEnhancedUrlCache.get(cacheKey);
+  if (cached) return cached;
+
+  const existingPromise = hdEnhanceInFlight.get(cacheKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async (): Promise<string> => {
+    let tempObjectUrl: string | null = null;
+    try {
+      const fetchTarget = isSameOriginUrl(cleanUrl)
+        ? cleanUrl
+        : `/api/media/hd?url=${encodeURIComponent(cleanUrl)}`;
+
+      const res = await fetch(fetchTarget, { credentials: 'same-origin' });
+      if (!res.ok) return cleanUrl;
+
+      const blob = await res.blob();
+      if (!blob.type.startsWith('image/') || blob.type.includes('svg')) {
+        return cleanUrl;
+      }
+
+      tempObjectUrl = URL.createObjectURL(blob);
+      const img = await loadHtmlImage(tempObjectUrl);
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      const longEdge = Math.max(srcW, srcH);
+
+      if (!srcW || !srcH) return cleanUrl;
+
+      if (longEdge >= 720) {
+        return cleanUrl;
+      }
+
+      const maxEdge = isPortrait ? 1080 : 1280;
+      const enhancedCanvas = buildHdEnhancedCanvas(img, minLongEdge, maxEdge, isPortrait);
+      const dataUrl = enhancedCanvas.toDataURL('image/jpeg', 0.9);
+
+      if (hdEnhancedUrlCache.size >= HD_CACHE_MAX_ENTRIES) {
+        const oldestKey = hdEnhancedUrlCache.keys().next().value;
+        if (oldestKey) hdEnhancedUrlCache.delete(oldestKey);
+      }
+      hdEnhancedUrlCache.set(cacheKey, dataUrl);
+      return dataUrl;
+    } catch {
+      return cleanUrl;
+    } finally {
+      if (tempObjectUrl) {
+        URL.revokeObjectURL(tempObjectUrl);
+      }
+      hdEnhanceInFlight.delete(cacheKey);
+    }
+  })();
+
+  hdEnhanceInFlight.set(cacheKey, task);
+  return task;
+}
+

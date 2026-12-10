@@ -110,9 +110,33 @@ function formatRelativeTimeFromIso(isoOrDate: string | undefined, fallback = 'Re
 function upgradeBloggerImageUrl(url: string | undefined): string {
   if (!url || !isSafeHttpUrl(url)) return REAL_CHEF_PHOTOS.kitchenTeamRecipe;
   return url
-    .replace(/\/s\d+(-w\d+-h\d+)?(-c)?\//, '/s800/')
-    .replace(/=s\d+(-w\d+-h\d+)?(-c)?$/, '=s800')
-    .replace(/=w\d+-h\d+(-c)?$/, '=s800');
+    .replace(/\/(s|w|h)\d+(-w\d+-h\d+)?(-c)?\//, '/s1600/')
+    .replace(/=s\d+(-w\d+-h\d+)?(-c)?$/, '=s1600')
+    .replace(/=w\d+-h\d+(-c)?$/, '=s1600');
+}
+
+function sanitizeCachedSyncError(err: unknown): string | null {
+  if (typeof err !== 'string' || !err.trim()) return null;
+  if (/unexpected token\s*['"]?<|<!doctype|<html/i.test(err)) {
+    return null;
+  }
+  return err;
+}
+
+async function readJsonResponseSafely<T>(res: Response, sourceLabel: string): Promise<T> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`${sourceLabel} returned an empty response.`);
+  }
+  if (trimmed.startsWith('<')) {
+    throw new Error(`${sourceLabel} returned an HTML page instead of structured feed data.`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`${sourceLabel} returned malformed feed data.`);
+  }
 }
 
 function extractFirstImageFromHtml(html: string): string | undefined {
@@ -144,6 +168,18 @@ function loadCachedFeeds(): ExternalFeedsResponse {
   try {
     const raw = fs.readFileSync(FEEDS_CACHE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ExternalFeedsResponse>;
+    type FeedMetaEntry = ExternalFeedsResponse['meta']['media'];
+    const normalizeMeta = (
+      incoming: FeedMetaEntry | undefined,
+      fallback: FeedMetaEntry
+    ): FeedMetaEntry => {
+      if (!incoming) return fallback;
+      return {
+        ...fallback,
+        ...incoming,
+        error: sanitizeCachedSyncError(incoming.error),
+      };
+    };
     return {
       media: Array.isArray(parsed.media) ? parsed.media : [],
       recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
@@ -152,12 +188,12 @@ function loadCachedFeeds(): ExternalFeedsResponse {
       reels: Array.isArray(parsed.reels) ? parsed.reels : [],
       social: Array.isArray(parsed.social) ? parsed.social : [],
       meta: {
-        media: parsed.meta?.media || empty.meta.media,
-        recipes: parsed.meta?.recipes || empty.meta.recipes,
-        books: parsed.meta?.books || empty.meta.books,
-        videos: parsed.meta?.videos || empty.meta.videos,
-        reels: parsed.meta?.reels || empty.meta.reels,
-        social: parsed.meta?.social || empty.meta.social,
+        media: normalizeMeta(parsed.meta?.media, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.media }),
+        recipes: normalizeMeta(parsed.meta?.recipes, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.recipes }),
+        books: normalizeMeta(parsed.meta?.books, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.books }),
+        videos: normalizeMeta(parsed.meta?.videos, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.videos }),
+        reels: normalizeMeta(parsed.meta?.reels, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.reels }),
+        social: normalizeMeta(parsed.meta?.social, { lastSyncedAt: null, error: null, sourceUrls: EXTERNAL_SOURCE_URLS.social }),
       },
     };
   } catch {
@@ -176,73 +212,87 @@ export function getExternalFeeds(): ExternalFeedsResponse {
 }
 
 // 1. Real Culinary Books from Chefest (150 real books with real original covers & full descriptions)
+interface ChefestApiBook {
+  id?: string;
+  title?: string;
+  author?: string;
+  description?: string;
+  tags?: string[];
+  coverUrl?: string;
+  driveUrl?: string;
+  postUrl?: string;
+  publishedAt?: string;
+}
+
 let booksSyncPromise: Promise<ExternalFeedsResponse> | null = null;
 export async function syncBooksFeed(): Promise<ExternalFeedsResponse> {
   if (booksSyncPromise) return booksSyncPromise;
   booksSyncPromise = (async () => {
     try {
-      const res = await fetch(
-        'https://chefest.supritamone.com/feeds/posts/default?alt=json&max-results=150',
-        {
-          headers: { 'User-Agent': BROWSER_UA },
-          signal: AbortSignal.timeout(15000),
-        }
+      const pageResponses = await Promise.all(
+        [1, 2, 3].map(async (page) => {
+          const res = await fetch(
+            `https://chefest.supritamone.com/api/books?page=${page}&limit=50`,
+            {
+              headers: {
+                'User-Agent': BROWSER_UA,
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(15000),
+            }
+          );
+          if (!res.ok) {
+            throw new Error(`Chefest books API returned HTTP ${res.status}`);
+          }
+          const json = await readJsonResponseSafely<{ books?: ChefestApiBook[] }>(
+            res,
+            'Chefest books API'
+          );
+          return Array.isArray(json.books) ? json.books : [];
+        })
       );
-      if (!res.ok) {
-        throw new Error(`Chefest feed returned HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as {
-        feed?: {
-          entry?: Array<{
-            id?: { $t?: string };
-            title?: { $t?: string };
-            published?: { $t?: string };
-            author?: Array<{ name?: { $t?: string } }>;
-            link?: Array<{ rel?: string; href?: string }>;
-            media$thumbnail?: { url?: string };
-            category?: Array<{ term?: string }>;
-            summary?: { $t?: string };
-            content?: { $t?: string };
-          }>;
-        };
-      };
 
-      const entries = json.feed?.entry || [];
-      const books: CommunityPost[] = entries
-        .map((entry, idx): CommunityPost | null => {
-          const title = cleanPlainText(entry.title?.$t, 160);
-          const link = entry.link?.find((l) => l.rel === 'alternate')?.href;
-          if (!title || !isSafeHttpUrl(link)) return null;
+      const seenBookKeys = new Set<string>();
+      const rawBooks = pageResponses.flat().filter((item) => {
+        const key = (item.id || item.postUrl || item.title || '').trim();
+        if (!key || seenBookKeys.has(key)) return false;
+        seenBookKeys.add(key);
+        return true;
+      });
 
-          const rawHtml = entry.content?.$t || entry.summary?.$t || '';
+      const books: CommunityPost[] = rawBooks
+        .map((book, idx): CommunityPost | null => {
+          const title = cleanPlainText(book.title, 160);
+          const link = isSafeHttpUrl(book.postUrl)
+            ? book.postUrl
+            : isSafeHttpUrl(book.driveUrl)
+            ? book.driveUrl
+            : undefined;
+          if (!title || !link) return null;
+
           const fullText = cleanPlainText(
-            rawHtml,
+            book.description,
             1200,
             'Culinary reference book archived in the Chefest library.'
           );
-          const tags = (entry.category || [])
-            .map((c) => c.term)
-            .filter(Boolean)
-            .slice(0, 5)
-            .join(' · ');
+          const tags = Array.isArray(book.tags)
+            ? book.tags
+                .filter((t): t is string => typeof t === 'string' && Boolean(t.trim()))
+                .slice(0, 5)
+                .join(' · ')
+            : '';
 
-          const coverImg =
-            extractFirstImageFromHtml(rawHtml) ||
-            upgradeBloggerImageUrl(entry.media$thumbnail?.url);
+          const coverImg = upgradeBloggerImageUrl(book.coverUrl);
 
-          const publishedDate = entry.published?.$t
-            ? new Date(entry.published.$t).toLocaleDateString([], {
+          const publishedDate = book.publishedAt
+            ? new Date(book.publishedAt).toLocaleDateString([], {
                 month: 'short',
                 day: 'numeric',
                 year: 'numeric',
               })
             : 'Chefest Library';
 
-          const publisherName = cleanPlainText(
-            entry.author?.[0]?.name?.$t,
-            60,
-            'Chefest Library'
-          );
+          const publisherName = cleanPlainText(book.author, 80, 'Chefest Library');
 
           return {
             id: `ext-book-${idx}-${Buffer.from(link).toString('base64url').slice(0, 10)}`,
@@ -279,11 +329,21 @@ export async function syncBooksFeed(): Promise<ExternalFeedsResponse> {
           sourceUrls: EXTERNAL_SOURCE_URLS.books,
         };
         persistFeedsCache();
+      } else {
+        feedsCache.meta.books = {
+          ...feedsCache.meta.books,
+          error: feedsCache.books.length > 0 ? null : 'No Chefest books returned right now.',
+        };
       }
     } catch (err) {
       feedsCache.meta.books = {
         ...feedsCache.meta.books,
-        error: err instanceof Error ? err.message : 'Unable to reach Chefest books right now.',
+        error:
+          feedsCache.books.length > 0
+            ? null
+            : err instanceof Error
+            ? err.message
+            : 'Unable to reach Chefest books right now.',
       };
     }
     return feedsCache;
@@ -347,7 +407,7 @@ async function fetchWaybackTimestamps(url: string): Promise<string[]> {
       }
     );
     if (cdx.ok) {
-      const rows = (await cdx.json()) as string[][];
+      const rows = await readJsonResponseSafely<string[][]>(cdx, 'Wayback CDX');
       for (const row of rows.slice(1)) {
         if (row?.[1] && /^\d{8,14}$/.test(row[1])) {
           timestamps.push(row[1]);
@@ -368,9 +428,9 @@ async function fetchWaybackTimestamps(url: string): Promise<string[]> {
         }
       );
       if (av.ok) {
-        const aj = (await av.json()) as {
+        const aj = await readJsonResponseSafely<{
           archived_snapshots?: { closest?: { timestamp?: string } };
-        };
+        }>(av, 'Wayback lookup');
         const ts = aj?.archived_snapshots?.closest?.timestamp;
         if (ts && /^\d{8,14}$/.test(ts)) {
           timestamps.push(ts);
@@ -697,7 +757,10 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
               signal: AbortSignal.timeout(9000),
             });
             if (!res.ok) return;
-            const json = (await res.json()) as { items?: FlickrFeedItem[] };
+            const json = await readJsonResponseSafely<{ items?: FlickrFeedItem[] }>(
+              res,
+              'Flickr public feed'
+            );
             for (const item of json.items || []) {
               const link = item.link?.trim();
               const rawImg = item.media?.m?.trim();
@@ -1330,6 +1393,7 @@ let lastBackgroundReelsTriggerMs = 0;
 export function getFreshReelsStream(options?: {
   excludeIds?: string[];
   seed?: number;
+  limit?: number;
   forceBackgroundRefresh?: boolean;
 }): {
   reels: CommunityPost[];
@@ -1343,9 +1407,9 @@ export function getFreshReelsStream(options?: {
   const shouldTriggerBg =
     Boolean(options?.forceBackgroundRefresh) ||
     !Number.isFinite(lastSyncMs) ||
-    now - lastSyncMs > 12_000;
+    now - lastSyncMs > 120_000;
 
-  if (shouldTriggerBg && !reelsSyncPromise && now - lastBackgroundReelsTriggerMs > 10_000) {
+  if (shouldTriggerBg && !reelsSyncPromise && now - lastBackgroundReelsTriggerMs > 120_000) {
     lastBackgroundReelsTriggerMs = now;
     syncReelsFeed({ quickBatch: true }).catch(() => {});
   }
@@ -1354,6 +1418,7 @@ export function getFreshReelsStream(options?: {
   const excludeList = Array.isArray(options?.excludeIds) ? options.excludeIds.filter(Boolean) : [];
   const excludeSet = new Set(excludeList);
   const seed = Number.isFinite(options?.seed) ? Number(options?.seed) : Math.floor(now / 1000);
+  const maxBatch = Math.min(40, Math.max(8, Math.floor(options?.limit || 24)));
 
   const unseen = allReels.filter((r) => !excludeSet.has(r.id));
   const seen = allReels.filter((r) => excludeSet.has(r.id));
@@ -1374,7 +1439,7 @@ export function getFreshReelsStream(options?: {
   }
 
   return {
-    reels: ordered,
+    reels: ordered.slice(0, maxBatch),
     meta: feedsCache.meta?.reels || {
       lastSyncedAt: new Date(now).toISOString(),
       error: null,
@@ -1469,7 +1534,10 @@ async function fetchLiveRedditCommunities(): Promise<CommunityPost[]> {
           }
         );
         if (!res.ok) return items;
-        const json = (await res.json()) as { data?: RedditArcticPost[] };
+        const json = await readJsonResponseSafely<{ data?: RedditArcticPost[] }>(
+          res,
+          'Reddit culinary feed'
+        );
         for (const p of json.data || []) {
           if (!p || !p.id || !p.title) continue;
           if (p.over_18 || p.removed_by_category || p._meta?.was_deleted_later) continue;

@@ -5,6 +5,7 @@ import {
   FileText,
   Heart,
   MessageCircle,
+  Sparkles,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -41,6 +42,13 @@ function NotificationTypeBadge({ type }: { type: ChefNotification['type'] }) {
     return (
       <span className="w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0">
         <Heart className="w-3 h-3" />
+      </span>
+    );
+  }
+  if (type === 'profile') {
+    return (
+      <span className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0">
+        <Sparkles className="w-3 h-3" />
       </span>
     );
   }
@@ -100,10 +108,16 @@ export const NotificationToasts: React.FC<NotificationToastsProps> = ({
                   <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-1">
                     {notif.title}
                   </p>
-                  {isHighPriorityMsg && (
-                    <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
-                      Reply →
+                  {notif.type === 'profile' ? (
+                    <span className="text-[10px] font-semibold text-[#C85814] shrink-0">
+                      Boost →
                     </span>
+                  ) : (
+                    isHighPriorityMsg && (
+                      <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                        Reply →
+                      </span>
+                    )
                   )}
                 </div>
                 <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">

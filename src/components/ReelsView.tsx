@@ -26,7 +26,9 @@ interface ReelsViewProps {
   reels: CommunityPost[];
   reelsMeta?: ExternalFeedMeta;
   isSyncing: boolean;
+  refreshSignal?: number;
   onSyncReels: () => void;
+  onNeedMoreReels?: () => void;
   onCloseReels?: () => void;
   onUserReelAction?: () => void;
   onMarkReelSeen?: (reelId: string) => void;
@@ -47,7 +49,9 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   reels,
   reelsMeta,
   isSyncing,
+  refreshSignal = 0,
   onSyncReels,
+  onNeedMoreReels,
   onCloseReels,
   onUserReelAction,
   onMarkReelSeen,
@@ -66,6 +70,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const [needsSoundGesture, setNeedsSoundGesture] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [bufferingId, setBufferingId] = useState<string | null>(null);
+  const [activeVideoReadyId, setActiveVideoReadyId] = useState<string | null>(null);
+  const [videoErrorIds, setVideoErrorIds] = useState<Record<string, boolean>>({});
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
   const [commentReelId, setCommentReelId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
@@ -75,30 +81,46 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   isMutedRef.current = isMuted;
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
-  const firstReelIdRef = useRef<string | null>(reels[0]?.id ?? null);
+  const reelsRef = useRef(reels);
+  reelsRef.current = reels;
+  const activeReelIdRef = useRef<string>(reels[0]?.id ?? '');
+  const requestedMoreAtLenRef = useRef<number>(-1);
+
+  const activeReel = reels[activeIndex];
+  const activeReelId = activeReel?.id ?? '';
+  activeReelIdRef.current = activeReelId;
 
   // Stable signature of reel IDs so observer only re-binds when list actually changes
   const reelIdsKey = useMemo(() => reels.map((r) => r.id).join('|'), [reels]);
 
-  // When a freshly rotated batch replaces the leading reel, reset cleanly to top
+  // ONLY reset to reel 0 when user explicitly requests Fresh Reels (never mid-watch!)
   useEffect(() => {
-    const newFirstId = reels[0]?.id ?? null;
-    if (newFirstId && firstReelIdRef.current && newFirstId !== firstReelIdRef.current) {
-      setActiveIndex(0);
-      setIsPaused(false);
-      if (containerRef.current) {
-        containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
-      }
+    if (refreshSignal <= 0) return;
+    setActiveIndex(0);
+    setIsPaused(false);
+    setBufferingId(null);
+    setActiveVideoReadyId(null);
+    if (containerRef.current) {
+      containerRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
-    firstReelIdRef.current = newFirstId;
-  }, [reelIdsKey, reels]);
+  }, [refreshSignal]);
 
-  // Clamp activeIndex if list shrinks
+  // Clamp activeIndex cleanly only if the current reel disappears or list shrinks
   useEffect(() => {
-    if (reels.length > 0 && activeIndex >= reels.length) {
-      setActiveIndex(0);
+    if (reels.length === 0) return;
+    if (activeIndex >= reels.length) {
+      setActiveIndex(Math.max(0, reels.length - 1));
     }
   }, [reels.length, activeIndex]);
+
+  // Pre-fetch next unseen reels quietly when approaching the tail of the current queue
+  useEffect(() => {
+    if (reels.length === 0 || !onNeedMoreReels) return;
+    if (activeIndex >= reels.length - 3 && requestedMoreAtLenRef.current !== reels.length) {
+      requestedMoreAtLenRef.current = reels.length;
+      onNeedMoreReels();
+    }
+  }, [activeIndex, reels.length, onNeedMoreReels]);
 
   // Detect active reel cleanly via IntersectionObserver (re-binds only when reel IDs change)
   useEffect(() => {
@@ -123,6 +145,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         if (bestIdx !== null && bestRatio >= 0.6 && bestIdx !== activeIndexRef.current) {
           setActiveIndex(bestIdx);
           setIsPaused(false);
+          setBufferingId(null);
         }
       },
       { root, threshold: [0.6, 0.85] }
@@ -132,9 +155,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     return () => observer.disconnect();
   }, [reelIdsKey]);
 
-  const activeReel = reels[activeIndex];
-  const activeReelId = activeReel?.id ?? '';
-
   // Mark reel seen once it plays
   useEffect(() => {
     if (activeReelId) {
@@ -142,12 +162,27 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     }
   }, [activeReelId, onMarkReelSeen]);
 
-  // Play ONLY the active reel with sound ON; pause & keep next reel pre-warmed at 0s
+  // Recover gracefully if an external reel stream stalls longer than 7s
+  useEffect(() => {
+    if (!bufferingId || bufferingId !== activeReelId || isPaused) return;
+    const stallTimer = window.setTimeout(() => {
+      setBufferingId((curr) => (curr === activeReelId ? null : curr));
+      const vid = videoRefs.current[activeReelId];
+      if (vid && vid.readyState < 2) {
+        setVideoErrorIds((prev) => ({ ...prev, [activeReelId]: true }));
+      }
+    }, 7_000);
+    return () => window.clearTimeout(stallTimer);
+  }, [bufferingId, activeReelId, isPaused]);
+
+  // Play ONLY the active reel with sound ON; pause & keep next reel cleanly paused at 0s
+  // Depends ONLY on activeIndex, activeReelId, isPaused, isMuted (likes/comments/appends NEVER re-run video play!)
   useEffect(() => {
     let cancelled = false;
+    const currentList = reelsRef.current;
 
-    for (let i = 0; i < reels.length; i++) {
-      const r = reels[i];
+    for (let i = 0; i < currentList.length; i++) {
+      const r = currentList[i];
       const vid = videoRefs.current[r.id];
       if (!vid) continue;
 
@@ -157,6 +192,12 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         if (isPaused) {
           vid.pause();
         } else {
+          if (vid.readyState >= 2) {
+            setActiveVideoReadyId(r.id);
+            setBufferingId((curr) => (curr === r.id ? null : curr));
+          } else {
+            setBufferingId(r.id);
+          }
           const playPromise = vid.play();
           if (playPromise && typeof playPromise.catch === 'function') {
             playPromise
@@ -166,8 +207,6 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                 }
               })
               .catch(() => {
-                // Browser blocked initial unmuted autoplay before first user tap:
-                // start smoothly muted and prompt for one tap to unlock permanent sound
                 if (cancelled) return;
                 if (!isMutedRef.current) {
                   vid.muted = true;
@@ -194,14 +233,14 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeIndex, activeReelId, isPaused, isMuted, reels]);
+  }, [activeIndex, activeReelId, isPaused, isMuted]);
 
   // Unlock permanent audio on the very first user tap/click/key anywhere when browser deferred sound
   useEffect(() => {
     if (!needsSoundGesture || isMuted) return;
 
     const unlockAudio = () => {
-      const vid = activeReelId ? videoRefs.current[activeReelId] : null;
+      const vid = activeReelIdRef.current ? videoRefs.current[activeReelIdRef.current] : null;
       if (vid) {
         vid.muted = false;
         vid.volume = 1;
@@ -216,7 +255,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
     };
-  }, [needsSoundGesture, isMuted, activeReelId]);
+  }, [needsSoundGesture, isMuted]);
 
   const pauseAndMuteAllReels = useCallback(() => {
     Object.values(videoRefs.current).forEach((vid) => {
@@ -250,17 +289,19 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const scrollToIndex = useCallback(
     (nextIdx: number) => {
       const root = containerRef.current;
-      if (!root || reels.length === 0) return;
-      const clamped = Math.max(0, Math.min(reels.length - 1, nextIdx));
+      const len = reelsRef.current.length;
+      if (!root || len === 0) return;
+      const clamped = Math.max(0, Math.min(len - 1, nextIdx));
       const target = root.querySelector<HTMLElement>(`[data-reel-index="${clamped}"]`);
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
       setActiveIndex(clamped);
       setIsPaused(false);
+      setBufferingId(null);
       onUserReelAction?.();
     },
-    [reels.length, onUserReelAction]
+    [onUserReelAction]
   );
 
   // Keyboard navigation (Up/Down/Space/M)
@@ -291,14 +332,14 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       if (bar) bar.style.transform = 'scaleX(1)';
 
       onMarkReelSeen?.(reel.id);
-      const isLastInBatch = idx >= reels.length - 1;
+      const isLastInBatch = idx >= reelsRef.current.length - 1;
       onReelCompleted?.(reel.id, isLastInBatch);
 
       if (!isLastInBatch) {
         scrollToIndex(idx + 1);
       }
     },
-    [onMarkReelSeen, onReelCompleted, reels.length, scrollToIndex]
+    [onMarkReelSeen, onReelCompleted, scrollToIndex]
   );
 
   const handleTogglePlayOrUnmute = (reelId: string) => {
@@ -456,17 +497,32 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
         </button>
       </div>
 
-      {/* Vertical Full-Screen Snap-Scroll Reels Column */}
+      {/* Vertical Full-Screen Snap-Scroll Reels Column (Windowed Rendering for Zero Lag) */}
       <div
         ref={containerRef}
         className="w-full h-full overflow-y-scroll snap-y snap-mandatory scroll-smooth no-scrollbar"
       >
         {reels.map((reel, idx) => {
+          const distance = Math.abs(idx - activeIndex);
+          const isInWindow = distance <= 2;
+
+          if (!isInWindow) {
+            return (
+              <section
+                key={reel.id}
+                data-reel-index={idx}
+                className="w-full h-full snap-start snap-always flex items-center justify-center px-0 sm:px-4 sm:py-3"
+              >
+                <div className="relative w-full h-full sm:max-w-[430px] sm:max-h-[820px] sm:rounded-2xl bg-slate-950" />
+              </section>
+            );
+          }
+
           const isActive = idx === activeIndex;
           const isNext = idx === activeIndex + 1;
-          const isPrev = idx === activeIndex - 1;
-          const shouldMountVideo = isActive || isNext || isPrev;
-          const isBuffering = isActive && bufferingId === reel.id && !isPaused;
+          const shouldMountVideo = (isActive || isNext) && !videoErrorIds[reel.id];
+          const isBuffering = isActive && bufferingId === reel.id && !isPaused && !videoErrorIds[reel.id];
+          const hasVideoError = Boolean(videoErrorIds[reel.id]);
 
           return (
             <section
@@ -475,7 +531,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
               className="w-full h-full snap-start snap-always flex items-center justify-center px-0 sm:px-4 sm:py-3"
             >
               <div className="relative w-full h-full sm:max-w-[430px] sm:max-h-[820px] sm:rounded-2xl overflow-hidden bg-black sm:border sm:border-white/10 shadow-2xl select-none">
-                {/* Video Layer — only active + next + prev mounted for zero decoder lag */}
+                {/* Video Layer — single active decoder + gentle metadata preload only after active reel is ready */}
                 {reel.video && shouldMountVideo ? (
                   <video
                     ref={(el) => {
@@ -484,7 +540,13 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                     src={reel.video}
                     poster={reel.image}
                     playsInline
-                    preload={isActive || isNext ? 'auto' : 'metadata'}
+                    preload={
+                      isActive
+                        ? 'auto'
+                        : activeVideoReadyId === activeReelId
+                        ? 'metadata'
+                        : 'none'
+                    }
                     muted={isMuted || !isActive}
                     onLoadStart={() => {
                       if (idx === activeIndexRef.current) setBufferingId(reel.id);
@@ -494,9 +556,19 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                     }}
                     onCanPlay={() => {
                       setBufferingId((curr) => (curr === reel.id ? null : curr));
+                      if (idx === activeIndexRef.current) {
+                        setActiveVideoReadyId(reel.id);
+                      }
                     }}
                     onPlaying={() => {
                       setBufferingId((curr) => (curr === reel.id ? null : curr));
+                      if (idx === activeIndexRef.current) {
+                        setActiveVideoReadyId(reel.id);
+                      }
+                    }}
+                    onError={() => {
+                      setBufferingId((curr) => (curr === reel.id ? null : curr));
+                      setVideoErrorIds((prev) => ({ ...prev, [reel.id]: true }));
                     }}
                     onTimeUpdate={(e) => {
                       if (idx !== activeIndexRef.current) return;
@@ -536,8 +608,36 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                   </div>
                 )}
 
+                {/* Clean Recovery Overlay when External Video CDN Fails */}
+                {isActive && hasVideoError && (
+                  <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+                    <div className="pointer-events-auto flex items-center gap-2 px-4 py-2.5 rounded-full bg-black/75 border border-white/20 text-xs font-semibold text-white shadow-xl">
+                      {reel.externalUrl && (
+                        <a
+                          href={reel.externalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-orange-300 hover:text-orange-200"
+                        >
+                          <span>Watch Source</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {idx < reels.length - 1 && (
+                        <button
+                          type="button"
+                          onClick={() => scrollToIndex(idx + 1)}
+                          className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                        >
+                          Next Reel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Browser Autoplay Sound Unlock Prompt (disappears permanently after 1 tap) */}
-                {isActive && needsSoundGesture && !isMuted && (
+                {isActive && needsSoundGesture && !isMuted && !hasVideoError && (
                   <button
                     type="button"
                     onClick={() => handleTogglePlayOrUnmute(reel.id)}
@@ -549,7 +649,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                 )}
 
                 {/* Play/Pause Center Cue */}
-                {isActive && isPaused && (
+                {isActive && isPaused && !hasVideoError && (
                   <button
                     type="button"
                     onClick={() => setIsPaused(false)}

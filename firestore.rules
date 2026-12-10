@@ -257,6 +257,17 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: ChefStoryComment item
+    function isValidChefStoryComment(c) {
+      return c is map &&
+        c.keys().hasAll(['id', 'author', 'text', 'time']) &&
+        c.keys().hasOnly(['id', 'author', 'text', 'time']) &&
+        c.id is string && c.id.size() >= 1 && c.id.size() <= 80 &&
+        c.author is string && c.author.size() >= 1 && c.author.size() <= 80 &&
+        c.text is string && c.text.size() >= 1 && c.text.size() <= 400 &&
+        c.time is string && c.time.size() >= 1 && c.time.size() <= 40;
+    }
+
     // Validation Blueprint: ChefStoryDoc (24-hour shared stories across friends & chefs)
     function isValidChefStory(data) {
       return data.keys().hasAll([
@@ -265,7 +276,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'authorUid', 'chefId', 'chefName', 'chefAvatar', 'chefWorkplace',
-          'visibility', 'title', 'mediaImage', 'mediaVideo', 'createdAtMs', 'expiresAtMs', 'createdAt'
+          'visibility', 'title', 'mediaImage', 'mediaVideo', 'createdAtMs', 'expiresAtMs',
+          'likes', 'views', 'boostScore', 'isBoosted', 'likedByUids', 'comments',
+          'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.authorUid) &&
@@ -281,7 +294,25 @@ service cloud.firestore {
         data.expiresAtMs is number &&
         data.expiresAtMs > data.createdAtMs &&
         data.expiresAtMs <= data.createdAtMs + 86460000 &&
-        data.createdAt is timestamp;
+        (!('likes' in data) || (data.likes is number && data.likes >= 0 && data.likes <= 5000000)) &&
+        (!('views' in data) || (data.views is number && data.views >= 0 && data.views <= 50000000)) &&
+        (!('boostScore' in data) || (data.boostScore is number && data.boostScore >= 0 && data.boostScore <= 100000)) &&
+        (!('isBoosted' in data) || data.isBoosted is bool) &&
+        (!('likedByUids' in data) || (
+          data.likedByUids is list &&
+          data.likedByUids.size() <= 200 &&
+          (data.likedByUids.size() == 0 || (data.likedByUids[0] is string && data.likedByUids[0].size() <= 128))
+        )) &&
+        (!('comments' in data) || (
+          data.comments is list &&
+          data.comments.size() <= 50 &&
+          (data.comments.size() == 0 || (
+            isValidChefStoryComment(data.comments[0]) &&
+            isValidChefStoryComment(data.comments[data.comments.size() - 1])
+          ))
+        )) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     // Validation Blueprint: ChefPresenceDoc (website-only live active status)
@@ -511,9 +542,37 @@ service cloud.firestore {
         isValidChefStory(incoming()) &&
         incoming().id == storyId &&
         incoming().authorUid == request.auth.uid &&
-        incoming().createdAt == request.time;
+        (!('likes' in incoming()) || incoming().likes == 0) &&
+        (!('boostScore' in incoming()) || incoming().boostScore == 0) &&
+        (!('isBoosted' in incoming()) || incoming().isBoosted == false) &&
+        incoming().createdAt == request.time &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
 
-      allow update: if false;
+      allow update: if isVerifiedUser() &&
+        isValidId(storyId) &&
+        isValidChefStory(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().chefId == existing().chefId &&
+        incoming().visibility == existing().visibility &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().expiresAtMs == existing().expiresAtMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'likes', 'views', 'likedByUids', 'comments', 'updatedAt'
+            ]) &&
+            (!('isBoosted' in existing()) || incoming().isBoosted == existing().isBoosted) &&
+            (!('boostScore' in existing()) || incoming().boostScore == existing().boostScore)
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'likes', 'views', 'boostScore', 'isBoosted', 'likedByUids', 'comments', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isVerifiedUser() && isValidId(storyId) && (isOwner(existing().authorUid) || isAdmin());
     }

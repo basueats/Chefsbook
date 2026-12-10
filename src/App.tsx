@@ -57,6 +57,7 @@ import {
   subscribeChefPresenceFromFirestore,
   syncRecoveredPostMediaToFirestore,
   updateChefPresenceInFirestore,
+  updateStoryEngagementInFirestore,
   WEBSITE_PRESENCE_TTL_MS,
 } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
@@ -246,22 +247,71 @@ export default function App() {
     INITIAL_STORIES
   );
   const [presenceTickMs, setPresenceTickMs] = useState<number>(() => Date.now());
-  const stories = useMemo(() => {
-    const now = presenceTickMs;
-    return rawStories
-      .filter((s) => isStoryActive24h(s, now))
-      .map((s) => ({
-        ...s,
-        timeAgo: formatStoryRelativeTime(s, now),
-      }))
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-  }, [rawStories, presenceTickMs]);
   const [serverPresenceByChefId, setServerPresenceByChefId] = useState<
     Record<string, LivePresenceRecord>
   >({});
   const [cloudPresenceByChefId, setCloudPresenceByChefId] = useState<
     Record<string, LivePresenceRecord>
   >({});
+
+  // Facebook / Instagram Stories Ranking Algorithm:
+  // Boosted priority > Followed Friends & Online Chefs > Likes/Comments engagement > Recency
+  const stories = useMemo(() => {
+    const now = presenceTickMs;
+    const followedSet = new Set(followingIds);
+    const chefLookup = new Map<string, Chef>(chefs.map((c) => [c.id, c]));
+
+    const scoreStory = (s: ChefStory): number => {
+      const boostBonus = (s.isBoosted ? 1500 : 0) + (s.boostScore || 0) * 5;
+      const ownBonus = currentChef && s.chefId === currentChef.id ? 260 : 0;
+      const followBonus = followedSet.has(s.chefId) ? 450 : 0;
+
+      const srv = serverPresenceByChefId[s.chefId];
+      const cld = cloudPresenceByChefId[s.chefId];
+      const chefRec = chefLookup.get(s.chefId);
+      const isOnlineNow = Boolean(
+        (srv && srv.online && now - srv.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS) ||
+          (cld && cld.online && now - cld.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS) ||
+          (chefRec?.isOnline &&
+            typeof chefRec.lastActiveAtMs === 'number' &&
+            now - chefRec.lastActiveAtMs <= WEBSITE_PRESENCE_TTL_MS)
+      );
+      const onlineBonus = isOnlineNow ? 320 : 0;
+
+      const engagementBonus =
+        (s.likes ?? 0) * 3 +
+        (s.comments?.length ?? 0) * 6 +
+        Math.min(200, (s.views ?? 1) * 0.1);
+
+      const ageHours = Math.max(0, (now - (s.createdAtMs || now)) / 3_600_000);
+      const recencyScore = Math.max(0, 240 - ageHours * 10);
+
+      return boostBonus + ownBonus + followBonus + onlineBonus + engagementBonus + recencyScore;
+    };
+
+    return rawStories
+      .filter((s) => isStoryActive24h(s, now))
+      .map((s) => ({
+        ...s,
+        likes: s.likes ?? 0,
+        views: s.views ?? 1,
+        comments: s.comments ?? [],
+        timeAgo: formatStoryRelativeTime(s, now),
+      }))
+      .sort((a, b) => {
+        const diff = scoreStory(b) - scoreStory(a);
+        if (diff !== 0) return diff;
+        return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+      });
+  }, [
+    rawStories,
+    presenceTickMs,
+    followingIds,
+    chefs,
+    currentChef,
+    serverPresenceByChefId,
+    cloudPresenceByChefId,
+  ]);
   const [userPosts, setUserPosts] = usePersistedState<CommunityPost[]>('chefsbook_user_uploads_v3', []);
   const userPostsRef = useRef<CommunityPost[]>(userPosts);
   userPostsRef.current = userPosts;
@@ -443,7 +493,29 @@ export default function App() {
       const res = await fetch('/api/feeds/external', { cache: 'no-store' });
       if (res.ok) {
         const data = (await res.json()) as ExternalFeedsResponse;
-        setExternalFeeds(mergeExternalFeeds(data));
+        const normalized = mergeExternalFeeds(data);
+        setExternalFeeds((prev) => {
+          const prevReels = prev.reels || [];
+          const normalizedReels = normalized.reels || [];
+          // NEVER swap or disrupt active Reels while the chef is watching them!
+          if (activeSectionRef.current === 'reels' && prevReels.length > 0) {
+            if (normalizedReels.length > 0) {
+              pendingFreshReelsRef.current = {
+                reels: normalizedReels,
+                meta: normalized.meta.reels,
+              };
+            }
+            return {
+              ...normalized,
+              reels: prevReels,
+              meta: {
+                ...normalized.meta,
+                reels: prev.meta.reels,
+              },
+            };
+          }
+          return normalized;
+        });
       }
     } catch {
       // keep fallback external feeds if API unavailable
@@ -875,6 +947,9 @@ export default function App() {
   } | null>(null);
   const activeSectionRef = useRef<NavSection>(activeSection);
   activeSectionRef.current = activeSection;
+  const externalFeedsReelsLenRef = useRef<number>((externalFeeds.reels || []).length);
+  externalFeedsReelsLenRef.current = (externalFeeds.reels || []).length;
+  const [reelsRefreshSignal, setReelsRefreshSignal] = useState(0);
 
   const markReelSeen = useCallback((reelId: string) => {
     if (!reelId) return;
@@ -921,14 +996,42 @@ export default function App() {
     []
   );
 
+  // Append unseen reels to the bottom of the queue without jumping or interrupting the currently playing reel
+  const appendFreshReelsList = useCallback(
+    (incoming: CommunityPost[], meta?: ExternalFeedsResponse['meta']['reels']) => {
+      if (incoming.length === 0) return;
+      setExternalFeeds((prev) => {
+        const existingReels = prev.reels || [];
+        const existingIds = new Set(existingReels.map((r) => r.id));
+        const unseenIncoming = incoming.filter((r) => !existingIds.has(r.id));
+        if (unseenIncoming.length === 0) return prev;
+        return {
+          ...prev,
+          reels: [...existingReels, ...unseenIncoming].slice(0, 80),
+          meta: {
+            ...prev.meta,
+            reels: meta || prev.meta.reels,
+          },
+        };
+      });
+    },
+    []
+  );
+
   const fetchFreshReelsTick = useCallback(
-    async (opts?: { forceRotate?: boolean; forceRefresh?: boolean; bufferOnly?: boolean }) => {
+    async (opts?: {
+      forceRotate?: boolean;
+      forceRefresh?: boolean;
+      bufferOnly?: boolean;
+      appendOnly?: boolean;
+    }) => {
       if (reelsPollInFlightRef.current) return;
       reelsPollInFlightRef.current = true;
       try {
         const seenList = seenReelsRef.current;
         const qs = new URLSearchParams({
           seed: String(reelsSessionSeedRef.current),
+          limit: '24',
           t: String(Date.now()),
         });
         if (seenList.length > 0) {
@@ -946,8 +1049,15 @@ export default function App() {
         const incoming = Array.isArray(data.reels) ? data.reels : [];
         if (incoming.length === 0) return;
 
-        // If user is currently watching Reels and this is a background prefetch, stage it cleanly without interrupting playback
-        if (opts?.bufferOnly && activeSectionRef.current === 'reels') {
+        if (opts?.appendOnly) {
+          appendFreshReelsList(incoming, data.meta);
+          return;
+        }
+
+        // NEVER overwrite or replace reels mid-watch when the chef is already watching Reels
+        const isWatchingReels =
+          activeSectionRef.current === 'reels' && externalFeedsReelsLenRef.current > 0;
+        if (opts?.bufferOnly || (isWatchingReels && !opts?.forceRotate)) {
           pendingFreshReelsRef.current = { reels: incoming, meta: data.meta };
           return;
         }
@@ -960,10 +1070,10 @@ export default function App() {
         reelsPollInFlightRef.current = false;
       }
     },
-    [applyIncomingReelsList]
+    [applyIncomingReelsList, appendFreshReelsList]
   );
 
-  // Called ONLY after a reel plays completely to the end (`onEnded`): swap/append fresh unseen reels smoothly
+  // Called ONLY after a reel plays completely to the end (`onEnded`)
   const handleReelCompleted = useCallback(
     (completedReelId: string, isLastInBatch: boolean) => {
       markReelSeen(completedReelId);
@@ -975,43 +1085,30 @@ export default function App() {
           const unseen = buffered.reels.filter((r) => r.id !== completedReelId);
           pendingFreshReelsRef.current = null;
           if (unseen.length > 0) {
-            applyIncomingReelsList(unseen, buffered.meta);
+            appendFreshReelsList(unseen, buffered.meta);
           }
         }
-        void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
-        return;
-      }
-
-      // Still have pre-buffered reels ahead: quietly prefetch the next fresh batch in the background
-      if (!buffered) {
-        void fetchFreshReelsTick({ forceRefresh: true, bufferOnly: true });
+        void fetchFreshReelsTick({ appendOnly: true });
       }
     },
-    [markReelSeen, applyIncomingReelsList, fetchFreshReelsTick]
+    [markReelSeen, appendFreshReelsList, fetchFreshReelsTick]
   );
 
-  // Refresh fresh reels on launch, resume, and run a 1-second background refresh strictly while inside Reels
+  // Load initial reels once and refresh when returning to the app ONLY if NOT actively watching Reels
   useEffect(() => {
     reelsSessionSeedRef.current = Date.now();
-    void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
-
-    const activeReelsInterval =
-      activeSection === 'reels'
-        ? window.setInterval(() => {
-            if (document.visibilityState === 'hidden') return;
-            reelsSessionSeedRef.current = Date.now();
-            void fetchFreshReelsTick({
-              forceRotate: false,
-              forceRefresh: true,
-              bufferOnly: true,
-            });
-          }, 1_000)
-        : null;
+    if (externalFeedsReelsLenRef.current === 0) {
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
+    }
 
     const handleInstantReturnRefresh = () => {
       if (document.visibilityState === 'hidden') return;
+      // Never interrupt or jump back when the user resumes onto an active Reel
+      if (activeSectionRef.current === 'reels' && externalFeedsReelsLenRef.current > 0) {
+        return;
+      }
       reelsSessionSeedRef.current = Date.now();
-      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
     };
 
     document.addEventListener('visibilitychange', handleInstantReturnRefresh);
@@ -1019,25 +1116,31 @@ export default function App() {
     window.addEventListener('pageshow', handleInstantReturnRefresh);
 
     return () => {
-      if (activeReelsInterval !== null) {
-        window.clearInterval(activeReelsInterval);
-      }
       document.removeEventListener('visibilitychange', handleInstantReturnRefresh);
       window.removeEventListener('focus', handleInstantReturnRefresh);
       window.removeEventListener('pageshow', handleInstantReturnRefresh);
     };
-  }, [activeSection, fetchFreshReelsTick]);
+  }, [fetchFreshReelsTick]);
 
-  // Immediately load fresh unseen reels whenever navigating back-and-forth into Reels / Feed / Media
+  // Apply staged reels cleanly ONCE when entering Reels (no mid-playback reset), or hydrate when empty
   useEffect(() => {
-    if (activeSection === 'reels' || activeSection === 'feed' || activeSection === 'media') {
-      reelsSessionSeedRef.current = Date.now();
+    if (activeSection === 'reels') {
       if (pendingFreshReelsRef.current && pendingFreshReelsRef.current.reels.length > 0) {
         const staged = pendingFreshReelsRef.current;
         pendingFreshReelsRef.current = null;
         applyIncomingReelsList(staged.reels, staged.meta);
+      } else if (externalFeedsReelsLenRef.current === 0) {
+        reelsSessionSeedRef.current = Date.now();
+        void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
       }
-      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
+      return;
+    }
+
+    if (activeSection === 'feed' || activeSection === 'media') {
+      if (externalFeedsReelsLenRef.current === 0) {
+        reelsSessionSeedRef.current = Date.now();
+        void fetchFreshReelsTick({ forceRotate: false, forceRefresh: false });
+      }
     }
   }, [activeSection, applyIncomingReelsList, fetchFreshReelsTick]);
 
@@ -1355,10 +1458,39 @@ export default function App() {
         for (const s of incoming) {
           if (!isStoryActive24h(s, now)) continue;
           const existing = byId.get(s.id);
-          byId.set(s.id, existing ? { ...existing, ...s } : s);
+          if (!existing) {
+            byId.set(s.id, s);
+          } else {
+            const commentMap = new Map<
+              string,
+              { id: string; author: string; text: string; time: string }
+            >();
+            for (const c of [...(existing.comments || []), ...(s.comments || [])]) {
+              const key = c.id || `${c.author.toLowerCase()}::${c.text.toLowerCase()}`;
+              if (!commentMap.has(key)) commentMap.set(key, c);
+            }
+            byId.set(s.id, {
+              ...existing,
+              ...s,
+              mediaImage: s.mediaImage || existing.mediaImage,
+              likes: Math.max(s.likes ?? 0, existing.likes ?? 0),
+              likedByMe:
+                typeof s.likedByMe === 'boolean' ? s.likedByMe : existing.likedByMe,
+              views: Math.max(s.views ?? 1, existing.views ?? 1),
+              boostScore: Math.max(s.boostScore ?? 0, existing.boostScore ?? 0),
+              isBoosted: Boolean(s.isBoosted || existing.isBoosted),
+              comments: Array.from(commentMap.values()).slice(-100),
+            });
+          }
         }
         return Array.from(byId.values())
-          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          .sort((a, b) => {
+            const boostFlagDiff = (b.isBoosted ? 1 : 0) - (a.isBoosted ? 1 : 0);
+            if (boostFlagDiff !== 0) return boostFlagDiff;
+            const boostScoreDiff = (b.boostScore || 0) - (a.boostScore || 0);
+            if (boostScoreDiff !== 0) return boostScoreDiff;
+            return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+          })
           .slice(0, 200);
       });
     },
@@ -2043,6 +2175,33 @@ export default function App() {
     void refreshFeedFresh(true);
   };
 
+  const handleStoryBoosted = (updatedStory: ChefStory) => {
+    setRawStories((prev) => {
+      const exists = prev.some((s) => s.id === updatedStory.id);
+      const next = exists
+        ? prev.map((s) =>
+            s.id === updatedStory.id
+              ? { ...s, ...updatedStory, likedByMe: s.likedByMe }
+              : s
+          )
+        : [updatedStory, ...prev];
+      return next.sort((a, b) => {
+        const boostFlagDiff = (b.isBoosted ? 1 : 0) - (a.isBoosted ? 1 : 0);
+        if (boostFlagDiff !== 0) return boostFlagDiff;
+        const boostScoreDiff = (b.boostScore || 0) - (a.boostScore || 0);
+        if (boostScoreDiff !== 0) return boostScoreDiff;
+        return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+      });
+    });
+    void updateStoryEngagementInFirestore(updatedStory, { includeBoostFields: true }).catch(
+      () => {}
+    );
+  };
+
+  const handleBulkStoriesBoosted = () => {
+    void fetchSharedStories();
+  };
+
   const handleFollowersBoosted = (updatedChefs: Chef[]) => {
     if (updatedChefs.length === 0) return;
     const byId = new Map(updatedChefs.map((c) => [c.id, c]));
@@ -2160,6 +2319,8 @@ export default function App() {
             }}
             onPostBoosted={handlePostBoosted}
             onBulkBoosted={handleBulkBoosted}
+            onStoryBoosted={handleStoryBoosted}
+            onBulkStoriesBoosted={handleBulkStoriesBoosted}
             onFollowersBoosted={handleFollowersBoosted}
             onBackToApp={() => navigateAdminRoute(false)}
           />
@@ -2351,6 +2512,116 @@ export default function App() {
     void deleteStoryFromFirestore(storyId).catch(() => {});
   };
 
+  const handleToggleLikeStory = async (storyId: string) => {
+    const existingStory = stories.find((s) => s.id === storyId);
+    if (!existingStory) return;
+    const nextLiked = !existingStory.likedByMe;
+    const nextLikes = Math.max(0, (existingStory.likes ?? 0) + (nextLiked ? 1 : -1));
+    const optimisticStory: ChefStory = {
+      ...existingStory,
+      likedByMe: nextLiked,
+      likes: nextLikes,
+    };
+
+    setRawStories((prev) =>
+      prev.map((s) => (s.id === storyId ? optimisticStory : s))
+    );
+
+    let syncedStory = optimisticStory;
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ action: 'like' }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { story?: ChefStory };
+          if (data.story) {
+            syncedStory = data.story;
+            setRawStories((prev) =>
+              prev.map((s) => (s.id === storyId ? { ...s, ...data.story } : s))
+            );
+          }
+        }
+      } catch {
+        // optimistic UI stays
+      }
+    }
+
+    void updateStoryEngagementInFirestore(syncedStory, {
+      likedByMeOverride: syncedStory.likedByMe,
+    }).catch(() => {});
+  };
+
+  const handleAddStoryComment = async (storyId: string, text: string) => {
+    const cleanText = text.trim().slice(0, 400);
+    if (!cleanText) return;
+    const existingStory = stories.find((s) => s.id === storyId);
+    if (!existingStory) return;
+
+    const optimisticComment = {
+      id: `sc-local-${Date.now()}`,
+      author: currentChef.name,
+      text: cleanText,
+      time: 'Just now',
+    };
+    const optimisticStory: ChefStory = {
+      ...existingStory,
+      comments: [...(existingStory.comments || []), optimisticComment],
+    };
+
+    setRawStories((prev) =>
+      prev.map((s) => (s.id === storyId ? optimisticStory : s))
+    );
+
+    let syncedStory = optimisticStory;
+    if (authToken) {
+      try {
+        const res = await fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ action: 'comment', text: cleanText }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { story?: ChefStory };
+          if (data.story) {
+            syncedStory = data.story;
+            setRawStories((prev) =>
+              prev.map((s) => (s.id === storyId ? { ...s, ...data.story } : s))
+            );
+          }
+        }
+      } catch {
+        // optimistic comment stays
+      }
+    }
+
+    void updateStoryEngagementInFirestore(syncedStory).catch(() => {});
+  };
+
+  const handleViewStory = (storyId: string) => {
+    setRawStories((prev) =>
+      prev.map((s) => (s.id === storyId ? { ...s, views: (s.views ?? 1) + 1 } : s))
+    );
+    if (authToken) {
+      void fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ action: 'view' }),
+      }).catch(() => {});
+    }
+  };
+
   const syncPostMutation = async (postId: string, body: Record<string, unknown>) => {
     if (!authToken) return;
     try {
@@ -2514,7 +2785,11 @@ export default function App() {
     void markNotificationsRead([notif.id]);
     dismissToast(notif.id);
     setNotificationsOpen(false);
-    if (notif.type === 'message' && notif.targetId) {
+    if (notif.type === 'profile') {
+      setSelectedChefId(currentChef.id);
+      setActiveSection('chefs');
+      setShowSecondLoginBoostModal(true);
+    } else if (notif.type === 'message' && notif.targetId) {
       setChatChefId(notif.targetId);
       setSelectedChefId(null);
       setActiveSection('messages');
@@ -2751,7 +3026,7 @@ export default function App() {
   // handleToggleChefVerified is declared above the standalone /admin route gate
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-hidden">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       <PublicHeader
         currentChef={currentChefWithPresence}
         activeSection={activeSection}
@@ -2823,6 +3098,9 @@ export default function App() {
             onCreatePost={handleCreatePost}
             onCreateStory={handleCreateStory}
             onDeleteStory={handleDeleteStory}
+            onToggleLikeStory={handleToggleLikeStory}
+            onAddStoryComment={handleAddStoryComment}
+            onViewStory={handleViewStory}
             onCreateJobFromPost={handleCreateJob}
             onVotePost={handleVotePost}
             onToggleLikePost={handleToggleLikePost}
@@ -2841,15 +3119,17 @@ export default function App() {
             reels={externalFeeds.reels || []}
             reelsMeta={externalFeeds.meta.reels}
             isSyncing={syncingExternalKind === 'reels'}
+            refreshSignal={reelsRefreshSignal}
             onSyncReels={() => {
               reelsSessionSeedRef.current = Date.now();
+              setReelsRefreshSignal((s) => s + 1);
               void fetchFreshReelsTick({ forceRotate: true, forceRefresh: true });
             }}
-            onCloseReels={() => handleNavigate('feed')}
-            onUserReelAction={() => {
+            onNeedMoreReels={() => {
               reelsSessionSeedRef.current = Date.now();
-              void fetchFreshReelsTick({ forceRotate: false, forceRefresh: true, bufferOnly: true });
+              void fetchFreshReelsTick({ appendOnly: true });
             }}
+            onCloseReels={() => handleNavigate('feed')}
             onMarkReelSeen={markReelSeen}
             onReelCompleted={handleReelCompleted}
             onToggleLikePost={handleToggleLikePost}
@@ -3006,6 +3286,8 @@ export default function App() {
             onSelectChef={handleSelectChefProfile}
             onPostBoosted={handlePostBoosted}
             onBulkBoosted={handleBulkBoosted}
+            onStoryBoosted={handleStoryBoosted}
+            onBulkStoriesBoosted={handleBulkStoriesBoosted}
             onFollowersBoosted={handleFollowersBoosted}
           />
         )}

@@ -9,6 +9,13 @@ export type NavSection =
   | 'messages'
   | 'admin';
 
+export interface ChefStoryComment {
+  id: string;
+  author: string;
+  text: string;
+  time: string;
+}
+
 export interface ChefStory {
   id: string;
   chefId: string;
@@ -22,6 +29,13 @@ export interface ChefStory {
   timeAgo: string;
   createdAtMs?: number;
   expiresAtMs?: number;
+  likes?: number;
+  likedByMe?: boolean;
+  likedByIds?: string[];
+  views?: number;
+  boostScore?: number;
+  isBoosted?: boolean;
+  comments?: ChefStoryComment[];
 }
 
 export type PostCategory =
@@ -240,7 +254,7 @@ export interface ChefsPageResponse {
   limit: number;
   hasMore: boolean;
 }
-export type ChefNotificationType = 'message' | 'friend' | 'post' | 'comment' | 'like';
+export type ChefNotificationType = 'message' | 'friend' | 'post' | 'comment' | 'like' | 'profile';
 
 export interface ChefNotification {
   id: string;

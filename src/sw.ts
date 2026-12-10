@@ -66,12 +66,12 @@ cleanupOutdatedCaches();
 const manifestEntries = self.__WB_MANIFEST || [];
 precacheAndRoute(manifestEntries);
 
-// SPA navigation fallback (exclude /api/* routes)
+// SPA navigation fallback (exclude /api/* routes) — always bypass HTTP cache so installed PWAs receive fresh deploys immediately
 registerRoute(
   new NavigationRoute(
     async ({ request }) => {
       try {
-        return await fetch(request);
+        return await fetch(request.url, { cache: 'no-store', credentials: 'same-origin' });
       } catch {
         const cached = await caches.match('/index.html');
         return cached || Response.error();
@@ -100,8 +100,31 @@ sw.addEventListener('install', () => {
   void sw.skipWaiting();
 });
 
+sw.addEventListener('message', (event: { data?: { type?: string } }) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    void sw.skipWaiting();
+  }
+});
+
 sw.addEventListener('activate', (event: { waitUntil: (p: Promise<unknown>) => void }) => {
-  event.waitUntil(sw.clients.claim());
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.map((key) => {
+          if (key === 'chefsbook-fonts-cache' || key.startsWith('workbox-precache')) {
+            return Promise.resolve(true);
+          }
+          return caches.delete(key);
+        })
+      );
+      await sw.clients.claim();
+      const allClients = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of allClients) {
+        client.postMessage({ type: 'CHEFSBOOK_SW_UPDATED' });
+      }
+    })()
+  );
 });
 
 // Deliver real lock-screen & background OS notifications even when app is closed

@@ -1,8 +1,12 @@
 import 'dotenv/config';
+import dns from 'dns';
 import fs from 'fs';
+import net from 'net';
+import path from 'path';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from '../src/types.ts';
+import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import {
   authenticateWithFirebaseGoogle,
   boostChefFollowersInDb,
@@ -60,6 +64,7 @@ import {
   getNotificationsForChef,
   markNotificationsReadInDb,
   markThreadReadInDb,
+  notifyIncompleteProfilesUnder30Pct,
   pushChefNotification,
   sendDirectMessageInDb,
 } from './notificationsStore.ts';
@@ -88,9 +93,13 @@ import {
 } from './scaleEngine.ts';
 import {
   addChefStoryInDb,
+  adminBoostChefStoryInDb,
+  adminBulkBoostChefStoriesInDb,
   deleteChefStoryInDb,
   getActiveChefStories,
   mergeCloudStoriesIntoDb,
+  mutateChefStoryInDb,
+  queryAllStoriesForAdmin,
 } from './storiesStore.ts';
 
 const SYNC_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
@@ -870,6 +879,199 @@ export function createApiApp(): express.Express {
     }
   );
 
+  const SERVER_BOOT_MS = Date.now();
+  let cachedVersionCheckMs = 0;
+  let cachedVersionToken = `v-${SERVER_BOOT_MS}`;
+  const getAppDeployVersion = (): string => {
+    const now = Date.now();
+    if (now - cachedVersionCheckMs < 3000) return cachedVersionToken;
+    cachedVersionCheckMs = now;
+    try {
+      const distIndex = path.resolve(process.cwd(), 'dist', 'index.html');
+      if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndex)) {
+        const stat = fs.statSync(distIndex);
+        cachedVersionToken = `prod-${Math.floor(stat.mtimeMs)}-${stat.size}`;
+        return cachedVersionToken;
+      }
+      const keyFiles = [
+        path.resolve(process.cwd(), 'src', 'App.tsx'),
+        path.resolve(process.cwd(), 'src', 'components', 'FeedView.tsx'),
+        path.resolve(process.cwd(), 'src', 'components', 'ReelsView.tsx'),
+        path.resolve(process.cwd(), 'index.html'),
+      ];
+      let latestMtime = SERVER_BOOT_MS;
+      for (const f of keyFiles) {
+        if (fs.existsSync(f)) {
+          const m = Math.floor(fs.statSync(f).mtimeMs);
+          if (m > latestMtime) latestMtime = m;
+        }
+      }
+      cachedVersionToken = `dev-${SERVER_BOOT_MS}-${latestMtime}`;
+    } catch {
+      cachedVersionToken = `v-${SERVER_BOOT_MS}`;
+    }
+    return cachedVersionToken;
+  };
+
+  // Deployment version check (no-store) so installed PWAs and shortcuts auto-update on open
+  app.get('/api/app-version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      version: getAppDeployVersion(),
+      timestamp: Date.now(),
+    });
+  });
+
+  // SSRF-hardened HD image proxy so client canvas upscaling works cleanly on Gmail & external crawled images
+  const hdMediaProxyCache = new Map<
+    string,
+    { buf: Buffer; contentType: string; cachedAtMs: number }
+  >();
+  const HD_PROXY_TTL_MS = 30 * 60 * 1000;
+  const HD_PROXY_MAX_BYTES = 8 * 1024 * 1024;
+  const HD_PROXY_MAX_ITEMS = 140;
+
+  const isPrivateOrReservedIp = (ipRaw: string): boolean => {
+    const ip = ipRaw.replace(/^::ffff:/i, '').trim().toLowerCase();
+    const ipVer = net.isIP(ip);
+    if (ipVer === 4) {
+      const parts = ip.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (ipVer === 6) {
+      if (ip === '::1' || ip === '::') return true;
+      if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80')) return true;
+      return false;
+    }
+    return true;
+  };
+
+  const validateSafeRemoteImageUrl = async (raw: string): Promise<URL | null> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateOrReservedIp(host) ? null : parsed;
+    }
+    try {
+      const resolved = await dns.promises.lookup(host, { all: true });
+      if (!Array.isArray(resolved) || resolved.length === 0) return null;
+      if (resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/media/hd', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1500) {
+      res.status(400).json({ error: 'Valid image URL is required.' });
+      return;
+    }
+
+    const upgradedUrl = upgradeImageUrlToHd(rawUrl);
+    const safeUrl = await validateSafeRemoteImageUrl(upgradedUrl);
+    if (!safeUrl) {
+      res.status(403).json({ error: 'Remote image host is not permitted.' });
+      return;
+    }
+
+    const cacheKey = safeUrl.href;
+    const cached = hdMediaProxyCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAtMs < HD_PROXY_TTL_MS) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(cached.buf);
+      return;
+    }
+
+    try {
+      const upstream = await fetch(safeUrl.href, {
+        headers: {
+          'User-Agent': 'ChefsbookMediaHD/1.0 (+https://chefsbook.app)',
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(7500),
+      });
+
+      if (!upstream.ok) {
+        res.status(502).json({ error: `Upstream image returned ${upstream.status}.` });
+        return;
+      }
+
+      if (upstream.url && upstream.url !== safeUrl.href) {
+        const finalSafe = await validateSafeRemoteImageUrl(upstream.url);
+        if (!finalSafe) {
+          res.status(403).json({ error: 'Redirect target is not permitted.' });
+          return;
+        }
+      }
+
+      const rawCt = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const allowedCt = new Set([
+        'image/jpeg',
+        'image/jpg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+      ]);
+      if (!allowedCt.has(rawCt)) {
+        res.status(415).json({ error: 'Unsupported remote media content type.' });
+        return;
+      }
+
+      const contentLength = Number(upstream.headers.get('content-length') || '0');
+      if (contentLength > HD_PROXY_MAX_BYTES) {
+        res.status(413).json({ error: 'Remote image exceeds size limit.' });
+        return;
+      }
+
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      if (buf.length === 0 || buf.length > HD_PROXY_MAX_BYTES) {
+        res.status(413).json({ error: 'Remote image is empty or exceeds size limit.' });
+        return;
+      }
+
+      if (hdMediaProxyCache.size >= HD_PROXY_MAX_ITEMS) {
+        const oldestKey = hdMediaProxyCache.keys().next().value;
+        if (oldestKey) hdMediaProxyCache.delete(oldestKey);
+      }
+      hdMediaProxyCache.set(cacheKey, { buf, contentType: rawCt, cachedAtMs: Date.now() });
+
+      res.setHeader('Content-Type', rawCt);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(buf);
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch remote image.' });
+    }
+  });
+
   // Auth: Non-secret SMTP status check
   app.get('/api/auth/smtp-status', (_req, res) => {
     res.json(getSmtpDiagnostics());
@@ -932,6 +1134,7 @@ export function createApiApp(): express.Express {
       return;
     }
     setSessionCookie(res, result.token, result.remembered);
+    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
     res.json({
       token: result.token,
       chef: result.chef,
@@ -1398,6 +1601,7 @@ export function createApiApp(): express.Express {
         if (merged) mergedCount++;
       }
     }
+    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
     res.json({ mergedCount, registeredCount: getRegisteredChefCount() });
   });
 
@@ -1746,7 +1950,7 @@ export function createApiApp(): express.Express {
     }
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
-      stories: getActiveChefStories(),
+      stories: getActiveChefStories(Date.now(), chef.id),
       serverNowMs: Date.now(),
     });
   });
@@ -1822,7 +2026,7 @@ export function createApiApp(): express.Express {
 
     res.status(201).json({
       story,
-      stories: getActiveChefStories(),
+      stories: getActiveChefStories(Date.now(), chef.id),
       serverNowMs: Date.now(),
     });
   });
@@ -1834,8 +2038,77 @@ export function createApiApp(): express.Express {
       return;
     }
     const list = Array.isArray(req.body?.stories) ? req.body.stories : [];
-    const stories = mergeCloudStoriesIntoDb(list);
+    const stories = mergeCloudStoriesIntoDb(list, chef.id);
     res.json({ stories, serverNowMs: Date.now() });
+  });
+
+  app.patch('/api/stories/:id', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to interact with stories.' });
+      return;
+    }
+    const storyId = cleanText(req.params.id, 120);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const actionType = body.action;
+
+    let result: ReturnType<typeof mutateChefStoryInDb>;
+    if (actionType === 'like') {
+      result = mutateChefStoryInDb(storyId, chef, { type: 'like' });
+    } else if (actionType === 'view') {
+      result = mutateChefStoryInDb(storyId, chef, { type: 'view' });
+    } else if (actionType === 'comment') {
+      const text = cleanText(body.text, 400);
+      if (!text) {
+        res.status(400).json({ error: 'Comment text is required.' });
+        return;
+      }
+      result = mutateChefStoryInDb(storyId, chef, { type: 'comment', text });
+    } else {
+      res.status(400).json({ error: 'Unsupported story action.' });
+      return;
+    }
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const updatedStory = result.story;
+    if (updatedStory.chefId && updatedStory.chefId !== chef.id) {
+      const storyAuthor = findChefById(updatedStory.chefId);
+      if (actionType === 'like' && result.likedNow) {
+        pushChefNotification({
+          recipientIds: [updatedStory.chefId],
+          recipientEmails: storyAuthor?.email ? [storyAuthor.email] : undefined,
+          type: 'like',
+          actorId: chef.id,
+          actorEmail: chef.email,
+          actorName: chef.name,
+          actorAvatar: chef.avatar || '',
+          title: `${chef.name} liked your story`,
+          body: updatedStory.title,
+          targetSection: 'feed',
+          targetId: updatedStory.id,
+        });
+      } else if (actionType === 'comment') {
+        pushChefNotification({
+          recipientIds: [updatedStory.chefId],
+          recipientEmails: storyAuthor?.email ? [storyAuthor.email] : undefined,
+          type: 'comment',
+          actorId: chef.id,
+          actorEmail: chef.email,
+          actorName: chef.name,
+          actorAvatar: chef.avatar || '',
+          title: `${chef.name} commented on your story`,
+          body: cleanText(body.text, 140),
+          targetSection: 'feed',
+          targetId: updatedStory.id,
+        });
+      }
+    }
+
+    res.json({ story: updatedStory, serverNowMs: Date.now() });
   });
 
   app.delete('/api/stories/:id', (req, res) => {
@@ -1854,7 +2127,7 @@ export function createApiApp(): express.Express {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    res.json({ ok: true, stories: getActiveChefStories(), serverNowMs: Date.now() });
+    res.json({ ok: true, stories: getActiveChefStories(Date.now(), chef?.id), serverNowMs: Date.now() });
   });
 
   // Scale Topology & Routing Diagnostics
@@ -2005,6 +2278,32 @@ export function createApiApp(): express.Express {
     res.json(result);
   });
 
+  // Admin Campaign: Send direct message + notification exclusively to chefs under 30% profile completeness
+  app.post('/api/admin/chefs/notify-incomplete', async (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const minThresholdPct =
+      typeof body.minThresholdPct === 'number' && body.minThresholdPct > 0 && body.minThresholdPct <= 100
+        ? Math.round(body.minThresholdPct)
+        : 30;
+    const customMessage =
+      typeof body.customMessage === 'string' ? body.customMessage.trim().slice(0, 800) : '';
+    const resendToAll = Boolean(body.resendToAll);
+    const senderChef = findChefById(cleanText(body.senderChefId, 128));
+
+    const summary = await notifyIncompleteProfilesUnder30Pct({
+      senderChef,
+      minThresholdPct,
+      customMessage: customMessage || undefined,
+      resendToAll,
+    });
+    res.json({ ok: true, ...summary });
+  });
+
   // Admin Boost & Algorithm Management (Likes, Views, Comments & Ranking Weight for ALL Posts & Reels)
   app.get('/api/admin/posts', (req, res) => {
     const admin = extractAdminSession(req);
@@ -2089,6 +2388,72 @@ export function createApiApp(): express.Express {
     res.json({ post: updated });
   });
 
+  // Admin 24-Hour Stories / Status Boost Console (Likes, Views, Custom Comments & Priority Boost)
+  app.get('/api/admin/stories', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
+    const result = queryAllStoriesForAdmin({ q });
+    res.json({ ...result, adminEmail: admin.email });
+  });
+
+  app.post('/api/admin/stories/boost-all', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = adminBulkBoostChefStoriesInDb({
+      q: typeof body.q === 'string' ? body.q.slice(0, 80) : undefined,
+      addLikes: typeof body.addLikes === 'number' ? body.addLikes : undefined,
+      addViews: typeof body.addViews === 'number' ? body.addViews : undefined,
+      addBoostScore: typeof body.addBoostScore === 'number' ? body.addBoostScore : undefined,
+      isBoosted: typeof body.isBoosted === 'boolean' ? body.isBoosted : undefined,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/admin/stories/:id/boost', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const storyId = cleanText(req.params.id, 120);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawComment =
+      body.addComment && typeof body.addComment === 'object'
+        ? (body.addComment as { author?: unknown; text?: unknown })
+        : null;
+    const commentText =
+      rawComment && typeof rawComment.text === 'string' ? rawComment.text.trim().slice(0, 400) : '';
+    const commentAuthor =
+      rawComment && typeof rawComment.author === 'string' && rawComment.author.trim()
+        ? rawComment.author.trim().slice(0, 80)
+        : 'Supritam Basu';
+
+    const updated = adminBoostChefStoryInDb(storyId, {
+      addLikes: typeof body.addLikes === 'number' ? body.addLikes : undefined,
+      setLikes: typeof body.setLikes === 'number' ? body.setLikes : undefined,
+      addViews: typeof body.addViews === 'number' ? body.addViews : undefined,
+      setViews: typeof body.setViews === 'number' ? body.setViews : undefined,
+      boostScore: typeof body.boostScore === 'number' ? body.boostScore : undefined,
+      addBoostScore: typeof body.addBoostScore === 'number' ? body.addBoostScore : undefined,
+      isBoosted: typeof body.isBoosted === 'boolean' ? body.isBoosted : undefined,
+      addComment: commentText ? { author: commentAuthor, text: commentText } : undefined,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Story not found or already expired.' });
+      return;
+    }
+    res.json({ story: updated });
+  });
+
   // External Content Feeds: Live 14-Source Social Feeds (LinkedIn/IG/FB/Reddit), Instagram Chef Reels, 250+ Chef Videos, 150+ Photos, 150 Allrecipes Recipes, 146 Chefest Books
   app.get('/api/feeds/external', async (_req, res) => {
     const current = getExternalFeeds();
@@ -2123,25 +2488,24 @@ export function createApiApp(): express.Express {
       : [];
     const rawSeed = Number(req.query.seed);
     const seed = Number.isFinite(rawSeed) ? rawSeed : Math.floor(Date.now() / 1000);
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? Math.min(40, Math.max(8, Math.floor(rawLimit))) : 24;
 
     const current = getExternalFeeds();
     if ((current.reels?.length || 0) < 6) {
       await syncReelsFeed({ quickBatch: true });
-    } else if (forceRefresh) {
-      // Trigger fast background batch refresh so response stays ultra-snappy for 1-second streaming
-      syncReelsFeed({ quickBatch: true }).catch(() => {});
     }
 
     const stream = getFreshReelsStream({
       excludeIds,
       seed,
+      limit,
       forceBackgroundRefresh: forceRefresh,
     });
-    res.json({
+    sendCompressedJson(req, res, {
       reels: stream.reels,
       meta: stream.meta,
       freshAvailable: stream.freshAvailable,
-      autoRefreshSeconds: 1,
     });
   });
 
@@ -2291,10 +2655,10 @@ export function startBackgroundSyncSchedulers() {
     console.error('Initial live jobs sync failed:', err);
   });
 
-  // Continuous 15-second live Instagram chef reel refresher so fresh reels stream continuously
+  // Periodic 3-minute live Instagram chef reel refresher (calm background sync without saturating active video playback)
   setInterval(() => {
     syncReelsFeed({ quickBatch: true }).catch(() => {});
-  }, 15 * 1000);
+  }, 3 * 60 * 1000);
 
   // Continuous 60-second live social feed refresher (Reddit, LinkedIn, Instagram, Facebook) so new posts appear live
   setInterval(() => {
@@ -2311,4 +2675,9 @@ export function startBackgroundSyncSchedulers() {
       console.error('Scheduled 10-minute live jobs sync failed:', err);
     });
   }, SYNC_INTERVAL_MS);
+
+  // Automatic one-time idempotent profile boost reminder for registered chefs under 30% completion
+  setTimeout(() => {
+    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
+  }, 4000);
 }

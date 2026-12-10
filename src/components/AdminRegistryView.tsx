@@ -22,7 +22,12 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { Chef, CommunityGroup, CommunityPost, CulinaryJob } from '../types';
+import { Chef, ChefStory, CommunityGroup, CommunityPost, CulinaryJob } from '../types';
+import { formatStoryTimeRemaining } from '../utils/presence';
+import {
+  computeChefProfileCompleteness,
+  PROFILE_MINIMUM_COMPLETION_PCT,
+} from '../utils/profileCompleteness';
 import { ResilientImage } from './ResilientImage';
 
 interface AdminRegistryViewProps {
@@ -52,6 +57,8 @@ interface AdminRegistryViewProps {
   onSelectChef: (chef: Chef) => void;
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
+  onStoryBoosted?: (story: ChefStory) => void;
+  onBulkStoriesBoosted?: () => void;
   onFollowersBoosted?: (chefs: Chef[]) => void;
   onBackToApp?: () => void;
 }
@@ -108,11 +115,13 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onSelectChef,
   onPostBoosted,
   onBulkBoosted,
+  onStoryBoosted,
+  onBulkStoriesBoosted,
   onFollowersBoosted,
   onBackToApp,
 }) => {
-  // Active console tab: Boost & Algorithm controls first
-  const [consoleTab, setConsoleTab] = useState<'boost' | 'chefs'>('boost');
+  // Active console tab: Posts/Reels Boost, Stories/Status Boost, or Verified Chefs
+  const [consoleTab, setConsoleTab] = useState<'boost' | 'stories' | 'chefs'>('boost');
 
   // Admin Login & Forgot/Reset Password with Email OTP state
   const [authView, setAuthView] = useState<'login' | 'forgot-email' | 'forgot-reset'>('login');
@@ -144,6 +153,22 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [commentAuthorByPost, setCommentAuthorByPost] = useState<Record<string, string>>({});
   const [commentTextByPost, setCommentTextByPost] = useState<Record<string, string>>({});
   const [boostingChefId, setBoostingChefId] = useState<string | null>(null);
+  const [notifyingIncomplete, setNotifyingIncomplete] = useState(false);
+  const [incompleteOutreachMsg, setIncompleteOutreachMsg] = useState('');
+
+  // 24-Hour Stories / Status Boost state
+  const [storySearch, setStorySearch] = useState('');
+  const [boostStories, setBoostStories] = useState<ChefStory[]>([]);
+  const [storiesLoading, setStoriesLoading] = useState(false);
+  const [boostingStoryId, setBoostingStoryId] = useState<string | null>(null);
+  const [bulkBoostingStories, setBulkBoostingStories] = useState(false);
+  const [bulkStoryLikesAdd, setBulkStoryLikesAdd] = useState(50);
+  const [bulkStoryViewsAdd, setBulkStoryViewsAdd] = useState(500);
+  const [bulkStoryBoostAdd, setBulkStoryBoostAdd] = useState(200);
+  const [bulkStoryFeatured, setBulkStoryFeatured] = useState(true);
+  const [storyCustomLikesById, setStoryCustomLikesById] = useState<Record<string, string>>({});
+  const [storyCommentAuthorById, setStoryCommentAuthorById] = useState<Record<string, string>>({});
+  const [storyCommentTextById, setStoryCommentTextById] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -178,11 +203,121 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     }
   }, [adminToken, boostFilter, boostSearch]);
 
+  const fetchBoostStories = useCallback(async () => {
+    if (!adminToken) return;
+    setStoriesLoading(true);
+    try {
+      const qs = new URLSearchParams({ q: storySearch.trim() });
+      const res = await fetch(`/api/admin/stories?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { stories?: ChefStory[] };
+        if (Array.isArray(data.stories)) {
+          setBoostStories(data.stories);
+        }
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setStoriesLoading(false);
+    }
+  }, [adminToken, storySearch]);
+
   useEffect(() => {
     if (adminToken && consoleTab === 'boost') {
       void fetchBoostPosts();
     }
   }, [adminToken, consoleTab, fetchBoostPosts]);
+
+  useEffect(() => {
+    if (adminToken) {
+      void fetchBoostStories();
+    }
+  }, [adminToken, fetchBoostStories]);
+
+  const handleBoostSingleStory = async (
+    storyId: string,
+    payload: {
+      addLikes?: number;
+      setLikes?: number;
+      addViews?: number;
+      setViews?: number;
+      boostScore?: number;
+      addBoostScore?: number;
+      isBoosted?: boolean;
+      addComment?: { author: string; text: string };
+    },
+    successMsg: string
+  ) => {
+    if (!adminToken) return;
+    setBoostingStoryId(storyId);
+    setBoostNotice('');
+    try {
+      const res = await fetch(`/api/admin/stories/${encodeURIComponent(storyId)}/boost`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok && data.story) {
+        const updatedStory = data.story as ChefStory;
+        setBoostStories((prev) => prev.map((s) => (s.id === updatedStory.id ? updatedStory : s)));
+        onStoryBoosted?.(updatedStory);
+        setBoostNotice(successMsg);
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not apply story boost.');
+      }
+    } catch {
+      setBoostNotice('Network error while boosting story.');
+    } finally {
+      setBoostingStoryId(null);
+    }
+  };
+
+  const handleBulkBoostAllStories = async () => {
+    if (!adminToken) return;
+    setBulkBoostingStories(true);
+    setBoostNotice('');
+    try {
+      const res = await fetch('/api/admin/stories/boost-all', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          q: storySearch.trim(),
+          addLikes: bulkStoryLikesAdd,
+          addViews: bulkStoryViewsAdd,
+          addBoostScore: bulkStoryBoostAdd,
+          isBoosted: bulkStoryFeatured,
+        }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        if (Array.isArray(data.stories)) {
+          setBoostStories(data.stories as ChefStory[]);
+        } else {
+          await fetchBoostStories();
+        }
+        onBulkStoriesBoosted?.();
+        setBoostNotice(
+          `Boosted ${Number(data.updatedCount || boostStories.length).toLocaleString()} active 24h stories across Likes, Views, and Priority.`
+        );
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Bulk story boost failed.');
+      }
+    } catch {
+      setBoostNotice('Network error during bulk story boost.');
+    } finally {
+      setBulkBoostingStories(false);
+    }
+  };
 
   const handleBoostSinglePost = async (
     postId: string,
@@ -288,6 +423,51 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       // ignore transient error
     } finally {
       setBoostingChefId(null);
+    }
+  };
+
+  const handleNotifyIncompleteChefs = async (resendToAll: boolean) => {
+    if (!adminToken) return;
+    setNotifyingIncomplete(true);
+    setBoostNotice('');
+    try {
+      const res = await fetch('/api/admin/chefs/notify-incomplete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
+          customMessage: incompleteOutreachMsg.trim() || undefined,
+          resendToAll,
+        }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        const sentCount = Number(data.notifiedCount || 0);
+        const totalBelow = Number(data.totalBelowThreshold || 0);
+        const skippedAbove = Number(data.skippedAboveThresholdCount || 0);
+        if (sentCount > 0) {
+          setBoostNotice(
+            `Sent direct message + notification to ${sentCount} chef${sentCount === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% profile completion (skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} already >= ${PROFILE_MINIMUM_COMPLETION_PCT}%).`
+          );
+        } else {
+          setBoostNotice(
+            `Found ${totalBelow} chef${totalBelow === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% (already notified earlier; skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} >= ${PROFILE_MINIMUM_COMPLETION_PCT}%). Click "Resend to All <30%" to send another reminder.`
+          );
+        }
+      } else {
+        setBoostNotice(
+          typeof data.error === 'string'
+            ? data.error
+            : 'Could not send profile boost notifications.'
+        );
+      }
+    } catch {
+      setBoostNotice('Network error while notifying incomplete profiles.');
+    } finally {
+      setNotifyingIncomplete(false);
     }
   };
 
@@ -708,14 +888,17 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            disabled={loading || boostLoading}
+            disabled={loading || boostLoading || storiesLoading}
             onClick={() => {
               onRefreshDatabase();
               void fetchBoostPosts();
+              void fetchBoostStories();
             }}
             className="px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading || boostLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loading || boostLoading || storiesLoading ? 'animate-spin' : ''}`}
+            />
             Refresh Console
           </button>
           <button
@@ -777,7 +960,19 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           }`}
         >
           <TrendingUp className="w-4 h-4" />
-          Boost &amp; Feed Algorithm ({boostPosts.length})
+          Boost Posts &amp; Reels ({boostPosts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setConsoleTab('stories')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+            consoleTab === 'stories'
+              ? 'bg-rose-600 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Flame className="w-4 h-4" />
+          Boost Stories &amp; Status ({boostStories.length})
         </button>
         <button
           type="button"
@@ -1193,6 +1388,396 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         </div>
       )}
 
+      {consoleTab === 'stories' && (
+        <div className="space-y-5">
+          {/* Bulk Boost Active 24h Stories Controls */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-rose-600" />
+                  24-Hour Stories &amp; Status Boost Console
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Boost any chef&apos;s 24h story or status with custom likes, views, priority placement, and custom comments from your dashboard.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkBoostingStories || boostStories.length === 0}
+                onClick={handleBulkBoostAllStories}
+                className="px-4 py-2.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                <Sparkles className="w-4 h-4" />
+                {bulkBoostingStories
+                  ? 'Boosting Active Stories...'
+                  : `Boost All Active Stories (${boostStories.length})`}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Likes per story</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={bulkStoryLikesAdd}
+                  onChange={(e) => setBulkStoryLikesAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Views per story</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500000}
+                  value={bulkStoryViewsAdd}
+                  onChange={(e) => setBulkStoryViewsAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Priority Score</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={bulkStoryBoostAdd}
+                  onChange={(e) => setBulkStoryBoostAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="flex items-center gap-2 pt-5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkStoryFeatured}
+                  onChange={(e) => setBulkStoryFeatured(e.target.checked)}
+                  className="w-4 h-4 accent-rose-600"
+                />
+                <span className="text-xs font-medium text-slate-800">Highlight Boosted</span>
+              </label>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-slate-500">
+                Showing active 24-hour stories across all chefs &amp; connections.
+              </p>
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={storySearch}
+                  onChange={(e) => setStorySearch(e.target.value)}
+                  placeholder="Search story by chef name or caption..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+          </div>
+
+          {storiesLoading ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              Loading active 24-hour chef stories &amp; statuses...
+            </div>
+          ) : boostStories.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-1.5">
+              <p className="text-sm font-semibold text-slate-800">No active 24-hour stories right now</p>
+              <p className="text-xs text-slate-500">
+                Whenever any chef posts a 24h story or status from the Feed, it will appear right here for instant boosting, custom likes, and comments.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {boostStories.map((story) => {
+                const busy = boostingStoryId === story.id;
+                const customLikesValue = storyCustomLikesById[story.id] ?? '100';
+                const commentAuthor = storyCommentAuthorById[story.id] ?? 'Supritam Basu';
+                const commentText = storyCommentTextById[story.id] ?? '';
+                const storyComments = story.comments || [];
+
+                return (
+                  <article
+                    key={story.id}
+                    className={`bg-white border rounded-xl p-4 sm:p-5 space-y-4 ${
+                      story.isBoosted
+                        ? 'border-amber-300 ring-1 ring-amber-100'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        {story.mediaImage ? (
+                          <ResilientImage
+                            src={story.mediaImage}
+                            alt={story.title}
+                            className="w-20 h-24 rounded-lg object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <ResilientImage
+                            src={story.chefAvatar}
+                            alt={story.chefName}
+                            className="w-14 h-14 rounded-full object-cover object-top border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {story.chefName}
+                            </span>
+                            {story.isBoosted && (
+                              <span className="px-2 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 rounded inline-flex items-center gap-1">
+                                <Sparkles className="w-3 h-3" />
+                                Boosted Story
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-500">
+                              {story.timeAgo} · {formatStoryTimeRemaining(story)}
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-slate-900">{story.title}</p>
+                          <p className="text-xs text-slate-500">{story.chefWorkplace}</p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 sm:flex sm:items-center gap-2 sm:gap-3 shrink-0 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
+                        <div>
+                          <p className="text-[10px] text-slate-500">Likes</p>
+                          <p className="font-mono text-xs font-semibold text-rose-700 tabular-nums">
+                            {(story.likes ?? 0).toLocaleString()}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Views</p>
+                          <p className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {(story.views ?? 1).toLocaleString()}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Comments</p>
+                          <p className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {storyComments.length}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Boost</p>
+                          <p className="font-mono text-xs font-semibold text-[#C85814] tabular-nums">
+                            {Math.round(story.boostScore ?? 0).toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* One-Click Boost & Custom Like Controls */}
+                    <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSingleStory(
+                            story.id,
+                            { addLikes: 25, addBoostScore: 50, isBoosted: true },
+                            `Added +25 likes & boosted ${story.chefName}'s story`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Heart className="w-3.5 h-3.5" />
+                        +25 Likes
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSingleStory(
+                            story.id,
+                            { addLikes: 150, addBoostScore: 150, isBoosted: true },
+                            `Added +150 likes & boosted ${story.chefName}'s story`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Heart className="w-3.5 h-3.5" />
+                        +150 Likes
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSingleStory(
+                            story.id,
+                            { addViews: 500, addBoostScore: 40 },
+                            `Added +500 views to ${story.chefName}'s story`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-slate-100 text-slate-800 border border-slate-200 hover:bg-slate-200 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        +500 Views
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSingleStory(
+                            story.id,
+                            { isBoosted: !story.isBoosted, addBoostScore: !story.isBoosted ? 200 : 0 },
+                            `${!story.isBoosted ? 'Boosted' : 'Removed boost from'} ${story.chefName}'s story`
+                          )
+                        }
+                        className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                          story.isBoosted
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {story.isBoosted ? 'Boosted ON' : 'Boost Story'}
+                      </button>
+
+                      {/* Custom Likes Amount Input */}
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <input
+                          type="number"
+                          min={0}
+                          max={500000}
+                          value={customLikesValue}
+                          onChange={(e) =>
+                            setStoryCustomLikesById((prev) => ({
+                              ...prev,
+                              [story.id]: e.target.value,
+                            }))
+                          }
+                          aria-label="Custom likes count"
+                          className="w-24 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const amount = Math.max(0, Number(customLikesValue) || 0);
+                            if (amount <= 0) return;
+                            void handleBoostSingleStory(
+                              story.id,
+                              { addLikes: amount, isBoosted: true },
+                              `Added +${amount.toLocaleString()} likes to ${story.chefName}'s story`
+                            );
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-orange-50 text-[#C85814] border border-orange-200 hover:bg-orange-100 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          +Add Likes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const amount = Math.max(0, Number(customLikesValue) || 0);
+                            void handleBoostSingleStory(
+                              story.id,
+                              { setLikes: amount },
+                              `Set likes to ${amount.toLocaleString()} on ${story.chefName}'s story`
+                            );
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          Set Likes
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Add Custom / Boosted Comment to Story */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={commentAuthor}
+                          onChange={(e) =>
+                            setStoryCommentAuthorById((prev) => ({
+                              ...prev,
+                              [story.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Chef Author Name"
+                          className="sm:w-44 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                        <input
+                          type="text"
+                          value={commentText}
+                          onChange={(e) =>
+                            setStoryCommentTextById((prev) => ({
+                              ...prev,
+                              [story.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Add a custom comment on this story..."
+                          className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !commentText.trim()}
+                          onClick={() => {
+                            const text = commentText.trim();
+                            if (!text) return;
+                            setStoryCommentTextById((prev) => ({ ...prev, [story.id]: '' }));
+                            void handleBoostSingleStory(
+                              story.id,
+                              {
+                                addComment: {
+                                  author: commentAuthor.trim() || 'Chefsbook Chef',
+                                  text,
+                                },
+                                addBoostScore: 60,
+                                isBoosted: true,
+                              },
+                              `Added comment on ${story.chefName}'s story`
+                            );
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          Post Comment
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500 inline-flex items-center gap-1 mr-1">
+                          <MessageSquare className="w-3 h-3" />
+                          Quick comments:
+                        </span>
+                        {QUICK_COMMENTS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              setStoryCommentTextById((prev) => ({ ...prev, [story.id]: preset }))
+                            }
+                            className="text-[11px] text-slate-700 bg-white border border-slate-200 hover:border-slate-400 px-2 py-0.5 rounded cursor-pointer"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+
+                      {storyComments.length > 0 && (
+                        <div className="pt-2 border-t border-slate-200 space-y-1 max-h-28 overflow-y-auto">
+                          {storyComments.slice(-5).map((c) => (
+                            <p key={c.id} className="text-[11px] text-slate-700">
+                              <strong className="text-slate-900">{c.author}:</strong> {c.text}{' '}
+                              <span className="text-slate-400">· {c.time}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {consoleTab === 'chefs' && (
         /* Searchable Verified Chefs Data & Follower Boost Table */
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1215,11 +1800,58 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             </div>
           </div>
 
+          {/* Targeted <30% Profile Completion Outreach */}
+          {(() => {
+            const below30Count = filteredChefs.filter(
+              (c) => computeChefProfileCompleteness(c).percentage < PROFILE_MINIMUM_COMPLETION_PCT
+            ).length;
+            return (
+              <div className="px-5 py-4 bg-amber-50/70 border-b border-amber-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-amber-950 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-[#E86F24] shrink-0" />
+                    Profile Visibility Outreach — Only Chefs Under {PROFILE_MINIMUM_COMPLETION_PCT}% ({below30Count} on this page)
+                  </p>
+                  <p className="text-[11px] text-amber-900/80">
+                    Sends both a direct message and a push/in-app notification prompting incomplete profiles (&lt; {PROFILE_MINIMUM_COMPLETION_PCT}%) to update &amp; boost for higher visibility. Chefs &ge; {PROFILE_MINIMUM_COMPLETION_PCT}% are excluded automatically.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    value={incompleteOutreachMsg}
+                    onChange={(e) => setIncompleteOutreachMsg(e.target.value)}
+                    placeholder="Optional custom message (or use default visibility alert)..."
+                    className="px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg sm:w-64"
+                  />
+                  <button
+                    type="button"
+                    disabled={notifyingIncomplete}
+                    onClick={() => void handleNotifyIncompleteChefs(false)}
+                    className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {notifyingIncomplete ? 'Sending...' : 'Notify Unmessaged (<30%)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={notifyingIncomplete}
+                    onClick={() => void handleNotifyIncompleteChefs(true)}
+                    className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    Resend to All (&lt;30%)
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
                   <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
+                  <th className="py-3 px-4 font-semibold">Profile %</th>
                   <th className="py-3 px-4 font-semibold">Phone Number</th>
                   <th className="py-3 px-4 font-semibold">Verified Email</th>
                   <th className="py-3 px-4 font-semibold">Current Workplace</th>
@@ -1249,6 +1881,31 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                           <p className="text-xs text-slate-500">{chef.title}</p>
                         </div>
                       </button>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      {(() => {
+                        const pct = computeChefProfileCompleteness(chef).percentage;
+                        const belowMin = pct < PROFILE_MINIMUM_COMPLETION_PCT;
+                        return (
+                          <div className="flex flex-col gap-1 w-20">
+                            <span
+                              className={`text-xs font-mono font-semibold tabular-nums ${
+                                belowMin ? 'text-rose-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {pct}% {belowMin ? '(<30%)' : ''}
+                            </span>
+                            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  belowMin ? 'bg-rose-500' : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
                       {chef.phone || '—'}

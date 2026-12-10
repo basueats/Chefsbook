@@ -28,6 +28,7 @@ import type {
   MessageThread,
   PostCategory,
 } from './types';
+import { upgradeImageUrlToHd } from './utils/hdImageUrl';
 import { REAL_CHEF_PHOTOS } from './data/realPhotos';
 import {
   ChefE2EEKeyPair,
@@ -172,7 +173,7 @@ export async function signInChefWithGoogle(): Promise<{
       idToken,
       email: result.user.email || '',
       displayName: result.user.displayName || '',
-      photoURL: result.user.photoURL || '',
+      photoURL: upgradeImageUrlToHd(result.user.photoURL || ''),
     };
   } catch (err: unknown) {
     const code =
@@ -220,26 +221,26 @@ function safeBlueprintUrl(raw: string | undefined, fallback = ''): string {
 
 function safeAvatarForFirestore(raw: string | undefined, fallback: string): string {
   const s = (raw || '').trim();
-  if (!s) return fallback;
-  if (s.startsWith('https://') && s.length <= 500) return s;
+  if (!s) return upgradeImageUrlToHd(fallback);
+  if (s.startsWith('https://') && s.length <= 500) return upgradeImageUrlToHd(s);
   if (/^\/api\/[a-zA-Z0-9/_.-]+$/.test(s) && s.length <= 500) return s;
   const compact = s.replace(/\s+/g, '');
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(compact) && compact.length <= 260000) {
     return compact;
   }
-  return fallback;
+  return upgradeImageUrlToHd(fallback);
 }
 
 function safePostMediaForFirestore(raw: string | undefined, fallback = ''): string {
   const s = (raw || '').trim();
-  if (!s) return fallback;
-  if (s.startsWith('https://') && s.length <= 500) return s;
+  if (!s) return upgradeImageUrlToHd(fallback);
+  if (s.startsWith('https://') && s.length <= 500) return upgradeImageUrlToHd(s);
   if (/^\/api\/feed\/media\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
   if (/^\/assets\/aistudio\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s) && s.length <= 450000) {
     return s;
   }
-  return fallback;
+  return upgradeImageUrlToHd(fallback);
 }
 
 function safeVideoUrlForFirestore(raw: string | undefined): string {
@@ -481,7 +482,7 @@ function mapFirestorePublicChef(
   const email = typeof priv?.email === 'string' ? priv.email.trim().toLowerCase() : '';
   const phone = typeof priv?.phone === 'string' ? priv.phone.trim() : '';
   const fallbackName = email ? email.split('@')[0] : 'Chef';
-  const avatarStr = typeof pub?.avatar === 'string' ? pub.avatar.trim() : '';
+  const avatarStr = upgradeImageUrlToHd(typeof pub?.avatar === 'string' ? pub.avatar.trim() : '');
 
   return {
     id: `chef-g-${uid.slice(0, 24)}`,
@@ -1413,7 +1414,14 @@ export async function saveStoryToFirestore(story: ChefStory): Promise<void> {
     mediaImage: safeMediaImage,
     createdAtMs,
     expiresAtMs,
+    likes: 0,
+    views: 1,
+    boostScore: 0,
+    isBoosted: false,
+    likedByUids: [],
+    comments: [],
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
   if (safeVideo) {
     payload.mediaVideo = safeVideo;
@@ -1424,6 +1432,66 @@ export async function saveStoryToFirestore(story: ChefStory): Promise<void> {
     await setDoc(doc(db, 'chefStories', safeStoryId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updateStoryEngagementInFirestore(
+  story: ChefStory,
+  options?: { includeBoostFields?: boolean; likedByMeOverride?: boolean }
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const safeStoryId = story.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safeStoryId) return;
+
+  const storyRef = doc(db, 'chefStories', safeStoryId);
+  const path = `chefStories/${safeStoryId}`;
+
+  try {
+    const existingSnap = await getDoc(storyRef);
+    if (!existingSnap.exists()) return;
+    const existingData = existingSnap.data() as Record<string, unknown>;
+    const existingLikedUids = Array.isArray(existingData.likedByUids)
+      ? existingData.likedByUids.filter((u): u is string => typeof u === 'string' && u.length > 0 && u.length <= 128)
+      : [];
+
+    let nextLikedUids = existingLikedUids;
+    if (typeof options?.likedByMeOverride === 'boolean') {
+      if (options.likedByMeOverride) {
+        nextLikedUids = Array.from(new Set([user.uid, ...existingLikedUids])).slice(0, 200);
+      } else {
+        nextLikedUids = existingLikedUids.filter((u) => u !== user.uid);
+      }
+    }
+
+    const cleanComments = Array.isArray(story.comments)
+      ? story.comments
+          .filter((c) => c && typeof c.text === 'string' && c.text.trim().length > 0)
+          .slice(-50)
+          .map((c, idx) => ({
+            id: (c.id || `sc-${Date.now()}-${idx}`).slice(0, 80),
+            author: (c.author || 'Chef').trim().slice(0, 80) || 'Chef',
+            text: c.text.trim().slice(0, 400),
+            time: (c.time || 'Just now').trim().slice(0, 40) || 'Just now',
+          }))
+      : [];
+
+    const patch: Record<string, unknown> = {
+      likes: Math.max(0, Math.min(5_000_000, Math.round(story.likes ?? 0))),
+      views: Math.max(1, Math.min(50_000_000, Math.round(story.views ?? 1))),
+      likedByUids: nextLikedUids,
+      comments: cleanComments,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (options?.includeBoostFields && isBootstrappedAdminEmail(user.email)) {
+      patch.boostScore = Math.max(0, Math.min(100_000, Math.round(story.boostScore ?? 0)));
+      patch.isBoosted = Boolean(story.isBoosted);
+    }
+
+    await updateDoc(storyRef, patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -1470,6 +1538,38 @@ export function subscribeActiveStoriesFromFirestore(
         const mediaImage = typeof d.mediaImage === 'string' ? d.mediaImage : '';
         const mediaVideo = typeof d.mediaVideo === 'string' && d.mediaVideo ? d.mediaVideo : undefined;
         if (!mediaImage && !mediaVideo) return;
+        const likedByUids = Array.isArray(d.likedByUids)
+          ? d.likedByUids.filter((u): u is string => typeof u === 'string')
+          : [];
+        const comments = Array.isArray(d.comments)
+          ? d.comments
+              .filter(
+                (c): c is { id: string; author: string; text: string; time: string } =>
+                  Boolean(c) &&
+                  typeof c === 'object' &&
+                  typeof (c as Record<string, unknown>).text === 'string'
+              )
+              .map((c, idx) => ({
+                id: String(c.id || `sc-${idx}`),
+                author: String(c.author || 'Chef'),
+                text: String(c.text),
+                time: String(c.time || 'Just now'),
+              }))
+          : [];
+        const likes =
+          typeof d.likes === 'number' && Number.isFinite(d.likes)
+            ? Math.max(0, Math.round(d.likes))
+            : likedByUids.length;
+        const views =
+          typeof d.views === 'number' && Number.isFinite(d.views)
+            ? Math.max(1, Math.round(d.views))
+            : 1;
+        const boostScore =
+          typeof d.boostScore === 'number' && Number.isFinite(d.boostScore)
+            ? Math.max(0, Math.round(d.boostScore))
+            : 0;
+        const isBoosted = Boolean(d.isBoosted || boostScore > 0);
+
         active.push({
           id: String(d.id || docSnap.id),
           chefId: String(d.chefId || `chef-g-${String(d.authorUid || '').slice(0, 24)}`),
@@ -1483,9 +1583,21 @@ export function subscribeActiveStoriesFromFirestore(
           timeAgo: formatRelativeStoryTimeClient(createdAtMs || nowMs, nowMs),
           createdAtMs: createdAtMs || nowMs,
           expiresAtMs,
+          likes,
+          likedByMe: likedByUids.includes(user.uid),
+          views,
+          boostScore,
+          isBoosted,
+          comments,
         });
       });
-      active.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      active.sort((a, b) => {
+        const boostFlagDiff = (b.isBoosted ? 1 : 0) - (a.isBoosted ? 1 : 0);
+        if (boostFlagDiff !== 0) return boostFlagDiff;
+        const boostScoreDiff = (b.boostScore || 0) - (a.boostScore || 0);
+        if (boostScoreDiff !== 0) return boostScoreDiff;
+        return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+      });
       onStories(active);
     },
     (err) => {

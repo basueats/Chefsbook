@@ -149,7 +149,7 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         const res = await fetch(
           `/api/feeds/recipe-detail?url=${encodeURIComponent(post.externalUrl)}`
         );
-        if (res.ok) {
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
           const data = (await res.json()) as { detail?: EmbeddedRecipeDetail };
           if (data.detail) {
             setRecipeDetail(data.detail);
@@ -366,11 +366,12 @@ export const CategoryHubView: React.FC<CategoryHubViewProps> = ({
         )}
       </div>
 
-      {externalMeta.error && (
-        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          {externalMeta.error}
-        </div>
-      )}
+      {externalMeta.error &&
+        !/unexpected token\s*['"]?<|<!doctype|<html/i.test(externalMeta.error) && (
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {externalMeta.error}
+          </div>
+        )}
 
       {displayedItems.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">

@@ -1,5 +1,5 @@
 import fs from 'fs';
-import type { Chef, ChefStory } from '../src/types.ts';
+import type { Chef, ChefStory, ChefStoryComment } from '../src/types.ts';
 import { invalidateReadCache, persistOversizedBase64ImageToDisk } from './scaleEngine.ts';
 import {
   IS_SERVERLESS,
@@ -10,6 +10,77 @@ import {
 
 export const STORY_TTL_MS = 24 * 60 * 60 * 1000; // Strictly 24 hours
 const STORIES_FILE = resolveDataFilePath('chef-stories.json');
+
+interface StoredChefStory extends ChefStory {
+  likes: number;
+  likedByIds: string[];
+  views: number;
+  boostScore: number;
+  isBoosted: boolean;
+  comments: ChefStoryComment[];
+}
+
+function clampInt(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function sanitizeStoryComments(raw: unknown): ChefStoryComment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChefStoryComment[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 80) : '';
+    const author =
+      typeof obj.author === 'string' && obj.author.trim()
+        ? obj.author.trim().slice(0, 80)
+        : 'Chef';
+    const text = typeof obj.text === 'string' ? obj.text.trim().slice(0, 400) : '';
+    const time =
+      typeof obj.time === 'string' && obj.time.trim() ? obj.time.trim().slice(0, 40) : 'Just now';
+    if (!text) continue;
+    const key = id || `${author.toLowerCase()}::${text.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: id || `sc-${Date.now()}-${out.length}`,
+      author,
+      text,
+      time,
+    });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function mergeStoryComments(
+  existing: ChefStoryComment[],
+  incoming: ChefStoryComment[]
+): ChefStoryComment[] {
+  const byKey = new Map<string, ChefStoryComment>();
+  for (const c of [...existing, ...incoming]) {
+    if (!c.text.trim()) continue;
+    const key = c.id || `${c.author.toLowerCase()}::${c.text.toLowerCase()}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, c);
+    }
+  }
+  return Array.from(byKey.values()).slice(-100);
+}
+
+function sanitizeLikedIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) {
+      unique.add(item.trim().slice(0, 128));
+      if (unique.size >= 500) break;
+    }
+  }
+  return Array.from(unique);
+}
 
 function formatRelativeStoryTime(createdAtMs: number, nowMs = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
@@ -24,9 +95,10 @@ function formatRelativeStoryTime(createdAtMs: number, nowMs = Date.now()): strin
 function isActiveStory(story: Partial<ChefStory>, nowMs = Date.now()): story is ChefStory {
   if (!story || typeof story.id !== 'string' || !story.id.trim()) return false;
   if (typeof story.title !== 'string' || !story.title.trim()) return false;
-  const createdMs = typeof story.createdAtMs === 'number' && Number.isFinite(story.createdAtMs)
-    ? story.createdAtMs
-    : 0;
+  const createdMs =
+    typeof story.createdAtMs === 'number' && Number.isFinite(story.createdAtMs)
+      ? story.createdAtMs
+      : 0;
   const expiresMs =
     typeof story.expiresAtMs === 'number' && Number.isFinite(story.expiresAtMs)
       ? story.expiresAtMs
@@ -36,7 +108,91 @@ function isActiveStory(story: Partial<ChefStory>, nowMs = Date.now()): story is 
   return expiresMs > nowMs && (createdMs <= 0 || expiresMs - createdMs <= STORY_TTL_MS + 60_000);
 }
 
-function loadStories(): ChefStory[] {
+function normalizeStoredStory(
+  item: Partial<ChefStory>,
+  nowMs: number,
+  mediaImageOverride?: string
+): StoredChefStory {
+  const createdAtMs =
+    typeof item.createdAtMs === 'number' && item.createdAtMs > 0
+      ? item.createdAtMs
+      : (item.expiresAtMs || nowMs + STORY_TTL_MS) - STORY_TTL_MS;
+  const likedByIds = sanitizeLikedIds(item.likedByIds);
+  const likes = Math.max(
+    likedByIds.length,
+    typeof item.likes === 'number' && Number.isFinite(item.likes) ? clampInt(item.likes, 0, 5_000_000) : 0
+  );
+  const views = Math.max(
+    1,
+    typeof item.views === 'number' && Number.isFinite(item.views) ? clampInt(item.views, 1, 50_000_000) : 1
+  );
+  const boostScore =
+    typeof item.boostScore === 'number' && Number.isFinite(item.boostScore)
+      ? clampInt(item.boostScore, 0, 100_000)
+      : 0;
+  const isBoosted = Boolean(item.isBoosted || boostScore > 0);
+  const comments = sanitizeStoryComments(item.comments);
+
+  return {
+    id: String(item.id || `st-${nowMs}`),
+    chefId: String(item.chefId || ''),
+    authorUid: typeof item.authorUid === 'string' ? item.authorUid : undefined,
+    chefName: String(item.chefName || 'Chef'),
+    chefAvatar: String(item.chefAvatar || ''),
+    chefWorkplace: String(item.chefWorkplace || 'Chefsbook Kitchen'),
+    title: String(item.title || 'Kitchen Moment').trim().slice(0, 180),
+    mediaImage: mediaImageOverride ?? item.mediaImage ?? '',
+    mediaVideo: typeof item.mediaVideo === 'string' && item.mediaVideo.trim() ? item.mediaVideo.trim() : undefined,
+    timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
+    createdAtMs,
+    expiresAtMs: item.expiresAtMs || createdAtMs + STORY_TTL_MS,
+    likes,
+    likedByIds,
+    views,
+    boostScore,
+    isBoosted,
+    comments,
+  };
+}
+
+function toClientStory(story: StoredChefStory, nowMs: number, viewerChefId?: string): ChefStory {
+  const createdAtMs = story.createdAtMs || (story.expiresAtMs ? story.expiresAtMs - STORY_TTL_MS : nowMs);
+  const likedByMe = Boolean(
+    viewerChefId && Array.isArray(story.likedByIds) && story.likedByIds.includes(viewerChefId)
+  );
+  return {
+    id: story.id,
+    chefId: story.chefId,
+    authorUid: story.authorUid,
+    chefName: story.chefName,
+    chefAvatar: story.chefAvatar,
+    chefWorkplace: story.chefWorkplace,
+    title: story.title,
+    mediaImage: story.mediaImage,
+    mediaVideo: story.mediaVideo,
+    timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
+    createdAtMs,
+    expiresAtMs: story.expiresAtMs || createdAtMs + STORY_TTL_MS,
+    likes: story.likes,
+    likedByMe,
+    views: story.views,
+    boostScore: story.boostScore,
+    isBoosted: story.isBoosted,
+    comments: story.comments,
+  };
+}
+
+function sortStoriesForDisplay(list: StoredChefStory[]): StoredChefStory[] {
+  return list.slice().sort((a, b) => {
+    const boostFlagDiff = (b.isBoosted ? 1 : 0) - (a.isBoosted ? 1 : 0);
+    if (boostFlagDiff !== 0) return boostFlagDiff;
+    const boostScoreDiff = (b.boostScore || 0) - (a.boostScore || 0);
+    if (boostScoreDiff !== 0) return boostScoreDiff;
+    return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+  });
+}
+
+function loadStories(): StoredChefStory[] {
   if (!fs.existsSync(STORIES_FILE)) {
     return [];
   }
@@ -46,7 +202,7 @@ function loadStories(): ChefStory[] {
     if (!Array.isArray(parsed)) return [];
     const nowMs = Date.now();
     let changed = false;
-    const active: ChefStory[] = [];
+    const active: StoredChefStory[] = [];
     for (const item of parsed as Partial<ChefStory>[]) {
       if (!isActiveStory(item, nowMs)) {
         changed = true;
@@ -54,17 +210,7 @@ function loadStories(): ChefStory[] {
       }
       const nextImg = persistOversizedBase64ImageToDisk(`story-${item.id}`, item.mediaImage);
       if (nextImg !== item.mediaImage) changed = true;
-      const createdAtMs =
-        typeof item.createdAtMs === 'number' && item.createdAtMs > 0
-          ? item.createdAtMs
-          : item.expiresAtMs! - STORY_TTL_MS;
-      active.push({
-        ...item,
-        mediaImage: nextImg || item.mediaImage || '',
-        createdAtMs,
-        expiresAtMs: item.expiresAtMs || createdAtMs + STORY_TTL_MS,
-        timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
-      });
+      active.push(normalizeStoredStory(item, nowMs, nextImg || item.mediaImage || ''));
     }
     if (changed) {
       safeWriteJsonAtomicSync(STORIES_FILE, active);
@@ -75,7 +221,7 @@ function loadStories(): ChefStory[] {
   }
 }
 
-let storiesDb: ChefStory[] = loadStories();
+let storiesDb: StoredChefStory[] = loadStories();
 let storiesFlushTimer: NodeJS.Timeout | null = null;
 let storiesFlushQueued = false;
 
@@ -107,24 +253,39 @@ function pruneExpiredStoriesNow(nowMs = Date.now()): boolean {
   return storiesDb.length !== before;
 }
 
-export function getActiveChefStories(nowMs = Date.now()): ChefStory[] {
+export function getActiveChefStories(nowMs = Date.now(), viewerChefId?: string): ChefStory[] {
   const pruned = pruneExpiredStoriesNow(nowMs);
   if (pruned) {
     invalidateReadCache();
     scheduleStoriesPersist(false);
   }
-  return storiesDb
-    .slice()
-    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-    .map((s) => {
-      const createdAtMs = s.createdAtMs || (s.expiresAtMs ? s.expiresAtMs - STORY_TTL_MS : nowMs);
-      return {
-        ...s,
-        createdAtMs,
-        expiresAtMs: s.expiresAtMs || createdAtMs + STORY_TTL_MS,
-        timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
-      };
-    });
+  return sortStoriesForDisplay(storiesDb).map((s) => toClientStory(s, nowMs, viewerChefId));
+}
+
+export function queryAllStoriesForAdmin(opts?: { q?: string }): {
+  stories: ChefStory[];
+  total: number;
+} {
+  const nowMs = Date.now();
+  const pruned = pruneExpiredStoriesNow(nowMs);
+  if (pruned) {
+    invalidateReadCache();
+    scheduleStoriesPersist(false);
+  }
+  const q = (opts?.q || '').trim().toLowerCase();
+  const sorted = sortStoriesForDisplay(storiesDb);
+  const filtered = q
+    ? sorted.filter(
+        (s) =>
+          s.chefName.toLowerCase().includes(q) ||
+          s.title.toLowerCase().includes(q) ||
+          s.chefWorkplace.toLowerCase().includes(q)
+      )
+    : sorted;
+  return {
+    stories: filtered.map((s) => toClientStory(s, nowMs)),
+    total: filtered.length,
+  };
 }
 
 export function addChefStoryInDb(params: {
@@ -161,7 +322,7 @@ export function addChefStoryInDb(params: {
       ? params.mediaVideo.trim()
       : undefined;
 
-  const newStory: ChefStory = {
+  const newStory: StoredChefStory = {
     id: safeId,
     chefId: params.chef.id,
     authorUid: params.chef.firebaseUid,
@@ -176,12 +337,194 @@ export function addChefStoryInDb(params: {
     timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
     createdAtMs,
     expiresAtMs,
+    likes: 0,
+    likedByIds: [],
+    views: 1,
+    boostScore: 0,
+    isBoosted: false,
+    comments: [],
   };
 
   storiesDb = [newStory, ...storiesDb.filter((s) => s.id !== newStory.id)].slice(0, 400);
   invalidateReadCache();
   scheduleStoriesPersist(true);
-  return newStory;
+  return toClientStory(newStory, nowMs, params.chef.id);
+}
+
+export function mutateChefStoryInDb(
+  storyId: string,
+  viewerChef: Chef,
+  action: { type: 'like' } | { type: 'view' } | { type: 'comment'; text: string }
+):
+  | { ok: true; story: ChefStory; likedNow?: boolean }
+  | { ok: false; status: number; error: string } {
+  const nowMs = Date.now();
+  pruneExpiredStoriesNow(nowMs);
+  const cleanId = storyId.trim();
+  const target = storiesDb.find((s) => s.id === cleanId);
+  if (!target) {
+    return { ok: false, status: 404, error: 'Story not found or already expired.' };
+  }
+
+  let likedNow: boolean | undefined;
+
+  if (action.type === 'like') {
+    const alreadyLiked = target.likedByIds.includes(viewerChef.id);
+    if (alreadyLiked) {
+      target.likedByIds = target.likedByIds.filter((id) => id !== viewerChef.id);
+      target.likes = Math.max(0, target.likes - 1);
+      likedNow = false;
+    } else {
+      target.likedByIds = [viewerChef.id, ...target.likedByIds].slice(0, 500);
+      target.likes = Math.min(5_000_000, target.likes + 1);
+      likedNow = true;
+    }
+  } else if (action.type === 'view') {
+    target.views = Math.min(50_000_000, (target.views || 1) + 1);
+  } else if (action.type === 'comment') {
+    const cleanText = action.text.trim().slice(0, 400);
+    if (!cleanText) {
+      return { ok: false, status: 400, error: 'Comment text is required.' };
+    }
+    const newComment: ChefStoryComment = {
+      id: `sc-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      author: (viewerChef.name || 'Chef').trim().slice(0, 80),
+      text: cleanText,
+      time: 'Just now',
+    };
+    target.comments = [...target.comments, newComment].slice(-100);
+  }
+
+  invalidateReadCache();
+  scheduleStoriesPersist(action.type !== 'view');
+  return {
+    ok: true,
+    story: toClientStory(target, nowMs, viewerChef.id),
+    likedNow,
+  };
+}
+
+export function adminBoostChefStoryInDb(
+  storyId: string,
+  input: {
+    addLikes?: number;
+    setLikes?: number;
+    addViews?: number;
+    setViews?: number;
+    boostScore?: number;
+    addBoostScore?: number;
+    isBoosted?: boolean;
+    addComment?: { author: string; text: string };
+  }
+): ChefStory | null {
+  const nowMs = Date.now();
+  pruneExpiredStoriesNow(nowMs);
+  const cleanId = storyId.trim();
+  const target = storiesDb.find((s) => s.id === cleanId);
+  if (!target) return null;
+
+  if (typeof input.setLikes === 'number' && Number.isFinite(input.setLikes)) {
+    target.likes = clampInt(input.setLikes, 0, 5_000_000);
+  } else if (typeof input.addLikes === 'number' && Number.isFinite(input.addLikes)) {
+    target.likes = clampInt(target.likes + input.addLikes, 0, 5_000_000);
+  }
+
+  if (typeof input.setViews === 'number' && Number.isFinite(input.setViews)) {
+    target.views = clampInt(input.setViews, 1, 50_000_000);
+  } else if (typeof input.addViews === 'number' && Number.isFinite(input.addViews)) {
+    target.views = clampInt((target.views || 1) + input.addViews, 1, 50_000_000);
+  }
+
+  if (typeof input.boostScore === 'number' && Number.isFinite(input.boostScore)) {
+    target.boostScore = clampInt(input.boostScore, 0, 100_000);
+  } else if (typeof input.addBoostScore === 'number' && Number.isFinite(input.addBoostScore)) {
+    target.boostScore = clampInt((target.boostScore || 0) + input.addBoostScore, 0, 100_000);
+  }
+
+  if (typeof input.isBoosted === 'boolean') {
+    target.isBoosted = input.isBoosted;
+    if (input.isBoosted && target.boostScore === 0) {
+      target.boostScore = 100;
+    }
+  } else if (target.boostScore > 0) {
+    target.isBoosted = true;
+  }
+
+  if (input.addComment && typeof input.addComment.text === 'string' && input.addComment.text.trim()) {
+    const cleanAuthor =
+      typeof input.addComment.author === 'string' && input.addComment.author.trim()
+        ? input.addComment.author.trim().slice(0, 80)
+        : 'Supritam Basu';
+    const cleanText = input.addComment.text.trim().slice(0, 400);
+    target.comments = [
+      ...target.comments,
+      {
+        id: `sc-adm-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+        author: cleanAuthor,
+        text: cleanText,
+        time: 'Just now',
+      },
+    ].slice(-100);
+  }
+
+  invalidateReadCache();
+  scheduleStoriesPersist(true);
+  return toClientStory(target, nowMs);
+}
+
+export function adminBulkBoostChefStoriesInDb(input: {
+  q?: string;
+  addLikes?: number;
+  addViews?: number;
+  addBoostScore?: number;
+  isBoosted?: boolean;
+}): { updatedCount: number; stories: ChefStory[] } {
+  const nowMs = Date.now();
+  pruneExpiredStoriesNow(nowMs);
+  const q = (input.q || '').trim().toLowerCase();
+  const addLikes =
+    typeof input.addLikes === 'number' && Number.isFinite(input.addLikes)
+      ? clampInt(input.addLikes, 0, 500_000)
+      : 0;
+  const addViews =
+    typeof input.addViews === 'number' && Number.isFinite(input.addViews)
+      ? clampInt(input.addViews, 0, 5_000_000)
+      : 0;
+  const addBoostScore =
+    typeof input.addBoostScore === 'number' && Number.isFinite(input.addBoostScore)
+      ? clampInt(input.addBoostScore, 0, 50_000)
+      : 0;
+
+  let updatedCount = 0;
+  for (const story of storiesDb) {
+    if (
+      q &&
+      !story.chefName.toLowerCase().includes(q) &&
+      !story.title.toLowerCase().includes(q) &&
+      !story.chefWorkplace.toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    if (addLikes > 0) story.likes = clampInt(story.likes + addLikes, 0, 5_000_000);
+    if (addViews > 0) story.views = clampInt((story.views || 1) + addViews, 1, 50_000_000);
+    if (addBoostScore > 0) story.boostScore = clampInt((story.boostScore || 0) + addBoostScore, 0, 100_000);
+    if (typeof input.isBoosted === 'boolean') {
+      story.isBoosted = input.isBoosted;
+    } else if (story.boostScore > 0) {
+      story.isBoosted = true;
+    }
+    updatedCount += 1;
+  }
+
+  if (updatedCount > 0) {
+    invalidateReadCache();
+    scheduleStoriesPersist(true);
+  }
+
+  return {
+    updatedCount,
+    stories: sortStoriesForDisplay(storiesDb).map((s) => toClientStory(s, nowMs)),
+  };
 }
 
 export function deleteChefStoryInDb(
@@ -203,7 +546,10 @@ export function deleteChefStoryInDb(
   return { ok: true };
 }
 
-export function mergeCloudStoriesIntoDb(incoming: ChefStory[]): ChefStory[] {
+export function mergeCloudStoriesIntoDb(
+  incoming: ChefStory[],
+  viewerChefId?: string
+): ChefStory[] {
   const nowMs = Date.now();
   pruneExpiredStoriesNow(nowMs);
   let changed = false;
@@ -211,26 +557,46 @@ export function mergeCloudStoriesIntoDb(incoming: ChefStory[]): ChefStory[] {
     if (!isActiveStory(item, nowMs)) continue;
     const idx = storiesDb.findIndex((s) => s.id === item.id);
     if (idx === -1) {
-      const createdAtMs =
-        typeof item.createdAtMs === 'number' && item.createdAtMs > 0
-          ? item.createdAtMs
-          : item.expiresAtMs! - STORY_TTL_MS;
       const nextImg = persistOversizedBase64ImageToDisk(`story-${item.id}`, item.mediaImage);
-      storiesDb.push({
-        ...item,
-        mediaImage: nextImg || item.mediaImage || '',
-        createdAtMs,
-        expiresAtMs: item.expiresAtMs || createdAtMs + STORY_TTL_MS,
-        timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
-      });
+      storiesDb.push(normalizeStoredStory(item, nowMs, nextImg || item.mediaImage || ''));
       changed = true;
+    } else {
+      const existing = storiesDb[idx];
+      const incomingLikes =
+        typeof item.likes === 'number' && Number.isFinite(item.likes)
+          ? clampInt(item.likes, 0, 5_000_000)
+          : 0;
+      const incomingViews =
+        typeof item.views === 'number' && Number.isFinite(item.views)
+          ? clampInt(item.views, 1, 50_000_000)
+          : 1;
+      const incomingBoost =
+        typeof item.boostScore === 'number' && Number.isFinite(item.boostScore)
+          ? clampInt(item.boostScore, 0, 100_000)
+          : 0;
+      const incomingComments = sanitizeStoryComments(item.comments);
+      const mergedComments = mergeStoryComments(existing.comments, incomingComments);
+
+      if (
+        incomingLikes > existing.likes ||
+        incomingViews > existing.views ||
+        incomingBoost > existing.boostScore ||
+        (item.isBoosted && !existing.isBoosted) ||
+        mergedComments.length > existing.comments.length
+      ) {
+        existing.likes = Math.max(existing.likes, incomingLikes);
+        existing.views = Math.max(existing.views, incomingViews);
+        existing.boostScore = Math.max(existing.boostScore, incomingBoost);
+        existing.isBoosted = Boolean(existing.isBoosted || item.isBoosted);
+        existing.comments = mergedComments;
+        changed = true;
+      }
     }
   }
   if (changed) {
-    storiesDb.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-    storiesDb = storiesDb.slice(0, 400);
+    storiesDb = sortStoriesForDisplay(storiesDb).slice(0, 400);
     invalidateReadCache();
     scheduleStoriesPersist(false);
   }
-  return getActiveChefStories(nowMs);
+  return getActiveChefStories(nowMs, viewerChefId);
 }

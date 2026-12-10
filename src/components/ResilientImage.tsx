@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { UtensilsCrossed } from 'lucide-react';
+import { upgradeImageUrlToHd } from '../utils/hdImageUrl';
+import { enhanceImageUrlToHd } from '../utils/imageUpload';
 
 interface ResilientImageProps {
   src: string;
@@ -25,14 +27,49 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
   className = '',
   fallbackLabel,
 }) => {
-  const [failed, setFailed] = useState(false);
+  const cleanSrc = typeof src === 'string' ? src.trim() : '';
+  const hdUrlSrc = useMemo(() => upgradeImageUrlToHd(cleanSrc), [cleanSrc]);
 
-  // Reset failed state whenever src changes (e.g. after uploading a new profile photo)
+  const [failed, setFailed] = useState(false);
+  const [fallbackToOriginal, setFallbackToOriginal] = useState(false);
+  const [enhancedSrc, setEnhancedSrc] = useState<string | null>(null);
+
   useEffect(() => {
     setFailed(false);
-  }, [src]);
+    setFallbackToOriginal(false);
+    setEnhancedSrc(null);
+  }, [cleanSrc, hdUrlSrc]);
 
-  const cleanSrc = typeof src === 'string' ? src.trim() : '';
+  const activeBaseSrc = fallbackToOriginal ? cleanSrc : hdUrlSrc;
+  const displaySrc = enhancedSrc || activeBaseSrc;
+
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (enhancedSrc) return;
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    const maxEdge = Math.max(nw, nh);
+
+    if (maxEdge > 0 && maxEdge < 720 && activeBaseSrc && !/\.svg(?:\?|$)/i.test(activeBaseSrc)) {
+      const isPortrait = /\b(rounded-full|object-top)\b/.test(className);
+      void enhanceImageUrlToHd(activeBaseSrc, {
+        minLongEdge: 960,
+        isPortrait,
+      }).then((hdDataUrl) => {
+        if (hdDataUrl && hdDataUrl !== activeBaseSrc && hdDataUrl.startsWith('data:image/')) {
+          setEnhancedSrc(hdDataUrl);
+        }
+      });
+    }
+  };
+
+  const handleError = () => {
+    if (!fallbackToOriginal && hdUrlSrc !== cleanSrc && cleanSrc) {
+      setFallbackToOriginal(true);
+      return;
+    }
+    setFailed(true);
+  };
 
   if (failed || !cleanSrc) {
     const isAvatar = /\brounded-full\b/.test(className);
@@ -66,10 +103,11 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
 
   return (
     <img
-      src={cleanSrc}
+      src={displaySrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onLoad={handleLoad}
+      onError={handleError}
       className={className}
     />
   );

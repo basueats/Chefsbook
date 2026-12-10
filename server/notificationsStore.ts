@@ -7,7 +7,11 @@ import type {
   MessageThread,
   NavSection,
 } from '../src/types.ts';
-import { findChefByEmail, findChefById } from './chefStore.ts';
+import { findChefByEmail, findChefById, getAllChefsAdmin } from './chefStore.ts';
+import {
+  computeChefProfileCompleteness,
+  PROFILE_MINIMUM_COMPLETION_PCT,
+} from '../src/utils/profileCompleteness.ts';
 import { sendWebPushToRecipients } from './pushService.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
 
@@ -16,6 +20,7 @@ const MESSAGES_FILE = resolveDataFilePath('messages-db.json');
 
 interface NotificationsDb {
   byRecipient: Record<string, ChefNotification[]>;
+  profileBoostNudgeSentByChefId?: Record<string, { sentAtMs: number; completionPct: number }>;
 }
 
 export interface StoredDirectMessage {
@@ -57,15 +62,23 @@ interface MessagesDb {
 function loadNotificationsDb(): NotificationsDb {
   try {
     if (fs.existsSync(NOTIFICATIONS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(NOTIFICATIONS_FILE, 'utf8')) as Partial<NotificationsDb>;
+      const raw = JSON.parse(fs.readFileSync(NOTIFICATIONS_FILE, 'utf8'));
+      const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<NotificationsDb>;
       if (parsed && parsed.byRecipient && typeof parsed.byRecipient === 'object') {
-        return { byRecipient: parsed.byRecipient };
+        return {
+          byRecipient: parsed.byRecipient,
+          profileBoostNudgeSentByChefId:
+            parsed.profileBoostNudgeSentByChefId &&
+            typeof parsed.profileBoostNudgeSentByChefId === 'object'
+              ? parsed.profileBoostNudgeSentByChefId
+              : {},
+        };
       }
     }
   } catch {
     // start fresh
   }
-  return { byRecipient: {} };
+  return { byRecipient: {}, profileBoostNudgeSentByChefId: {} };
 }
 
 function loadMessagesDb(): MessagesDb {
@@ -94,11 +107,11 @@ const notificationsDb: NotificationsDb = loadNotificationsDb();
 const messagesDb: MessagesDb = loadMessagesDb();
 
 function persistNotificationsDb() {
-  safeWriteJsonAtomicSync(NOTIFICATIONS_FILE, JSON.stringify(notificationsDb));
+  safeWriteJsonAtomicSync(NOTIFICATIONS_FILE, notificationsDb);
 }
 
 function persistMessagesDb() {
-  safeWriteJsonAtomicSync(MESSAGES_FILE, JSON.stringify(messagesDb));
+  safeWriteJsonAtomicSync(MESSAGES_FILE, messagesDb);
 }
 
 function normalizeEmailKey(email?: string): string {
@@ -315,6 +328,13 @@ export async function sendDirectMessageInDb(params: {
   e2eeVersion?: string;
   senderPublicKey?: string;
   recipientPublicKey?: string;
+  notificationOverride?: {
+    type?: ChefNotificationType;
+    title?: string;
+    body?: string;
+    targetSection?: NavSection;
+    targetId?: string;
+  };
 }): Promise<{
   message: StoredDirectMessage;
   deduplicated: boolean;
@@ -395,18 +415,19 @@ export async function sendDirectMessageInDb(params: {
     ? 'End-to-end encrypted message — tap to open'
     : msg.text || (msg.image ? 'Sent a kitchen photo' : 'Sent a message');
 
+  const override = params.notificationOverride;
   const { created, pushPromise } = pushChefNotification({
     recipientIds: [params.recipient.id],
     recipientEmails: recipientEmail ? [recipientEmail] : undefined,
-    type: 'message',
+    type: override?.type || 'message',
     actorId: params.sender.id,
     actorEmail: senderEmail,
     actorName: params.sender.name,
     actorAvatar: params.sender.avatar || '',
-    title: `New message from ${params.sender.name}`,
-    body: notifBody,
-    targetSection: 'messages',
-    targetId: params.sender.id,
+    title: override?.title || `New message from ${params.sender.name}`,
+    body: override?.body || notifBody,
+    targetSection: override?.targetSection || 'messages',
+    targetId: override?.targetId ?? params.sender.id,
     priority: 'high',
     messageId: msg.id,
   });
@@ -539,4 +560,157 @@ export function markThreadReadInDb(
     persistMessagesDb();
   }
   return changed;
+}
+
+export interface ProfileBoostNudgeSummary {
+  minThresholdPct: number;
+  totalChefsChecked: number;
+  totalBelowThreshold: number;
+  notifiedCount: number;
+  skippedAboveThresholdCount: number;
+  skippedAlreadyNotifiedCount: number;
+  notifiedChefs: Array<{ id: string; name: string; email: string; percentage: number }>;
+}
+
+let incompleteNudgeInFlight: Promise<ProfileBoostNudgeSummary> | null = null;
+
+function resolveCampaignSenderChef(explicitSender?: Chef): Chef {
+  if (explicitSender && explicitSender.id) return explicitSender;
+  const adminChef =
+    findChefByEmail('supritambasu@gmail.com') ||
+    findChefByEmail('basueats@gmail.com') ||
+    findChefByEmail('supritamone@gmail.com');
+  if (adminChef) return adminChef;
+  return {
+    id: 'chefsbook-team',
+    name: 'Chefsbook Team',
+    email: 'supritambasu@gmail.com',
+    phone: '',
+    currentWorkplace: 'Chefsbook Global',
+    title: 'Community Visibility',
+    city: 'Global',
+    country: 'International',
+    avatar: '/icon.svg',
+    cuisines: ['International'],
+    experienceYears: 10,
+    verified: true,
+    emailVerified: true,
+    bio: 'Official Chefsbook Chef Network notifications.',
+    languages: ['English'],
+  };
+}
+
+/**
+ * Sends a direct message AND in-app / Web Push notification exclusively to registered
+ * chefs whose profile completion is strictly below the 30% minimum threshold.
+ */
+export async function notifyIncompleteProfilesUnder30Pct(params?: {
+  senderChef?: Chef;
+  minThresholdPct?: number;
+  customMessage?: string;
+  resendToAll?: boolean;
+}): Promise<ProfileBoostNudgeSummary> {
+  if (incompleteNudgeInFlight && !params?.resendToAll && !params?.customMessage) {
+    return incompleteNudgeInFlight;
+  }
+
+  const run = async (): Promise<ProfileBoostNudgeSummary> => {
+    const minThresholdPct =
+      typeof params?.minThresholdPct === 'number' &&
+      params.minThresholdPct > 0 &&
+      params.minThresholdPct <= 100
+        ? Math.round(params.minThresholdPct)
+        : PROFILE_MINIMUM_COMPLETION_PCT;
+    const resendToAll = Boolean(params?.resendToAll);
+    const customMsg = typeof params?.customMessage === 'string' ? params.customMessage.trim() : '';
+
+    if (!notificationsDb.profileBoostNudgeSentByChefId) {
+      notificationsDb.profileBoostNudgeSentByChefId = {};
+    }
+
+    const senderChef = resolveCampaignSenderChef(params?.senderChef);
+    const allChefs = getAllChefsAdmin();
+
+    let totalBelowThreshold = 0;
+    let skippedAboveThresholdCount = 0;
+    let skippedAlreadyNotifiedCount = 0;
+    const notifiedChefs: Array<{ id: string; name: string; email: string; percentage: number }> = [];
+
+    for (const targetChef of allChefs) {
+      if (!targetChef || !targetChef.id || targetChef.id === senderChef.id) continue;
+      if (targetChef.id.startsWith('chef-net-')) continue;
+
+      const completeness = computeChefProfileCompleteness(targetChef);
+      if (completeness.percentage >= minThresholdPct) {
+        skippedAboveThresholdCount += 1;
+        continue;
+      }
+
+      totalBelowThreshold += 1;
+      const alreadySent = Boolean(notificationsDb.profileBoostNudgeSentByChefId[targetChef.id]);
+      if (alreadySent && !resendToAll) {
+        skippedAlreadyNotifiedCount += 1;
+        continue;
+      }
+
+      const firstName = (targetChef.name || 'Chef').trim().split(/\s+/)[0] || 'Chef';
+      const topMissing = completeness.missingItems.slice(0, 3).join(', ');
+      const messageText = customMsg
+        ? customMsg
+            .replace(/\{\{name\}\}/gi, firstName)
+            .replace(/\{\{percentage\}\}/gi, `${completeness.percentage}%`)
+        : `Hi ${firstName}! Your Chefsbook profile is ${completeness.percentage}% complete (below our ${minThresholdPct}% minimum). Update & boost your profile (${topMissing}) to get more visibility in chef search, feeds, and culinary opportunities!`;
+
+      const campaignMsgId = resendToAll
+        ? `pbost-${targetChef.id}-${Date.now()}`
+        : `pbost-v1-${targetChef.id}`;
+
+      await sendDirectMessageInDb({
+        id: campaignMsgId,
+        sender: senderChef,
+        recipient: targetChef,
+        text: messageText,
+        notificationOverride: {
+          type: 'profile',
+          title: `Update & Boost Your Profile (${completeness.percentage}% complete)`,
+          body: `Complete at least ${minThresholdPct}% of your chef profile for greater visibility across Chefsbook. Tap to update now.`,
+          targetSection: 'chefs',
+          targetId: targetChef.id,
+        },
+      });
+
+      notificationsDb.profileBoostNudgeSentByChefId[targetChef.id] = {
+        sentAtMs: Date.now(),
+        completionPct: completeness.percentage,
+      };
+      notifiedChefs.push({
+        id: targetChef.id,
+        name: targetChef.name,
+        email: targetChef.email,
+        percentage: completeness.percentage,
+      });
+    }
+
+    if (notifiedChefs.length > 0) {
+      persistNotificationsDb();
+    }
+
+    return {
+      minThresholdPct,
+      totalChefsChecked: allChefs.length,
+      totalBelowThreshold,
+      notifiedCount: notifiedChefs.length,
+      skippedAboveThresholdCount,
+      skippedAlreadyNotifiedCount,
+      notifiedChefs,
+    };
+  };
+
+  if (!params?.resendToAll && !params?.customMessage) {
+    incompleteNudgeInFlight = run().finally(() => {
+      incompleteNudgeInFlight = null;
+    });
+    return incompleteNudgeInFlight;
+  }
+  return run();
 }

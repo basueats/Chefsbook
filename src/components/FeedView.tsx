@@ -17,11 +17,13 @@ import {
   ImagePlus,
   Images,
   MessageCircle,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Trash2,
   UserCheck,
   UserPlus,
@@ -138,6 +140,9 @@ interface FeedViewProps {
   onCreatePost: (post: CommunityPost) => void;
   onCreateStory: (story: ChefStory) => void;
   onDeleteStory?: (storyId: string) => void;
+  onToggleLikeStory?: (storyId: string) => void;
+  onAddStoryComment?: (storyId: string, text: string) => void;
+  onViewStory?: (storyId: string) => void;
   onCreateJobFromPost?: (job: CulinaryJob) => void;
   onVotePost: (postId: string, dir: 1 | -1) => void;
   onToggleLikePost: (postId: string) => void;
@@ -179,6 +184,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onCreatePost,
   onCreateStory,
   onDeleteStory,
+  onToggleLikeStory,
+  onAddStoryComment,
+  onViewStory,
   onCreateJobFromPost,
   onVotePost,
   onToggleLikePost,
@@ -236,13 +244,94 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [jobAdUrl, setJobAdUrl] = useState('');
   const [showJobLinkInput, setShowJobLinkInput] = useState(false);
 
-  // Stories State
-  const [activeStory, setActiveStory] = useState<ChefStory | null>(null);
+  // Stories State (store ID so live likes, comments & admin boosts update in real time)
+  const [activeStoryId, setActiveStoryId] = useState<string | null>(null);
+  const [storyCommentInput, setStoryCommentInput] = useState('');
+  const [storyCommentsOpen, setStoryCommentsOpen] = useState(false);
+  const [storyPaused, setStoryPaused] = useState(false);
+  const [storyInputFocused, setStoryInputFocused] = useState(false);
+  const [storyProgressPct, setStoryProgressPct] = useState(0);
+  const [storyHeartBurst, setStoryHeartBurst] = useState(false);
+  const storyCommentInputRef = useRef<HTMLInputElement | null>(null);
+  const lastStoryTapRef = useRef<number>(0);
   const [showCreateStoryModal, setShowCreateStoryModal] = useState(false);
   const [storyTitle, setStoryTitle] = useState('');
   const [storyImage, setStoryImage] = useState('');
   const [storyVideo, setStoryVideo] = useState('');
   const [storyProcessing, setStoryProcessing] = useState(false);
+
+  const activeStoryIndex = activeStoryId
+    ? stories.findIndex((s) => s.id === activeStoryId)
+    : -1;
+  const activeStory = activeStoryIndex >= 0 ? stories[activeStoryIndex] : null;
+
+  const openStoryViewer = (story: ChefStory, opts?: { openComments?: boolean }) => {
+    setActiveStoryId(story.id);
+    setStoryCommentInput('');
+    setStoryCommentsOpen(Boolean(opts?.openComments));
+    setStoryPaused(false);
+    setStoryProgressPct(0);
+    onViewStory?.(story.id);
+    if (opts?.openComments) {
+      window.setTimeout(() => {
+        storyCommentInputRef.current?.focus();
+      }, 80);
+    }
+  };
+
+  const goToStoryByIndex = (idx: number) => {
+    if (idx < 0 || idx >= stories.length) {
+      setActiveStoryId(null);
+      setStoryCommentsOpen(false);
+      setStoryProgressPct(0);
+      return;
+    }
+    const target = stories[idx];
+    setActiveStoryId(target.id);
+    setStoryProgressPct(0);
+    setStoryPaused(false);
+    onViewStory?.(target.id);
+  };
+
+  // Facebook/Instagram Story segmented auto-advance progress bar
+  useEffect(() => {
+    if (!activeStory) return;
+    if (activeStory.mediaVideo) {
+      setStoryProgressPct(0);
+      return;
+    }
+    setStoryProgressPct(0);
+  }, [activeStory?.id, activeStory?.mediaVideo]);
+
+  useEffect(() => {
+    if (!activeStory || activeStory.mediaVideo) return;
+    if (storyPaused || storyCommentsOpen || storyInputFocused) return;
+
+    const DURATION_MS = 6500;
+    let lastTick = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = now - lastTick;
+      lastTick = now;
+      setStoryProgressPct((prev) => {
+        const next = prev + (dt / DURATION_MS) * 100;
+        if (next >= 100) {
+          return 100;
+        }
+        return next;
+      });
+    }, 50);
+
+    return () => window.clearInterval(timer);
+  }, [activeStory, storyPaused, storyCommentsOpen, storyInputFocused]);
+
+  useEffect(() => {
+    if (!activeStory || activeStory.mediaVideo) return;
+    if (storyProgressPct >= 100) {
+      goToStoryByIndex(activeStoryIndex + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storyProgressPct, activeStory?.id, activeStory?.mediaVideo, activeStoryIndex]);
 
   // Create Community Modal State
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -475,7 +564,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
     <main className="max-w-7xl mx-auto px-0 sm:px-6 lg:px-8 pt-0 pb-6 lg:py-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 lg:gap-6 items-start">
         {/* LEFT COLUMN: Desktop Sidebar (on mobile & tablet these two cards live in the side hamburger drawer) */}
-        <aside className="hidden lg:block lg:col-span-3 space-y-5 lg:sticky lg:top-20">
+        <aside className="hidden lg:block lg:col-span-3 space-y-5 lg:sticky lg:top-20 lg:self-start lg:max-h-[calc(100vh-5.75rem)] lg:overflow-y-auto lg:overscroll-contain lg:pr-1 sidebar-scroll">
           {/* Logged-in Chef Shortcut */}
           <div className="bg-white border border-slate-200 rounded-xl p-2 space-y-0.5">
             <button
@@ -643,12 +732,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
         <section className="lg:col-span-6 space-y-0 lg:space-y-5 min-w-0">
           {/* MOBILE INSTAGRAM STORIES TRAY (< lg) */}
           <div className="lg:hidden bg-white border-b border-slate-200 px-3 py-3">
-            <div className="flex items-start gap-3.5 overflow-x-auto no-scrollbar">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-slate-900">Chef Stories</span>
+              <span className="text-[11px] text-slate-500">24h · Like &amp; Comment</span>
+            </div>
+            <div className="flex items-start gap-3 overflow-x-auto no-scrollbar">
               {/* Your Story Circle */}
               <button
                 type="button"
                 onClick={() => setShowCreateStoryModal(true)}
-                className="flex flex-col items-center gap-1.5 w-[70px] shrink-0 cursor-pointer"
+                className="flex flex-col items-center gap-1.5 w-[72px] shrink-0 cursor-pointer"
               >
                 <div className="relative w-[64px] h-[64px] rounded-full p-[2px] border border-slate-200 bg-white">
                   <ResilientImage
@@ -668,33 +761,88 @@ export const FeedView: React.FC<FeedViewProps> = ({
               {stories.map((story) => {
                 const storyChef = chefs.find((c) => c.id === story.chefId);
                 const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
+                const storyLikes = story.likes || 0;
+                const storyCommentsCount = story.comments?.length || 0;
                 return (
-                  <button
+                  <div
                     key={story.id}
-                    type="button"
-                    onClick={() => setActiveStory(story)}
-                    className="flex flex-col items-center gap-1.5 w-[70px] shrink-0 cursor-pointer"
+                    className="flex flex-col items-center gap-1 w-[78px] shrink-0"
                   >
-                    <div className="relative w-[64px] h-[64px] rounded-full p-[2.5px] bg-gradient-to-tr from-[#FCAF45] via-[#E86F24] to-[#C13584]">
-                      <div className="w-full h-full rounded-full p-[2px] bg-white">
-                        <ResilientImage
-                          src={story.chefAvatar}
-                          alt={story.chefName}
-                          className="w-full h-full rounded-full object-cover object-top"
-                        />
+                    <button
+                      type="button"
+                      onClick={() => openStoryViewer(story)}
+                      className="flex flex-col items-center gap-1.5 w-full cursor-pointer"
+                    >
+                      <div
+                        className={`relative w-[64px] h-[64px] rounded-full p-[2.5px] ${
+                          story.isBoosted
+                            ? 'bg-gradient-to-tr from-amber-400 via-[#E86F24] to-rose-500'
+                            : 'bg-gradient-to-tr from-[#FCAF45] via-[#E86F24] to-[#C13584]'
+                        }`}
+                      >
+                        <div className="w-full h-full rounded-full p-[2px] bg-white">
+                          <ResilientImage
+                            src={story.chefAvatar}
+                            alt={story.chefName}
+                            className="w-full h-full rounded-full object-cover object-top"
+                          />
+                        </div>
+                        {story.isBoosted && (
+                          <span
+                            className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-500 text-white flex items-center justify-center ring-2 ring-white"
+                            title="Boosted Story"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                          </span>
+                        )}
+                        {isStoryChefOnline && (
+                          <span
+                            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                            title="Online now"
+                            aria-label="Online now"
+                          />
+                        )}
                       </div>
-                      {isStoryChefOnline && (
-                        <span
-                          className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-white"
-                          title="Online now"
-                          aria-label="Online now"
+                      <span className="text-[11px] font-medium text-slate-800 truncate w-full text-center">
+                        {story.chefName.split(' ')[0]}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center justify-center gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleLikeStory?.(story.id);
+                        }}
+                        aria-label={`Like ${story.chefName} story`}
+                        className={`inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded cursor-pointer tabular-nums ${
+                          story.likedByMe
+                            ? 'text-rose-600 bg-rose-50'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Heart
+                          className={`w-3 h-3 ${
+                            story.likedByMe ? 'fill-rose-500 text-rose-500' : 'text-slate-500'
+                          }`}
                         />
-                      )}
+                        <span>{storyLikes}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openStoryViewer(story, { openComments: true });
+                        }}
+                        aria-label={`Comment on ${story.chefName} story`}
+                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 px-1.5 py-0.5 rounded cursor-pointer tabular-nums"
+                      >
+                        <MessageCircle className="w-3 h-3 text-slate-500" />
+                        <span>{storyCommentsCount}</span>
+                      </button>
                     </div>
-                    <span className="text-[11px] text-slate-800 truncate w-full text-center">
-                      {story.chefName.split(' ')[0]}
-                    </span>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -764,9 +912,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
             <button
               type="button"
               onClick={() => setShowCreateStoryModal(true)}
-              className="relative w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0 flex flex-col cursor-pointer group"
+              className="relative w-36 h-52 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0 flex flex-col cursor-pointer group"
             >
-              <div className="h-28 w-full overflow-hidden bg-slate-100">
+              <div className="h-32 w-full overflow-hidden bg-slate-100">
                 <ResilientImage
                   src={currentChef.avatar}
                   alt={currentChef.name}
@@ -786,12 +934,23 @@ export const FeedView: React.FC<FeedViewProps> = ({
             {stories.map((story) => {
               const storyChef = chefs.find((c) => c.id === story.chefId);
               const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
+              const storyLikes = story.likes || 0;
+              const storyCommentsCount = story.comments?.length || 0;
               return (
-                <button
+                <div
                   key={story.id}
-                  type="button"
-                  onClick={() => setActiveStory(story)}
-                  className="relative w-32 h-44 rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shrink-0 text-left cursor-pointer group"
+                  onClick={() => openStoryViewer(story)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openStoryViewer(story);
+                    }
+                  }}
+                  className={`relative w-36 h-52 rounded-xl overflow-hidden border bg-slate-900 shrink-0 text-left cursor-pointer group ${
+                    story.isBoosted ? 'border-amber-400 ring-1 ring-amber-300/60' : 'border-slate-200'
+                  }`}
                 >
                   <ResilientImage
                     src={story.mediaImage}
@@ -799,7 +958,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                   <div
-                    className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/25"
+                    className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/30"
                     aria-hidden="true"
                   />
                   <div className="absolute top-2.5 left-2.5 w-8 h-8 rounded-full p-0.5 bg-[#E86F24]">
@@ -816,12 +975,53 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       />
                     )}
                   </div>
-                  <div className="absolute bottom-2.5 left-2.5 right-2.5">
+                  {story.isBoosted && (
+                    <span className="absolute top-2.5 right-2 px-1.5 py-0.5 rounded bg-amber-500/95 text-[9px] font-semibold text-white inline-flex items-center gap-0.5">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Boost
+                    </span>
+                  )}
+                  <div className="absolute bottom-2 left-2.5 right-2.5 space-y-1.5">
                     <p className="text-[11px] font-semibold text-white leading-tight line-clamp-2">
                       {story.chefName}
                     </p>
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/15">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleLikeStory?.(story.id);
+                        }}
+                        aria-label={`Like ${story.chefName} story`}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer tabular-nums transition-colors ${
+                          story.likedByMe
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-black/45 text-white hover:bg-black/70'
+                        }`}
+                      >
+                        <Heart
+                          className={`w-3 h-3 ${
+                            story.likedByMe ? 'fill-white text-white' : 'text-rose-300'
+                          }`}
+                        />
+                        <span>{storyLikes}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openStoryViewer(story, { openComments: true });
+                        }}
+                        aria-label={`Comment on ${story.chefName} story`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/45 hover:bg-black/70 text-[10px] font-semibold text-white cursor-pointer tabular-nums"
+                      >
+                        <MessageCircle className="w-3 h-3 text-slate-200" />
+                        <span>{storyCommentsCount}</span>
+                      </button>
+                    </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -1419,7 +1619,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         </section>
 
         {/* RIGHT COLUMN (Desktop): Live Chef Reels Beside Video Feed + Jobs + Contacts */}
-        <aside className="hidden lg:grid lg:col-span-3 grid-cols-1 gap-5 lg:sticky lg:top-20">
+        <aside className="hidden lg:block lg:col-span-3 space-y-5 lg:sticky lg:top-20 lg:self-start lg:max-h-[calc(100vh-5.75rem)] lg:overflow-y-auto lg:overscroll-contain lg:pr-1 sidebar-scroll">
           {/* Interactive Live Chef Reels Card Right Beside Feed Videos */}
           {activeRailReel && (
             <div className="bg-slate-950 text-white border border-slate-800 rounded-xl overflow-hidden">
@@ -2011,23 +2211,125 @@ export const FeedView: React.FC<FeedViewProps> = ({
         </div>
       )}
 
-      {/* Story Lightbox Viewer */}
+      {/* Instagram / Facebook Full-Screen Story Viewer (Progress Bars, Tap Next/Prev, Reactions, Like & Comments) */}
       {activeStory && (() => {
         const storyChef = chefs.find((c) => c.id === activeStory.chefId);
         const isStoryChefOnline = isChefOnlineOnWebsite(storyChef);
         const isOwnStory = activeStory.chefId === currentChef.id;
+        const storyLikes = activeStory.likes || 0;
+        const storyViews = activeStory.views || 1;
+        const storyComments = activeStory.comments || [];
+        const latestComment =
+          storyComments.length > 0 ? storyComments[storyComments.length - 1] : null;
+
+        const handleStoryCommentSubmit = (e: React.FormEvent) => {
+          e.preventDefault();
+          const trimmed = storyCommentInput.trim();
+          if (!trimmed || !onAddStoryComment) return;
+          onAddStoryComment(activeStory.id, trimmed);
+          setStoryCommentInput('');
+          setStoryCommentsOpen(true);
+        };
+
+        const handleQuickReaction = (emoji: string) => {
+          if (onAddStoryComment) {
+            onAddStoryComment(activeStory.id, emoji);
+          }
+          if (!activeStory.likedByMe && onToggleLikeStory) {
+            onToggleLikeStory(activeStory.id);
+          }
+          setStoryHeartBurst(true);
+          window.setTimeout(() => setStoryHeartBurst(false), 650);
+        };
+
+        const triggerStoryDoubleTapOrNav = (e: React.MouseEvent<HTMLDivElement>) => {
+          const now = Date.now();
+          const isDouble = now - lastStoryTapRef.current < 280;
+          lastStoryTapRef.current = now;
+          if (isDouble) {
+            if (!activeStory.likedByMe && onToggleLikeStory) {
+              onToggleLikeStory(activeStory.id);
+            }
+            setStoryHeartBurst(true);
+            window.setTimeout(() => setStoryHeartBurst(false), 650);
+            return;
+          }
+          if (storyCommentsOpen) {
+            setStoryCommentsOpen(false);
+            return;
+          }
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+          if (relX < 0.28) {
+            goToStoryByIndex(activeStoryIndex - 1);
+          } else if (relX > 0.72) {
+            goToStoryByIndex(activeStoryIndex + 1);
+          } else {
+            setStoryPaused((p) => !p);
+          }
+        };
+
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4">
-            <div className="relative w-full max-w-md bg-slate-900 rounded-2xl overflow-hidden border border-slate-800">
-              <div className="p-4 flex items-center justify-between gap-3 bg-gradient-to-b from-black/70 to-transparent absolute top-0 left-0 right-0 z-10">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 sm:p-4"
+            onClick={() => {
+              setActiveStoryId(null);
+              setStoryCommentsOpen(false);
+            }}
+          >
+            {/* Desktop Previous Story Button */}
+            {activeStoryIndex > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goToStoryByIndex(activeStoryIndex - 1);
+                }}
+                aria-label="Previous story"
+                className="hidden sm:flex items-center justify-center w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white mr-3 cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full h-[100dvh] sm:h-[88vh] sm:max-w-[430px] sm:rounded-2xl overflow-hidden bg-black sm:border sm:border-white/15 shadow-2xl flex flex-col select-none"
+            >
+              {/* Segmented Top Story Progress Bars */}
+              <div className="absolute top-2.5 left-3 right-3 z-30 flex items-center gap-1.5 pointer-events-none">
+                {stories.map((st, idx) => {
+                  const pct =
+                    idx < activeStoryIndex
+                      ? 100
+                      : idx === activeStoryIndex
+                      ? storyProgressPct
+                      : 0;
+                  return (
+                    <div
+                      key={st.id}
+                      className="flex-1 h-0.5 rounded-full bg-white/30 overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-white rounded-full transition-[width] duration-75 ease-linear"
+                        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Top Story Author & Action Header */}
+              <div className="pt-6 pb-8 px-3.5 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent absolute top-0 left-0 right-0 z-20">
                 <button
                   type="button"
                   onClick={() => {
                     const found = chefs.find((c) => c.id === activeStory.chefId);
-                    setActiveStory(null);
+                    setActiveStoryId(null);
+                    setStoryCommentsOpen(false);
                     if (found) onSelectChef(found);
                   }}
-                  className="flex items-center gap-2.5 text-left cursor-pointer min-w-0"
+                  className="flex items-center gap-2.5 text-left cursor-pointer min-w-0 flex-1"
                 >
                   <div className="relative shrink-0">
                     <ResilientImage
@@ -2044,27 +2346,99 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-white truncate">
-                      {activeStory.chefName}
-                    </p>
-                    <p className="text-[11px] text-slate-300 truncate">
-                      {activeStory.chefWorkplace} · {activeStory.timeAgo} ·{' '}
-                      {formatStoryTimeRemaining(activeStory)}
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-semibold text-white truncate drop-shadow">
+                        {activeStory.chefName}
+                      </p>
+                      {activeStory.isBoosted && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/95 text-[9px] font-semibold text-white inline-flex items-center gap-0.5 shrink-0">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          Boosted
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-white/80 truncate drop-shadow">
+                      {activeStory.timeAgo} · {formatStoryTimeRemaining(activeStory)} ·{' '}
+                      <Eye className="w-3 h-3 inline -mt-0.5 mx-0.5" />
+                      {storyViews.toLocaleString()}
                     </p>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveStory(null)}
-                  className="p-1.5 text-white hover:bg-white/10 rounded-lg cursor-pointer shrink-0"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {!activeStory.mediaVideo && (
+                    <button
+                      type="button"
+                      onClick={() => setStoryPaused((p) => !p)}
+                      aria-label={storyPaused ? 'Resume story' : 'Pause story'}
+                      className="w-9 h-9 rounded-full text-white hover:bg-white/15 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      {storyPaused ? (
+                        <Play className="w-4 h-4 fill-white" />
+                      ) : (
+                        <Pause className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+
+                  {isOwnStory && onDeleteStory ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idToDelete = activeStory.id;
+                        setActiveStoryId(null);
+                        setStoryCommentsOpen(false);
+                        onDeleteStory(idToDelete);
+                      }}
+                      aria-label="Delete story"
+                      className="w-9 h-9 rounded-full text-rose-300 hover:bg-rose-500/20 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const found = chefs.find((c) => c.id === activeStory.chefId);
+                        setActiveStoryId(null);
+                        setStoryCommentsOpen(false);
+                        if (found) onOpenPrivateChat(found);
+                      }}
+                      className="px-2.5 h-8 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      Message
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStoryId(null);
+                      setStoryCommentsOpen(false);
+                    }}
+                    className="w-10 h-10 rounded-full text-white hover:bg-white/15 inline-flex items-center justify-center cursor-pointer"
+                    aria-label="Close story"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="aspect-[3/4] bg-black">
+              {/* Main Story Media Canvas (tap left=prev, center=pause, right=next, double-tap=like) */}
+              <div
+                className="relative flex-1 bg-black overflow-hidden"
+                onClick={triggerStoryDoubleTapOrNav}
+              >
                 {activeStory.mediaVideo ? (
-                  <video src={activeStory.mediaVideo} controls autoPlay className="w-full h-full object-cover" />
+                  <video
+                    src={activeStory.mediaVideo}
+                    controls
+                    autoPlay
+                    playsInline
+                    onClick={(e) => e.stopPropagation()}
+                    onEnded={() => goToStoryByIndex(activeStoryIndex + 1)}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <ResilientImage
                     src={activeStory.mediaImage}
@@ -2072,38 +2446,157 @@ export const FeedView: React.FC<FeedViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 )}
-              </div>
 
-              <div className="p-4 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-3">
-                <p className="text-xs text-slate-200 font-medium">{activeStory.title}</p>
-                {isOwnStory && onDeleteStory ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const idToDelete = activeStory.id;
-                      setActiveStory(null);
-                      onDeleteStory(idToDelete);
-                    }}
-                    className="px-3 py-1.5 text-xs font-semibold text-rose-200 bg-rose-950/70 hover:bg-rose-900 border border-rose-800 rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const found = chefs.find((c) => c.id === activeStory.chefId);
-                      setActiveStory(null);
-                      if (found) onOpenPrivateChat(found);
-                    }}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg shrink-0 cursor-pointer"
-                  >
-                    Message Chef
-                  </button>
+                {storyHeartBurst && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-20">
+                    <Heart className="w-24 h-24 text-rose-500 fill-rose-500 animate-ping opacity-90" />
+                  </div>
                 )}
               </div>
+
+              {/* Instagram / Facebook Bottom Scrim + Caption + Slide-up Comments + Reply & Like Bar */}
+              <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-10 px-3.5 pb-[max(0.9rem,env(safe-area-inset-bottom))] space-y-2.5">
+                {/* Expandable Comments Sheet inside Story */}
+                {storyCommentsOpen && (
+                  <div className="bg-slate-950/90 backdrop-blur-md border border-white/15 rounded-xl p-3 space-y-2 max-h-56 overflow-y-auto">
+                    <div className="flex items-center justify-between pb-1.5 border-b border-white/10">
+                      <span className="text-xs font-semibold text-white">
+                        Story Comments ({storyComments.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setStoryCommentsOpen(false)}
+                        className="text-[11px] text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                    {storyComments.length === 0 ? (
+                      <p className="text-xs text-slate-400 py-2">
+                        No comments yet. Be the first chef to reply!
+                      </p>
+                    ) : (
+                      storyComments.map((c) => (
+                        <div key={c.id} className="text-xs space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-white truncate">{c.author}</span>
+                            <span className="text-[10px] text-slate-400 shrink-0">{c.time}</span>
+                          </div>
+                          <p className="text-slate-200 break-words">{c.text}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* Story Caption + Latest Comment Preview */}
+                <div className="space-y-1">
+                  <p className="text-xs text-white font-medium leading-snug drop-shadow">
+                    {activeStory.title}
+                  </p>
+                  {!storyCommentsOpen && latestComment && (
+                    <button
+                      type="button"
+                      onClick={() => setStoryCommentsOpen(true)}
+                      className="w-full text-left text-[11px] text-white/85 bg-white/10 hover:bg-white/15 rounded-lg px-2.5 py-1.5 truncate cursor-pointer"
+                    >
+                      <span className="font-semibold text-white">{latestComment.author}:</span>{' '}
+                      {latestComment.text}
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Reactions Row */}
+                <div className="flex items-center gap-2">
+                  {['❤️', '🔥', '👨‍🍳', '👏'].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleQuickReaction(emoji)}
+                      className="h-8 px-2.5 rounded-full bg-white/10 hover:bg-white/25 text-sm transition-transform active:scale-125 cursor-pointer"
+                      aria-label={`React ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Instagram / Facebook Bottom Thumb-Zone Bar: Reply Input + Comment Toggle + Like Heart */}
+                <div className="flex items-center gap-2">
+                  {onAddStoryComment && (
+                    <form onSubmit={handleStoryCommentSubmit} className="flex-1 flex items-center gap-1.5 min-w-0">
+                      <input
+                        ref={storyCommentInputRef}
+                        type="text"
+                        value={storyCommentInput}
+                        onFocus={() => setStoryInputFocused(true)}
+                        onBlur={() => setStoryInputFocused(false)}
+                        onChange={(e) => setStoryCommentInput(e.target.value)}
+                        placeholder="Comment on story..."
+                        maxLength={400}
+                        className="flex-1 min-w-0 min-h-[44px] px-4 py-2 text-xs bg-white/12 text-white placeholder:text-white/75 border border-white/30 rounded-full focus:outline-none focus:border-white focus:bg-black/60"
+                      />
+                      {storyCommentInput.trim() && (
+                        <button
+                          type="submit"
+                          aria-label="Send story comment"
+                          className="min-w-[44px] min-h-[44px] rounded-full bg-[#E86F24] hover:bg-[#C85814] text-white inline-flex items-center justify-center cursor-pointer shrink-0"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      )}
+                    </form>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setStoryCommentsOpen((prev) => !prev)}
+                    aria-label="View story comments"
+                    className={`min-h-[44px] px-3 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0 tabular-nums transition-colors ${
+                      storyCommentsOpen
+                        ? 'bg-white text-slate-900'
+                        : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>{storyComments.length}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleLikeStory?.(activeStory.id)}
+                    aria-label={activeStory.likedByMe ? 'Unlike story' : 'Like story'}
+                    className={`min-h-[44px] px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer shrink-0 tabular-nums transition-transform active:scale-110 ${
+                      activeStory.likedByMe
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    <Heart
+                      className={`w-4 h-4 ${
+                        activeStory.likedByMe ? 'fill-white text-white' : 'text-white'
+                      }`}
+                    />
+                    <span>{storyLikes.toLocaleString()}</span>
+                  </button>
+                </div>
+              </div>
             </div>
+
+            {/* Desktop Next Story Button */}
+            {activeStoryIndex < stories.length - 1 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goToStoryByIndex(activeStoryIndex + 1);
+                }}
+                aria-label="Next story"
+                className="hidden sm:flex items-center justify-center w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white ml-3 cursor-pointer shrink-0"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            )}
           </div>
         );
       })()}

@@ -664,7 +664,52 @@
         "expiresAtMs": {
           "type": "number"
         },
+        "likes": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5000000
+        },
+        "views": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "boostScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "isBoosted": {
+          "type": "boolean"
+        },
+        "likedByUids": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "comments": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "author": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "text": { "type": "string", "minLength": 1, "maxLength": 400 },
+              "time": { "type": "string", "minLength": 1, "maxLength": 40 }
+            },
+            "required": ["id", "author", "text", "time"]
+          }
+        },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
