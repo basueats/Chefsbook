@@ -1,5 +1,5 @@
-import type { Chef } from '../types';
-import { isGenericDefaultAvatarUrl } from './hdImageUrl';
+import type { Chef } from '../types.ts';
+import { isGenericDefaultAvatarUrl } from './hdImageUrl.ts';
 
 export const PROFILE_MINIMUM_COMPLETION_PCT = 30;
 

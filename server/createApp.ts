@@ -1079,97 +1079,117 @@ export function createApiApp(): express.Express {
 
   // Auth: Send Email OTP after validating required fields
   app.post('/api/auth/send-otp', async (req, res) => {
-    const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
-    const result = await issueEmailOtp({
-      purpose,
-      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    try {
+      const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
+      const result = await issueEmailOtp({
+        purpose,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.json({
+        email: result.email,
+        expiresInSeconds: result.expiresInSeconds,
+        deliveryMode: result.deliveryMode,
+        otpToken: result.otpToken,
+        smtpConfigured: getSmtpStatus(),
+      });
+    } catch (err) {
+      console.error('[Auth send-otp Error]', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to send verification code right now. Please try again.' });
     }
-    res.json({
-      email: result.email,
-      expiresInSeconds: result.expiresInSeconds,
-      deliveryMode: result.deliveryMode,
-      otpToken: result.otpToken,
-      smtpConfigured: getSmtpStatus(),
-    });
   });
 
   // Auth: Verify 6-digit Email OTP and issue Bearer session token (+ optional 30-day HttpOnly cookie)
   app.post('/api/auth/verify-otp', (req, res) => {
-    const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
-    const rememberMe = Boolean(req.body?.rememberMe);
-    const result = verifyEmailOtpAndAuthenticate({
-      purpose,
-      email: req.body?.email,
-      otp: req.body?.otp,
-      otpToken: req.body?.otpToken,
-      rememberFor30Days: rememberMe,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    try {
+      const purpose = req.body?.purpose === 'register' ? 'register' : 'login';
+      const rememberMe = Boolean(req.body?.rememberMe);
+      const result = verifyEmailOtpAndAuthenticate({
+        purpose,
+        email: req.body?.email,
+        otp: req.body?.otp,
+        otpToken: req.body?.otpToken,
+        rememberFor30Days: rememberMe,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      setSessionCookie(res, result.token, result.remembered);
+      res.json({
+        token: result.token,
+        chef: result.chef,
+        chefs: getPublicChefs(36),
+        totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+        rememberedUntil: result.remembered ? result.exp : null,
+      });
+    } catch (err) {
+      console.error('[Auth verify-otp Error]', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to verify OTP right now. Please try again.' });
     }
-    setSessionCookie(res, result.token, result.remembered);
-    res.json({
-      token: result.token,
-      chef: result.chef,
-      chefs: getPublicChefs(36),
-      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
-      rememberedUntil: result.remembered ? result.exp : null,
-    });
   });
 
   // Auth: Sign in with Google (Firebase ID token verified server-side); new accounts must complete profile pop-up
   app.post('/api/auth/google', async (req, res) => {
-    const rememberMe = Boolean(req.body?.rememberMe ?? true);
-    const result = await authenticateWithFirebaseGoogle({
-      idToken: req.body?.idToken,
-      rememberFor30Days: rememberMe,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+    try {
+      const rememberMe = Boolean(req.body?.rememberMe ?? true);
+      const result = await authenticateWithFirebaseGoogle({
+        idToken: req.body?.idToken,
+        rememberFor30Days: rememberMe,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      setSessionCookie(res, result.token, result.remembered);
+      void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
+      res.json({
+        token: result.token,
+        chef: result.chef,
+        chefs: getPublicChefs(36),
+        totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+        rememberedUntil: result.remembered ? result.exp : null,
+        requiresProfileCompletion: result.requiresProfileCompletion,
+      });
+    } catch (err) {
+      console.error('[Auth google Error]', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to complete Google sign-in right now. Please try again.' });
     }
-    setSessionCookie(res, result.token, result.remembered);
-    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
-    res.json({
-      token: result.token,
-      chef: result.chef,
-      chefs: getPublicChefs(36),
-      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
-      rememberedUntil: result.remembered ? result.exp : null,
-      requiresProfileCompletion: result.requiresProfileCompletion,
-    });
   });
 
   // Auth: Complete mandatory chef registration details for Google-authenticated chefs
   app.post('/api/auth/complete-profile', (req, res) => {
-    const authChef = extractBearerChef(req);
-    if (!authChef) {
-      res.status(401).json({ error: 'Authentication required. Please sign in first.' });
-      return;
+    try {
+      const authChef = extractBearerChef(req);
+      if (!authChef) {
+        res.status(401).json({ error: 'Authentication required. Please sign in first.' });
+        return;
+      }
+      const rememberMe = Boolean(req.body?.rememberMe ?? true);
+      const result = completeChefProfileInDb({
+        chef: authChef,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        rememberFor30Days: rememberMe,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      setSessionCookie(res, result.token, result.remembered);
+      res.json({
+        token: result.token,
+        chef: result.chef,
+        chefs: getPublicChefs(36),
+        totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
+        rememberedUntil: result.remembered ? result.exp : null,
+      });
+    } catch (err) {
+      console.error('[Auth complete-profile Error]', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to save chef profile right now. Please try again.' });
     }
-    const rememberMe = Boolean(req.body?.rememberMe ?? true);
-    const result = completeChefProfileInDb({
-      chef: authChef,
-      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-      rememberFor30Days: rememberMe,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-    setSessionCookie(res, result.token, result.remembered);
-    res.json({
-      token: result.token,
-      chef: result.chef,
-      chefs: getPublicChefs(36),
-      totalChefsCapacity: queryChefsPaginated({ page: 1, limit: 1 }).total,
-      rememberedUntil: result.remembered ? result.exp : null,
-    });
   });
 
   // Auth: Restore 30-day Remember Me HttpOnly cookie session
@@ -2627,6 +2647,32 @@ export function createApiApp(): express.Express {
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
+
+  // Guarantee JSON error responses for any Express error on /api/* (e.g. malformed JSON body or unexpected exception)
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number' &&
+        (err as { status: number }).status >= 400 &&
+        (err as { status: number }).status < 600
+          ? (err as { status: number }).status
+          : 500;
+      console.error('[API Error]', err instanceof Error ? err.message : err);
+      if (res.headersSent) return;
+      res.status(status).json({
+        error:
+          status === 400
+            ? 'Invalid request payload.'
+            : 'Internal server error. Please try again.',
+      });
+    }
+  );
 
   return app;
 }
