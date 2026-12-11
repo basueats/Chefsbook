@@ -93,7 +93,13 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
   const [workplace, setWorkplace] = useState(chef.currentWorkplace || '');
   const [city, setCity] = useState(chef.city || '');
   const [country, setCountry] = useState(chef.country || '');
-  const [experienceYears, setExperienceYears] = useState(chef.experienceYears || 5);
+  const [experienceYearsInput, setExperienceYearsInput] = useState<string>(
+    typeof chef.experienceYears === 'number' &&
+      Number.isFinite(chef.experienceYears) &&
+      chef.experienceYears >= 0
+      ? String(Math.min(60, Math.round(chef.experienceYears)))
+      : '0'
+  );
   const [phone, setPhone] = useState(chef.phone || '');
   const [availability, setAvailability] = useState(chef.availability || '');
   const [websiteUrl, setWebsiteUrl] = useState(chef.websiteUrl || '');
@@ -348,7 +354,12 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
           workplace: workplace.trim(),
           city: city.trim(),
           country: country.trim(),
-          experienceYears: Number(experienceYears) || 1,
+          experienceYears: (() => {
+            const cleaned = experienceYearsInput.trim();
+            if (!cleaned) return 0;
+            const parsed = Math.round(Number(cleaned));
+            return Number.isFinite(parsed) ? Math.min(60, Math.max(0, parsed)) : 0;
+          })(),
           phone: phone.trim(),
           availability: availability.trim(),
           websiteUrl: websiteUrl.trim(),
@@ -581,12 +592,26 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700">Years Experience *</span>
                 <input
-                  type="number"
-                  required
-                  min={1}
-                  max={60}
-                  value={experienceYears}
-                  onChange={(e) => setExperienceYears(Number(e.target.value) || 1)}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={2}
+                  placeholder="0"
+                  value={experienceYearsInput}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+                    setExperienceYearsInput(digits);
+                  }}
+                  onBlur={() => {
+                    const cleaned = experienceYearsInput.trim();
+                    if (!cleaned) {
+                      setExperienceYearsInput('0');
+                      return;
+                    }
+                    const parsed = Math.min(60, Math.max(0, Number(cleaned) || 0));
+                    setExperienceYearsInput(String(parsed));
+                  }}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
                 />
               </label>

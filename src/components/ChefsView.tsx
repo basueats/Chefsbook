@@ -183,7 +183,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   const [title, setTitle] = useState('Executive Chef');
   const [city, setCity] = useState('Dubai');
   const [country, setCountry] = useState('United Arab Emirates');
-  const [expYears, setExpYears] = useState(6);
+  const [expYearsInput, setExpYearsInput] = useState('0');
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>([
     'International',
     'Sustainability',
@@ -230,7 +230,10 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
       title: title.trim() || 'Culinary Professional',
       city: city.trim() || 'International',
       country: country.trim() || 'Global',
-      experienceYears: expYears,
+      experienceYears:
+        expYearsInput.trim() === ''
+          ? 0
+          : Math.min(60, Math.max(0, Math.round(Number(expYearsInput.trim()) || 0))),
       cuisines: selectedCuisines,
       bio: bio.trim(),
       avatar: avatarData,
@@ -247,6 +250,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
     setEmail('');
     setWorkplace('');
     setBio('');
+    setExpYearsInput('0');
     setAvatarData('');
     onSetShowRegisterModal(false);
     onSelectChef(result.chef);
@@ -1260,12 +1264,26 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700">Years Exp *</span>
                 <input
-                  type="number"
-                  required
-                  min={1}
-                  max={60}
-                  value={expYears}
-                  onChange={(e) => setExpYears(Number(e.target.value) || 0)}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={2}
+                  placeholder="0"
+                  value={expYearsInput}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+                    setExpYearsInput(digits);
+                  }}
+                  onBlur={() => {
+                    const cleaned = expYearsInput.trim();
+                    if (!cleaned) {
+                      setExpYearsInput('0');
+                      return;
+                    }
+                    const parsed = Math.min(60, Math.max(0, Number(cleaned) || 0));
+                    setExpYearsInput(String(parsed));
+                  }}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
                 />
               </label>

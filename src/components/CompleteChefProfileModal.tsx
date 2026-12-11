@@ -29,7 +29,13 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
   const [title, setTitle] = useState(chef.title || '');
   const [city, setCity] = useState(chef.city || '');
   const [country, setCountry] = useState(chef.country || '');
-  const [expYears, setExpYears] = useState<number>(chef.experienceYears > 0 ? chef.experienceYears : 4);
+  const [expYearsInput, setExpYearsInput] = useState<string>(
+    typeof chef.experienceYears === 'number' &&
+      Number.isFinite(chef.experienceYears) &&
+      chef.experienceYears >= 0
+      ? String(Math.min(60, Math.round(chef.experienceYears)))
+      : '0'
+  );
   const [selectedCuisines, setSelectedCuisines] = useState<string[]>(
     chef.cuisines && chef.cuisines.length > 0 ? chef.cuisines : ['International']
   );
@@ -87,8 +93,10 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
     if (city.trim().length < 2 || country.trim().length < 2) {
       return 'Please enter both your city and country.';
     }
-    if (!Number.isInteger(expYears) || expYears < 1 || expYears > 60) {
-      return 'Years of kitchen experience must be between 1 and 60.';
+    const parsedExpYears =
+      expYearsInput.trim() === '' ? 0 : Math.round(Number(expYearsInput.trim()));
+    if (!Number.isInteger(parsedExpYears) || parsedExpYears < 0 || parsedExpYears > 60) {
+      return 'Years of kitchen experience must be between 0 and 60.';
     }
     if (selectedCuisines.length === 0) {
       return 'Please pick at least one specialty or cuisine.';
@@ -129,7 +137,10 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
           title: title.trim(),
           city: city.trim(),
           country: country.trim(),
-          experienceYears: expYears,
+          experienceYears:
+            expYearsInput.trim() === ''
+              ? 0
+              : Math.min(60, Math.max(0, Math.round(Number(expYearsInput.trim()) || 0))),
           cuisines: selectedCuisines,
           bio: bio.trim(),
           avatar: avatarData,
@@ -282,12 +293,26 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-700">Years Experience *</span>
               <input
-                type="number"
-                required
-                min={1}
-                max={60}
-                value={expYears}
-                onChange={(e) => setExpYears(Number(e.target.value) || 0)}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={2}
+                placeholder="0"
+                value={expYearsInput}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 2);
+                  setExpYearsInput(digits);
+                }}
+                onBlur={() => {
+                  const cleaned = expYearsInput.trim();
+                  if (!cleaned) {
+                    setExpYearsInput('0');
+                    return;
+                  }
+                  const parsed = Math.min(60, Math.max(0, Number(cleaned) || 0));
+                  setExpYearsInput(String(parsed));
+                }}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-[#E86F24]"
               />
             </label>

@@ -778,9 +778,14 @@ export function mergeCloudChefIntoDb(
         ? existing.cuisines
         : ['International'],
     experienceYears:
-      typeof incoming.experienceYears === 'number' && incoming.experienceYears >= 1 && incoming.experienceYears <= 60
-        ? incoming.experienceYears
-        : existing?.experienceYears || 5,
+      typeof incoming.experienceYears === 'number' &&
+      Number.isFinite(incoming.experienceYears) &&
+      incoming.experienceYears >= 0 &&
+      incoming.experienceYears <= 60
+        ? Math.round(incoming.experienceYears)
+        : typeof existing?.experienceYears === 'number' && existing.experienceYears >= 0
+        ? existing.experienceYears
+        : 0,
     verified: Boolean(existing?.verified || incoming.verified),
     emailVerified: Boolean(existing?.emailVerified ?? incoming.emailVerified ?? true),
     profileCompleted: true,
@@ -1161,9 +1166,12 @@ export function validateRegistrationPayload(
     typeof body.country === 'string' && body.country.trim()
       ? body.country.replace(/\s+/g, ' ').trim().slice(0, 60)
       : 'International';
-  const rawExp = Number(body.experienceYears);
+  const rawExp =
+    body.experienceYears === '' || body.experienceYears === null || body.experienceYears === undefined
+      ? 0
+      : Number(body.experienceYears);
   const experienceYears =
-    Number.isFinite(rawExp) && rawExp >= 1 && rawExp <= 60 ? Math.round(rawExp) : 1;
+    Number.isFinite(rawExp) && rawExp >= 0 && rawExp <= 60 ? Math.round(rawExp) : 0;
   const rawCuisines = Array.isArray(body.cuisines)
     ? body.cuisines.filter((v): v is string => typeof v === 'string').join(',')
     : typeof body.cuisines === 'string'
@@ -2018,7 +2026,7 @@ async function fetchChefProfileFromFirestoreRest(params: {
       country: restoredCountry.slice(0, 60),
       avatar: restoredAvatar,
       cuisines: restoredCuisines.slice(0, 12),
-      experienceYears: restoredExp >= 1 && restoredExp <= 60 ? Math.round(restoredExp) : 0,
+      experienceYears: restoredExp >= 0 && restoredExp <= 60 ? Math.round(restoredExp) : 0,
       verified: readFsBool(pub, 'verified'),
       emailVerified: true,
       profileCompleted: false,
@@ -2172,9 +2180,11 @@ export async function authenticateWithFirebaseGoogle(params: {
             ? cloudRestored.cuisines
             : ['International'],
         experienceYears:
-          (existing?.experienceYears && existing.experienceYears > 0
+          typeof existing?.experienceYears === 'number' && existing.experienceYears >= 0
             ? existing.experienceYears
-            : cloudRestored?.experienceYears) || 1,
+            : typeof cloudRestored?.experienceYears === 'number' && cloudRestored.experienceYears >= 0
+            ? cloudRestored.experienceYears
+            : 0,
         verified: true,
         emailVerified: true,
         profileCompleted: true,
@@ -2239,7 +2249,7 @@ export async function authenticateWithFirebaseGoogle(params: {
       country: 'International',
       avatar: safeGooglePhoto,
       cuisines: ['International'],
-      experienceYears: 1,
+      experienceYears: 0,
       verified: true,
       emailVerified: true,
       profileCompleted: true,
@@ -2400,8 +2410,12 @@ export function updateChefProfileInDb(params: {
       .trim()
       .slice(0, 60) || 'International';
 
-  const rawExp = Math.round(Number(params.body.experienceYears ?? current.experienceYears));
-  const experienceYears = Number.isFinite(rawExp) && rawExp >= 1 && rawExp <= 60 ? rawExp : 1;
+  const rawExpInput =
+    params.body.experienceYears === ''
+      ? 0
+      : params.body.experienceYears ?? current.experienceYears ?? 0;
+  const rawExp = Math.round(Number(rawExpInput));
+  const experienceYears = Number.isFinite(rawExp) && rawExp >= 0 && rawExp <= 60 ? rawExp : 0;
 
   const rawCuisinesList =
     params.body.cuisines !== undefined

@@ -1417,7 +1417,11 @@ export function getFreshReelsStream(options?: {
   const allReels = feedsCache.reels || [];
   const excludeList = Array.isArray(options?.excludeIds) ? options.excludeIds.filter(Boolean) : [];
   const excludeSet = new Set(excludeList);
-  const seed = Number.isFinite(options?.seed) ? Number(options?.seed) : Math.floor(now / 1000);
+  const randomEntropy = Math.floor(Math.random() * 1_900_000_000) + 1;
+  const seed =
+    Number.isFinite(options?.seed) && Number(options?.seed) > 0
+      ? Number(options?.seed)
+      : randomEntropy ^ (now & 0x7fffffff);
   const maxBatch = Math.min(40, Math.max(8, Math.floor(options?.limit || 24)));
 
   const unseen = allReels.filter((r) => !excludeSet.has(r.id));
@@ -1428,12 +1432,18 @@ export function getFreshReelsStream(options?: {
     // Always place freshly shuffled unseen reels first, followed by oldest seen reels at the very tail
     ordered = [...deterministicShuffle(unseen, seed), ...deterministicShuffle(seen, seed + 17)];
   } else {
-    // All cached reels have been seen — rotate so the most recently watched reel is NEVER first
-    const mostRecentSeenId = excludeList[excludeList.length - 1];
+    // All cached reels have been seen — rotate so the most recently watched reels are NEVER first
+    const recentAvoidIds = new Set(excludeList.slice(-Math.min(5, Math.max(1, allReels.length - 1))));
     const rotated = deterministicShuffle(allReels, seed + 31);
-    if (mostRecentSeenId && rotated.length > 1 && rotated[0].id === mostRecentSeenId) {
-      const first = rotated.shift()!;
-      rotated.push(first);
+    if (recentAvoidIds.size > 0 && rotated.length > 1 && recentAvoidIds.has(rotated[0].id)) {
+      const freshHeadIdx = rotated.findIndex((r) => !recentAvoidIds.has(r.id));
+      if (freshHeadIdx > 0) {
+        const [picked] = rotated.splice(freshHeadIdx, 1);
+        rotated.unshift(picked);
+      } else {
+        const first = rotated.shift()!;
+        rotated.push(first);
+      }
     }
     ordered = rotated;
   }

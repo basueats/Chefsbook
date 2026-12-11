@@ -72,7 +72,7 @@ service cloud.firestore {
         (!('avatarLocked' in data) || data.avatarLocked is bool) &&
         data.cuisines is list && data.cuisines.size() >= 1 && data.cuisines.size() <= 12 &&
         data.cuisines[0] is string && data.cuisines[0].size() <= 60 &&
-        data.experienceYears is number && data.experienceYears >= 1 && data.experienceYears <= 60 &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
         data.verified is bool &&
         data.bio is string && data.bio.size() <= 1200 &&
         data.languages is list && data.languages.size() >= 1 && data.languages.size() <= 10 &&
@@ -148,7 +148,7 @@ service cloud.firestore {
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
         data.authorRole is string && data.authorRole.size() <= 100 &&
         data.authorWorkplace is string && data.authorWorkplace.size() <= 120 &&
-        data.authorExperienceYears is number && data.authorExperienceYears >= 1 && data.authorExperienceYears <= 60 &&
+        data.authorExperienceYears is number && data.authorExperienceYears >= 0 && data.authorExperienceYears <= 60 &&
         data.authorAvatar is string && data.authorAvatar.size() <= 260000 &&
         data.city is string && data.city.size() <= 100 &&
         data.category in ['Recipe', 'Book', 'Menu', 'Cooking Video', 'Photo', 'Job Posting', 'General'] &&

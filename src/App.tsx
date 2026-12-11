@@ -373,6 +373,94 @@ export default function App() {
     'media' | 'recipes' | 'books' | 'reels' | null
   >(null);
 
+  // Track seen reels & last opened reel persistently so closing/reopening or switching devices always shows a fresh reel
+  const SEEN_REELS_STORAGE_KEY = 'chefsbook_seen_reels_v1';
+  const LAST_OPENED_REEL_STORAGE_KEY = 'chefsbook_last_opened_reel_v1';
+
+  const makeFreshReelsSeed = () =>
+    ((Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x7fffffff)) >>> 0 || 1337;
+
+  const shuffleArrayRandom = <T,>(items: T[]): T[] => {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  };
+
+  const rotateReelsFreshly = (
+    list: CommunityPost[],
+    seenIds: string[],
+    avoidFirstId?: string
+  ): CommunityPost[] => {
+    if (list.length <= 1) return list;
+    const seenSet = new Set(seenIds);
+    const unseen = list.filter((r) => !seenSet.has(r.id) && r.id !== avoidFirstId);
+    const seen = list.filter((r) => seenSet.has(r.id) || r.id === avoidFirstId);
+
+    if (unseen.length > 0) {
+      return [...shuffleArrayRandom(unseen), ...shuffleArrayRandom(seen)];
+    }
+
+    // All cached reels have been seen: shuffle randomly and strictly avoid repeating recent opening reels
+    const recentAvoid = new Set<string>(
+      seenIds.slice(-Math.min(5, Math.max(1, list.length - 1)))
+    );
+    if (avoidFirstId) recentAvoid.add(avoidFirstId);
+    const shuffled = shuffleArrayRandom(list);
+    if (shuffled.length > 1 && recentAvoid.has(shuffled[0].id)) {
+      const freshIdx = shuffled.findIndex((r) => !recentAvoid.has(r.id));
+      if (freshIdx > 0) {
+        const [picked] = shuffled.splice(freshIdx, 1);
+        shuffled.unshift(picked);
+      } else if (avoidFirstId && shuffled[0].id === avoidFirstId) {
+        const first = shuffled.shift()!;
+        shuffled.push(first);
+      }
+    }
+    return shuffled;
+  };
+
+  const seenReelsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = window.localStorage.getItem(SEEN_REELS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed)
+          ? parsed.filter((id): id is string => typeof id === 'string').slice(-200)
+          : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+  const lastOpenedReelIdRef = useRef<string>(
+    (() => {
+      try {
+        return window.localStorage.getItem(LAST_OPENED_REEL_STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    })()
+  );
+  const reelsSessionSeedRef = useRef<number>(makeFreshReelsSeed());
+  const reelsPollInFlightRef = useRef<boolean>(false);
+  const prevActiveSectionForReelsRef = useRef<NavSection>(activeSection);
+  const reelsHiddenAtRef = useRef<number>(0);
+  // Pre-fetched fresh reels buffer: NEVER mutates active playing reel mid-playback (zero stutter!)
+  const pendingFreshReelsRef = useRef<{
+    reels: CommunityPost[];
+    meta?: ExternalFeedsResponse['meta']['reels'];
+  } | null>(null);
+  const activeSectionRef = useRef<NavSection>(activeSection);
+  activeSectionRef.current = activeSection;
+  const externalFeedsReelsLenRef = useRef<number>((externalFeeds.reels || []).length);
+  externalFeedsReelsLenRef.current = (externalFeeds.reels || []).length;
+  const [reelsRefreshSignal, setReelsRefreshSignal] = useState(0);
+
   // Live global web jobs auto-fetched every 10 minutes from /api/jobs/live
   const [liveWebJobs, setLiveWebJobs] = useState<CulinaryJob[]>([]);
   const [liveSources, setLiveSources] = useState<GroundingSource[]>([]);
@@ -514,7 +602,19 @@ export default function App() {
               },
             };
           }
-          return normalized;
+          // Randomize incoming reels against seen history so every device/open gets a fresh first reel
+          const freshOrderedReels =
+            normalizedReels.length > 1
+              ? rotateReelsFreshly(
+                  normalizedReels,
+                  seenReelsRef.current,
+                  lastOpenedReelIdRef.current
+                )
+              : normalizedReels;
+          return {
+            ...normalized,
+            reels: freshOrderedReels,
+          };
         });
       }
     } catch {
@@ -533,7 +633,19 @@ export default function App() {
         });
         if (res.ok) {
           const data = (await res.json()) as ExternalFeedsResponse;
-          setExternalFeeds(mergeExternalFeeds(data));
+          const normalized = mergeExternalFeeds(data);
+          const freshReels =
+            (normalized.reels?.length || 0) > 1
+              ? rotateReelsFreshly(
+                  normalized.reels || [],
+                  seenReelsRef.current,
+                  lastOpenedReelIdRef.current
+                )
+              : normalized.reels || [];
+          setExternalFeeds({
+            ...normalized,
+            reels: freshReels,
+          });
         }
       } catch {
         // keep current external feeds on static/offline host
@@ -925,31 +1037,17 @@ export default function App() {
     }
   }, [effectiveAdminToken, isAdminRoute, activeSection, adminPage, adminSearch, adminScope, fetchAdminDatabase]);
 
-  // Track seen reels persistently so quit/relaunch or returning never replays old watched reels
-  const SEEN_REELS_STORAGE_KEY = 'chefsbook_seen_reels_v1';
-  const seenReelsRef = useRef<string[]>(
-    (() => {
-      try {
-        const raw = window.localStorage.getItem(SEEN_REELS_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string').slice(-200) : [];
-      } catch {
-        return [];
-      }
-    })()
-  );
-  const reelsSessionSeedRef = useRef<number>(Date.now());
-  const reelsPollInFlightRef = useRef<boolean>(false);
-  // Pre-fetched fresh reels buffer: NEVER mutates active playing reel mid-playback (zero stutter!)
-  const pendingFreshReelsRef = useRef<{
-    reels: CommunityPost[];
-    meta?: ExternalFeedsResponse['meta']['reels'];
-  } | null>(null);
-  const activeSectionRef = useRef<NavSection>(activeSection);
-  activeSectionRef.current = activeSection;
-  const externalFeedsReelsLenRef = useRef<number>((externalFeeds.reels || []).length);
-  externalFeedsReelsLenRef.current = (externalFeeds.reels || []).length;
-  const [reelsRefreshSignal, setReelsRefreshSignal] = useState(0);
+  // Reels helpers and refs are initialized above fetchExternalFeedsCache so external fetches can rotate cleanly
+
+  const rememberOpenedFirstReel = useCallback((reelId: string) => {
+    if (!reelId) return;
+    lastOpenedReelIdRef.current = reelId;
+    try {
+      window.localStorage.setItem(LAST_OPENED_REEL_STORAGE_KEY, reelId);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   const markReelSeen = useCallback((reelId: string) => {
     if (!reelId) return;
@@ -967,10 +1065,18 @@ export default function App() {
   const applyIncomingReelsList = useCallback(
     (incoming: CommunityPost[], meta?: ExternalFeedsResponse['meta']['reels']) => {
       if (incoming.length === 0) return;
+      const rotated = rotateReelsFreshly(
+        incoming,
+        seenReelsRef.current,
+        lastOpenedReelIdRef.current
+      );
+      if (activeSectionRef.current === 'reels' && rotated[0]?.id) {
+        rememberOpenedFirstReel(rotated[0].id);
+      }
       setExternalFeeds((prev) => {
         const existingReels = prev.reels || [];
         const existingById = new Map(existingReels.map((r) => [r.id, r]));
-        const hydratedIncoming = incoming.map((r) => {
+        const hydratedIncoming = rotated.map((r) => {
           const old = existingById.get(r.id);
           return old
             ? {
@@ -993,7 +1099,7 @@ export default function App() {
         };
       });
     },
-    []
+    [rememberOpenedFirstReel]
   );
 
   // Append unseen reels to the bottom of the queue without jumping or interrupting the currently playing reel
@@ -1028,14 +1134,20 @@ export default function App() {
       if (reelsPollInFlightRef.current) return;
       reelsPollInFlightRef.current = true;
       try {
-        const seenList = seenReelsRef.current;
+        const freshSeed = makeFreshReelsSeed();
+        reelsSessionSeedRef.current = freshSeed;
+        const excludeSet = new Set<string>(seenReelsRef.current.slice(-139));
+        if (lastOpenedReelIdRef.current) {
+          excludeSet.add(lastOpenedReelIdRef.current);
+        }
+        const excludeList = Array.from(excludeSet);
         const qs = new URLSearchParams({
-          seed: String(reelsSessionSeedRef.current),
-          limit: '24',
-          t: String(Date.now()),
+          seed: String(freshSeed),
+          limit: '30',
+          t: `${Date.now()}-${Math.floor(Math.random() * 100000)}`,
         });
-        if (seenList.length > 0) {
-          qs.set('exclude', seenList.slice(-140).join(','));
+        if (excludeList.length > 0) {
+          qs.set('exclude', excludeList.join(','));
         }
         if (opts?.forceRefresh) {
           qs.set('refresh', '1');
@@ -1073,11 +1185,32 @@ export default function App() {
     [applyIncomingReelsList, appendFreshReelsList]
   );
 
+  // Immediately rotate already-loaded reels locally so reopening Reels ALWAYS starts on a fresh reel with zero lag
+  const rotateExistingReelsForFreshOpen = useCallback(() => {
+    setExternalFeeds((prev) => {
+      const existingReels = prev.reels || [];
+      if (existingReels.length <= 1) return prev;
+      const rotated = rotateReelsFreshly(
+        existingReels,
+        seenReelsRef.current,
+        lastOpenedReelIdRef.current
+      );
+      if (rotated[0]?.id) {
+        rememberOpenedFirstReel(rotated[0].id);
+      }
+      return {
+        ...prev,
+        reels: rotated,
+      };
+    });
+    setReelsRefreshSignal((s) => s + 1);
+  }, [rememberOpenedFirstReel]);
+
   // Called ONLY after a reel plays completely to the end (`onEnded`)
   const handleReelCompleted = useCallback(
     (completedReelId: string, isLastInBatch: boolean) => {
       markReelSeen(completedReelId);
-      reelsSessionSeedRef.current = Date.now();
+      reelsSessionSeedRef.current = makeFreshReelsSeed();
       const buffered = pendingFreshReelsRef.current;
 
       if (isLastInBatch) {
@@ -1094,55 +1227,89 @@ export default function App() {
     [markReelSeen, appendFreshReelsList, fetchFreshReelsTick]
   );
 
-  // Load initial reels once and refresh when returning to the app ONLY if NOT actively watching Reels
+  // Load fresh randomized reels on every app boot and when reopening/returning to the app
   useEffect(() => {
-    reelsSessionSeedRef.current = Date.now();
-    if (externalFeedsReelsLenRef.current === 0) {
-      void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
-    }
+    reelsSessionSeedRef.current = makeFreshReelsSeed();
+    void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
 
-    const handleInstantReturnRefresh = () => {
-      if (document.visibilityState === 'hidden') return;
-      // Never interrupt or jump back when the user resumes onto an active Reel
-      if (activeSectionRef.current === 'reels' && externalFeedsReelsLenRef.current > 0) {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        reelsHiddenAtRef.current = Date.now();
         return;
       }
-      reelsSessionSeedRef.current = Date.now();
+      const hiddenDurationMs = reelsHiddenAtRef.current ? Date.now() - reelsHiddenAtRef.current : 0;
+      reelsHiddenAtRef.current = 0;
+
+      // If user closed/backgrounded the mobile app/browser for >= 15s and reopened directly onto Reels,
+      // serve a fresh reel immediately; brief interruptions never disturb active playback.
+      if (activeSectionRef.current === 'reels' && externalFeedsReelsLenRef.current > 0) {
+        if (hiddenDurationMs >= 15_000) {
+          rotateExistingReelsForFreshOpen();
+          void fetchFreshReelsTick({ appendOnly: true });
+        }
+        return;
+      }
       void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
     };
 
-    document.addEventListener('visibilitychange', handleInstantReturnRefresh);
-    window.addEventListener('focus', handleInstantReturnRefresh);
-    window.addEventListener('pageshow', handleInstantReturnRefresh);
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        if (activeSectionRef.current === 'reels' && externalFeedsReelsLenRef.current > 0) {
+          rotateExistingReelsForFreshOpen();
+          void fetchFreshReelsTick({ appendOnly: true });
+        } else {
+          void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
 
     return () => {
-      document.removeEventListener('visibilitychange', handleInstantReturnRefresh);
-      window.removeEventListener('focus', handleInstantReturnRefresh);
-      window.removeEventListener('pageshow', handleInstantReturnRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [fetchFreshReelsTick]);
+  }, [fetchFreshReelsTick, rotateExistingReelsForFreshOpen]);
 
-  // Apply staged reels cleanly ONCE when entering Reels (no mid-playback reset), or hydrate when empty
+  // Every single time Reels is opened (or closed and reopened), immediately serve a fresh unseen reel
+  // without ever interrupting an active watching session.
   useEffect(() => {
+    const prevSection = prevActiveSectionForReelsRef.current;
+    prevActiveSectionForReelsRef.current = activeSection;
+
     if (activeSection === 'reels') {
-      if (pendingFreshReelsRef.current && pendingFreshReelsRef.current.reels.length > 0) {
-        const staged = pendingFreshReelsRef.current;
-        pendingFreshReelsRef.current = null;
-        applyIncomingReelsList(staged.reels, staged.meta);
+      if (prevSection !== 'reels') {
+        if (pendingFreshReelsRef.current && pendingFreshReelsRef.current.reels.length > 0) {
+          const staged = pendingFreshReelsRef.current;
+          pendingFreshReelsRef.current = null;
+          applyIncomingReelsList(staged.reels, staged.meta);
+          setReelsRefreshSignal((s) => s + 1);
+          void fetchFreshReelsTick({ appendOnly: true });
+        } else if (externalFeedsReelsLenRef.current > 0) {
+          rotateExistingReelsForFreshOpen();
+          void fetchFreshReelsTick({ appendOnly: true });
+        } else {
+          void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
+        }
       } else if (externalFeedsReelsLenRef.current === 0) {
-        reelsSessionSeedRef.current = Date.now();
         void fetchFreshReelsTick({ forceRotate: true, forceRefresh: false });
       }
       return;
     }
 
+    // When closing/leaving Reels, immediately stage a brand-new shuffled batch for the next open
+    if (prevSection === 'reels') {
+      void fetchFreshReelsTick({ bufferOnly: true, forceRefresh: false });
+      return;
+    }
+
     if (activeSection === 'feed' || activeSection === 'media') {
       if (externalFeedsReelsLenRef.current === 0) {
-        reelsSessionSeedRef.current = Date.now();
         void fetchFreshReelsTick({ forceRotate: false, forceRefresh: false });
       }
     }
-  }, [activeSection, applyIncomingReelsList, fetchFreshReelsTick]);
+  }, [activeSection, applyIncomingReelsList, fetchFreshReelsTick, rotateExistingReelsForFreshOpen]);
 
   // Auto-fetch 100+ real embedded Photos, Allrecipes Recipes, and Chefest Books when opening those sections
   const autoSyncedSectionRef = useRef<Record<string, boolean>>({});

@@ -62,7 +62,7 @@
         },
         "experienceYears": {
           "type": "number",
-          "description": "Years of professional culinary experience (1 to 60)."
+          "description": "Years of professional culinary experience (0 to 60)."
         },
         "verified": {
           "type": "boolean",

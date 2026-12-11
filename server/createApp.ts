@@ -1835,7 +1835,12 @@ export function createApiApp(): express.Express {
       authorName: chef.name,
       authorRole: chef.title || 'Chef',
       authorWorkplace: chef.currentWorkplace || 'Independent Kitchen',
-      authorExperienceYears: chef.experienceYears || 1,
+      authorExperienceYears:
+        typeof chef.experienceYears === 'number' &&
+        Number.isFinite(chef.experienceYears) &&
+        chef.experienceYears >= 0
+          ? Math.min(60, Math.round(chef.experienceYears))
+          : 0,
       authorAvatar: chef.avatar || '',
       city: `${chef.city || 'Global'}, ${chef.country || 'International'}`,
       category,
@@ -2476,6 +2481,8 @@ export function createApiApp(): express.Express {
 
   // External Content Feeds: Live 14-Source Social Feeds (LinkedIn/IG/FB/Reddit), Instagram Chef Reels, 250+ Chef Videos, 150+ Photos, 150 Allrecipes Recipes, 146 Chefest Books
   app.get('/api/feeds/external', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
     const current = getExternalFeeds();
     const pending: Promise<unknown>[] = [];
     if ((current.social?.length || 0) < 10) pending.push(syncSocialCommunityFeeds());
@@ -2492,11 +2499,25 @@ export function createApiApp(): express.Express {
     if (pending.length > 0) {
       await Promise.allSettled(pending);
     }
-    res.json(getExternalFeeds());
+    const latest = getExternalFeeds();
+    const latestReels = latest.reels || [];
+    const randomizedReels =
+      latestReels.length > 1
+        ? getFreshReelsStream({
+            limit: Math.min(40, latestReels.length),
+            seed: (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x7fffffff),
+            forceBackgroundRefresh: false,
+          }).reels
+        : latestReels;
+    res.json({
+      ...latest,
+      reels: randomizedReels,
+    });
   });
 
   app.get('/api/feeds/reels', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
     const forceRefresh = req.query.refresh === '1';
     const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude.slice(0, 4000) : '';
     const excludeIds = rawExclude
@@ -2507,7 +2528,10 @@ export function createApiApp(): express.Express {
           .slice(0, 150)
       : [];
     const rawSeed = Number(req.query.seed);
-    const seed = Number.isFinite(rawSeed) ? rawSeed : Math.floor(Date.now() / 1000);
+    const seed =
+      Number.isFinite(rawSeed) && rawSeed > 0
+        ? rawSeed
+        : (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x7fffffff);
     const rawLimit = Number(req.query.limit);
     const limit = Number.isFinite(rawLimit) ? Math.min(40, Math.max(8, Math.floor(rawLimit))) : 24;
 

@@ -304,7 +304,8 @@ export function saveChefProfileToFirestore(
     const cleanedLanguages = sanitizeStringList(chef.languages, 10, 40);
     const safeLanguages = cleanedLanguages.length > 0 ? cleanedLanguages : ['English'];
 
-    const safeExp = Math.min(60, Math.max(1, Math.round(Number(chef.experienceYears) || 5)));
+    const rawExp = Number(chef.experienceYears);
+    const safeExp = Number.isFinite(rawExp) ? Math.min(60, Math.max(0, Math.round(rawExp))) : 0;
 
     const safeName = safeMinString(chef.name, 2, 80, safeMinString(user.displayName, 2, 80, 'Chef Member'));
     const safeTitle = safeMinString(chef.title, 2, 100, 'Executive Chef');
@@ -497,7 +498,12 @@ function mapFirestorePublicChef(
     avatar: avatarStr,
     avatarLocked: Boolean(pub?.avatarLocked) || isCustomUploadedUrl(avatarStr),
     cuisines: Array.isArray(pub?.cuisines) ? pub.cuisines.map(String) : ['International'],
-    experienceYears: Number(pub?.experienceYears) || 5,
+    experienceYears:
+      typeof pub?.experienceYears === 'number' &&
+      Number.isFinite(pub.experienceYears) &&
+      pub.experienceYears >= 0
+        ? Math.min(60, Math.round(pub.experienceYears))
+        : 0,
     verified: Boolean(pub?.verified),
     emailVerified: Boolean(priv?.emailVerified ?? true),
     profileCompleted: true,
@@ -638,7 +644,9 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
       authorName: safeMinString(post.authorName, 2, 80, 'Chef Member'),
       authorRole: (post.authorRole || 'Chef').trim().slice(0, 100),
       authorWorkplace: (post.authorWorkplace || '').trim().slice(0, 120),
-      authorExperienceYears: Math.min(60, Math.max(1, Math.round(Number(post.authorExperienceYears) || 5))),
+      authorExperienceYears: Number.isFinite(Number(post.authorExperienceYears))
+        ? Math.min(60, Math.max(0, Math.round(Number(post.authorExperienceYears))))
+        : 0,
       authorAvatar: safeAvatar,
       city: (post.city || 'Global').trim().slice(0, 100),
       category: post.category,
@@ -719,7 +727,12 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
           authorName: String(d.authorName || 'Chef'),
           authorRole: String(d.authorRole || 'Chef'),
           authorWorkplace: String(d.authorWorkplace || ''),
-          authorExperienceYears: Number(d.authorExperienceYears) || 5,
+          authorExperienceYears:
+            typeof d.authorExperienceYears === 'number' &&
+            Number.isFinite(d.authorExperienceYears) &&
+            d.authorExperienceYears >= 0
+              ? Math.min(60, Math.round(d.authorExperienceYears))
+              : 0,
           authorAvatar: String(d.authorAvatar || REAL_CHEF_PHOTOS.chefJulian),
           city: String(d.city || 'Global'),
           category: (d.category as PostCategory) || 'General',
