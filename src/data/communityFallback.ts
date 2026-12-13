@@ -16,7 +16,7 @@ export function queryFallbackCommunityFeed(params: {
   limit: number;
   category: string;
   communityId: string;
-  sort: 'algorithm' | 'new' | 'top';
+  sort: 'algorithm' | 'friends' | 'new' | 'top';
   q: string;
   userPosts?: CommunityPost[];
 }) {

@@ -138,6 +138,8 @@ export interface CommunityGroup {
   coverImage: string;
 }
 
+export type ChefReactionType = 'like' | 'fire' | 'chef' | 'clap' | 'yum';
+
 export interface CommunityPost {
   id: string;
   communityId?: string;
@@ -158,7 +160,17 @@ export interface CommunityPost {
   embedType?: 'video' | 'linkedin' | 'instagram';
   externalUrl?: string;
   sourceLabel?: string;
-  sourcePlatform?: 'reddit' | 'linkedin' | 'instagram' | 'facebook' | 'youtube' | 'allrecipes' | 'chefest' | 'gronda';
+  sourcePlatform?:
+    | 'reddit'
+    | 'linkedin'
+    | 'instagram'
+    | 'facebook'
+    | 'youtube'
+    | 'allrecipes'
+    | 'chefest'
+    | 'gronda'
+    | 'mastodon'
+    | 'news';
   isExtracted?: boolean;
   isUserPost?: boolean;
   playCount?: number;
@@ -167,6 +179,10 @@ export interface CommunityPost {
   createdAtMs?: number;
   likes: number;
   views?: number;
+  shares?: number;
+  reactions?: Partial<Record<ChefReactionType, number>>;
+  myReaction?: ChefReactionType | null;
+  feedReason?: string;
   boostScore?: number;
   isBoosted?: boolean;
   algorithmScore?: number;

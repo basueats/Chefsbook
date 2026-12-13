@@ -3,6 +3,7 @@ import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import {
   Chef,
   ChefNotification,
+  ChefReactionType,
   ChefsPageResponse,
   ChefStory,
   CommunityGroup,
@@ -347,17 +348,24 @@ export default function App() {
   const feedFilterRef = useRef<FeedFilterState>(feedFilter);
   feedFilterRef.current = feedFilter;
   const feedRequestSeqRef = useRef(0);
-  const SEEN_FEED_STORAGE_KEY = 'chefsbook_seen_feed_v1';
-  const seenFeedIdsRef = useRef<string[]>(
+  const SEEN_FEED_COUNTS_STORAGE_KEY = 'chefsbook_seen_feed_counts_v2';
+  const seenFeedCountsRef = useRef<Record<string, number>>(
     (() => {
       try {
-        const raw = window.localStorage.getItem(SEEN_FEED_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed)
-          ? parsed.filter((id): id is string => typeof id === 'string').slice(-300)
-          : [];
+        const raw = window.localStorage.getItem(SEEN_FEED_COUNTS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clean: Record<string, number> = {};
+          for (const [k, v] of Object.entries(parsed).slice(-280)) {
+            if (typeof k === 'string' && typeof v === 'number' && v > 0) {
+              clean[k] = Math.min(3, Math.floor(v));
+            }
+          }
+          return clean;
+        }
+        return {};
       } catch {
-        return [];
+        return {};
       }
     })()
   );
@@ -658,22 +666,43 @@ export default function App() {
 
   const recordSeenFeedIds = useCallback((ids: string[]) => {
     if (ids.length === 0) return;
-    const prev = seenFeedIdsRef.current;
-    const set = new Set(prev);
+    const prev = seenFeedCountsRef.current;
+    const next: Record<string, number> = { ...prev };
     let changed = false;
     for (const id of ids) {
-      if (id && !set.has(id)) {
-        set.add(id);
+      if (!id) continue;
+      const currentCount = next[id] || 0;
+      if (currentCount < 3) {
+        next[id] = currentCount + 1;
         changed = true;
       }
     }
     if (!changed) return;
-    const next = Array.from(set).slice(-300);
-    seenFeedIdsRef.current = next;
+    const entries = Object.entries(next);
+    const trimmed =
+      entries.length > 280 ? Object.fromEntries(entries.slice(-280)) : next;
+    seenFeedCountsRef.current = trimmed;
     try {
-      window.localStorage.setItem(SEEN_FEED_STORAGE_KEY, JSON.stringify(next));
+      window.localStorage.setItem(SEEN_FEED_COUNTS_STORAGE_KEY, JSON.stringify(trimmed));
     } catch {
       // ignore storage quota errors
+    }
+  }, []);
+
+  const appendSeenParamsToQuery = useCallback((params: URLSearchParams) => {
+    const entries = Object.entries(seenFeedCountsRef.current);
+    if (entries.length === 0) return;
+    const seenOnce: string[] = [];
+    const seenTwice: string[] = [];
+    for (const [id, count] of entries) {
+      if (count >= 2) seenTwice.push(id);
+      else if (count >= 1) seenOnce.push(id);
+    }
+    if (seenOnce.length > 0) {
+      params.set('seenOnce', seenOnce.slice(-160).join(','));
+    }
+    if (seenTwice.length > 0) {
+      params.set('seenTwice', seenTwice.slice(-160).join(','));
     }
   }, []);
 
@@ -770,8 +799,8 @@ export default function App() {
           seed: String(opts?.seedOverride ?? feedSessionSeedRef.current),
           t: String(Date.now()),
         });
-        if ((opts?.excludeSeen ?? !append) && seenFeedIdsRef.current.length > 0) {
-          params.set('exclude', seenFeedIdsRef.current.slice(-160).join(','));
+        if (opts?.excludeSeen ?? !append) {
+          appendSeenParamsToQuery(params);
         }
         if (opts?.refresh) {
           params.set('refresh', '1');
@@ -807,7 +836,7 @@ export default function App() {
         }
       }
     },
-    [recordSeenFeedIds]
+    [appendSeenParamsToQuery, recordSeenFeedIds]
   );
 
   const lastFeedRefreshRef = useRef<number>(0);
@@ -960,39 +989,37 @@ export default function App() {
     };
     syncAll();
 
-    // Automatic hands-free refresh every 12s while user is on Feed:
-    // Visually refreshes the feed automatically when near the top, or silently updates & brings fresh posts ready
+    // Facebook-style silent live probe every 45s while user is on Feed:
+    // Checks for genuinely newer posts without interrupting reading, and surfaces a "New Posts" banner when fresh posts arrive.
     const feedLiveInterval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || activeSectionRef.current !== 'feed') return;
-      if (window.scrollY < 420) {
-        void refreshFeedFresh(true);
-      } else {
-        const probeQs = new URLSearchParams({
-          page: '1',
-          limit: '10',
-          category: feedFilterRef.current.category,
-          communityId: feedFilterRef.current.communityId,
-          sort: 'algorithm',
-          q: feedFilterRef.current.q,
-          seed: String(Date.now()),
-          refresh: '1',
-        });
-        if (seenFeedIdsRef.current.length > 0) {
-          probeQs.set('exclude', seenFeedIdsRef.current.slice(-160).join(','));
-        }
-        void fetch(`/api/feed/posts?${probeQs.toString()}`, { cache: 'no-store' })
-          .then((r) => (r.ok ? (r.json() as Promise<FeedPostsPageResponse>) : null))
-          .then((probe) => {
-            if (!probe || !Array.isArray(probe.posts)) return;
-            const currentIds = new Set(communityFeedPostsRef.current.map((p) => p.id));
-            const unseenCount = probe.posts.filter((p) => !currentIds.has(p.id)).length;
-            if (unseenCount > 0) {
-              setPendingNewPostsCount(unseenCount);
-            }
-          })
-          .catch(() => {});
+      const probeQs = new URLSearchParams({
+        page: '1',
+        limit: '12',
+        category: feedFilterRef.current.category,
+        communityId: feedFilterRef.current.communityId,
+        sort: feedFilterRef.current.sort,
+        q: feedFilterRef.current.q,
+        seed: String(Date.now()),
+        refresh: '1',
+      });
+      appendSeenParamsToQuery(probeQs);
+      const headers: Record<string, string> = {};
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-    }, 12_000);
+      void fetch(`/api/feed/posts?${probeQs.toString()}`, { headers, cache: 'no-store' })
+        .then((r) => (r.ok ? (r.json() as Promise<FeedPostsPageResponse>) : null))
+        .then((probe) => {
+          if (!probe || !Array.isArray(probe.posts)) return;
+          const currentIds = new Set(communityFeedPostsRef.current.slice(0, 15).map((p) => p.id));
+          const freshCount = probe.posts.filter((p) => !currentIds.has(p.id)).length;
+          if (freshCount > 0) {
+            setPendingNewPostsCount(freshCount);
+          }
+        })
+        .catch(() => {});
+    }, 45_000);
 
     const intervalId = window.setInterval(() => {
       fetchLiveJobsCache();
@@ -1001,7 +1028,9 @@ export default function App() {
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'hidden') return;
-      void refreshFeedFresh(false);
+      if (Date.now() - lastFeedRefreshRef.current > 45_000) {
+        void refreshFeedFresh(false);
+      }
     };
     const handleOnlineSync = () => syncAll();
     const handlePopState = () => {
@@ -2825,13 +2854,58 @@ export default function App() {
     const applyLike = (list: CommunityPost[]) =>
       list.map((p) =>
         p.id === postId
-          ? { ...p, likedByMe: !p.likedByMe, likes: p.likedByMe ? p.likes - 1 : p.likes + 1 }
+          ? {
+              ...p,
+              likedByMe: !p.likedByMe,
+              myReaction: !p.likedByMe ? ('like' as ChefReactionType) : null,
+              likes: p.likedByMe ? Math.max(0, p.likes - 1) : p.likes + 1,
+            }
           : p
       );
     setUserPosts(applyLike);
     setCommunityFeedPosts(applyLike);
     mutateExternalFeeds(applyLike);
     syncPostMutation(postId, { action: 'like' });
+  };
+
+  const handleReactPost = (postId: string, reaction: ChefReactionType) => {
+    const applyReact = (list: CommunityPost[]) =>
+      list.map((p) => {
+        if (p.id !== postId) return p;
+        const prevReaction = p.myReaction || (p.likedByMe ? 'like' : null);
+        const nextReaction: ChefReactionType | null = prevReaction === reaction ? null : reaction;
+        const counts: Partial<Record<ChefReactionType, number>> = { ...(p.reactions || {}) };
+        if (prevReaction) {
+          counts[prevReaction] = Math.max(0, (counts[prevReaction] || 1) - 1);
+          if (counts[prevReaction] === 0) delete counts[prevReaction];
+        }
+        if (nextReaction) {
+          counts[nextReaction] = (counts[nextReaction] || 0) + 1;
+        }
+        let nextLikes = p.likes;
+        if (!prevReaction && nextReaction) nextLikes += 1;
+        else if (prevReaction && !nextReaction) nextLikes = Math.max(0, nextLikes - 1);
+        return {
+          ...p,
+          reactions: counts,
+          myReaction: nextReaction,
+          likedByMe: Boolean(nextReaction),
+          likes: nextLikes,
+        };
+      });
+    setUserPosts(applyReact);
+    setCommunityFeedPosts(applyReact);
+    mutateExternalFeeds(applyReact);
+    syncPostMutation(postId, { action: 'react', reaction });
+  };
+
+  const handleSharePost = (postId: string) => {
+    const applyShare = (list: CommunityPost[]) =>
+      list.map((p) => (p.id === postId ? { ...p, shares: (p.shares || 0) + 1 } : p));
+    setUserPosts(applyShare);
+    setCommunityFeedPosts(applyShare);
+    mutateExternalFeeds(applyShare);
+    syncPostMutation(postId, { action: 'share' });
   };
 
   const handleToggleSavePost = (postId: string) => {
@@ -3271,10 +3345,13 @@ export default function App() {
             onCreateJobFromPost={handleCreateJob}
             onVotePost={handleVotePost}
             onToggleLikePost={handleToggleLikePost}
+            onReactPost={handleReactPost}
+            onSharePost={handleSharePost}
             onToggleSavePost={handleToggleSavePost}
             onAddComment={handleAddComment}
             onCreateCommunity={handleCreateCommunity}
             onToggleJoinCommunity={handleToggleJoinCommunity}
+            totalChefsCount={totalChefsCount}
             openCreateGroupSignal={createGroupSignal}
             openCreatePostSignal={createPostSignal}
           />

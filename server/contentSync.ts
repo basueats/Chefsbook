@@ -294,6 +294,11 @@ export async function syncBooksFeed(): Promise<ExternalFeedsResponse> {
 
           const publisherName = cleanPlainText(book.author, 80, 'Chefest Library');
 
+          const publishedMs =
+            book.publishedAt && Number.isFinite(Date.parse(book.publishedAt))
+              ? Math.min(Date.now(), Date.parse(book.publishedAt))
+              : Date.now() - (idx + 72) * 3_600_000;
+
           return {
             id: `ext-book-${idx}-${Buffer.from(link).toString('base64url').slice(0, 10)}`,
             authorId: 'source-chefest',
@@ -311,6 +316,7 @@ export async function syncBooksFeed(): Promise<ExternalFeedsResponse> {
             sourceLabel: 'chefest.supritamone.com',
             isExtracted: true,
             timestamp: publishedDate,
+            createdAtMs: publishedMs,
             likes: 18 + ((idx * 7) % 64),
             likedByMe: false,
             upvotes: 24 + ((idx * 9) % 80),
@@ -502,7 +508,7 @@ export async function syncRecipesFeed(): Promise<ExternalFeedsResponse> {
 
       if (interleaved.length > 0) {
         feedsCache.recipes = interleaved.slice(0, 150).map((card, idx) => {
-          const hoursAgo = 1 + (idx % 18);
+          const hoursAgo = 8 + (idx % 48);
           return {
             id: `ext-recipe-ar-${Buffer.from(card.recipeUrl).toString('base64url').slice(0, 16)}`,
             authorId: `source-allrecipes-${idx % REAL_AVATAR_POOL.length}`,
@@ -519,7 +525,8 @@ export async function syncRecipesFeed(): Promise<ExternalFeedsResponse> {
             externalUrl: card.recipeUrl,
             sourceLabel: `Allrecipes · ${card.categoryLabel}`,
             isExtracted: true,
-            timestamp: hoursAgo === 1 ? '1 hour ago' : `${hoursAgo} hours ago`,
+            timestamp: hoursAgo < 24 ? `${hoursAgo} hours ago` : `${Math.floor(hoursAgo / 24)} days ago`,
+            createdAtMs: Date.now() - hoursAgo * 3_600_000,
             likes: 28 + ((idx * 13) % 94),
             likedByMe: false,
             upvotes: 42 + ((idx * 11) % 115),
@@ -782,14 +789,18 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
         })
       );
 
-      // Sort newest-first and cap each photographer to at most 4 photos so the gallery is richly diverse
+      // Sort newest-first and strictly cap each photographer to at most 2 photos so one uploader never floods the feed
       collected.sort((a, b) => b.publishedMs - a.publishedMs);
       const authorCounts = new Map<string, number>();
       const diverse: typeof collected = [];
       for (const entry of collected) {
+        const titleStr = (entry.item.title || '').trim();
+        if (/^(ph\d+|scan\s*\d+|page\s*\d+)/i.test(titleStr) || /\bissue\s+number\b/i.test(titleStr)) {
+          continue;
+        }
         const authorKey = parseFlickrAuthorName(entry.item.author).toLowerCase();
         const count = authorCounts.get(authorKey) || 0;
-        if (count >= 4) continue;
+        if (count >= 2) continue;
         authorCounts.set(authorKey, count + 1);
         diverse.push(entry);
       }
@@ -838,6 +849,10 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
 
                   const idx = b + offset;
                   const slugId = Buffer.from(pageUrl).toString('base64url').slice(0, 14);
+                  const grondaCreatedMs =
+                    idx < 12
+                      ? Date.now() - (idx + 6) * 3_600_000
+                      : Date.now() - Math.min(14, Math.floor(idx / 6) + 1) * 86_400_000;
                   return {
                     id: `ext-gronda-${idx}-${slugId}`,
                     communityId: 'grp-photos',
@@ -855,8 +870,10 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
                     image: ogImg,
                     externalUrl: pageUrl,
                     sourceLabel: 'Gronda · Chef Creation',
+                    sourcePlatform: 'gronda' as const,
                     isExtracted: true,
-                    timestamp: idx < 12 ? `${idx + 1} hours ago` : `${Math.min(14, Math.floor(idx / 6) + 1)} days ago`,
+                    timestamp: idx < 12 ? `${idx + 6} hours ago` : `${Math.min(14, Math.floor(idx / 6) + 1)} days ago`,
+                    createdAtMs: grondaCreatedMs,
                     likes: 34 + ((idx * 11) % 140),
                     likedByMe: false,
                     upvotes: 48 + ((idx * 9) % 160),
@@ -878,8 +895,8 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
         // continue with Flickr media if Gronda is temporarily unreachable
       }
 
-      const finalMedia = diverse.length >= 100 ? diverse : collected;
-      const flickrPosts: CommunityPost[] = finalMedia.slice(0, 150).map(({ item, label }, idx) => {
+      const finalMedia = diverse.length > 0 ? diverse : collected;
+      const flickrPosts: CommunityPost[] = finalMedia.slice(0, 150).map(({ item, label, publishedMs }, idx) => {
         const authorName = parseFlickrAuthorName(item.author);
         const cleanTitle = cleanPlainText(item.title, 120);
         const displayTitle =
@@ -891,7 +908,8 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
           .filter((t) => t.length >= 2 && t.length <= 24)
           .slice(0, 6);
         const imgUrl = (item.media?.m || '').replace('_m.', '_z.');
-        const relTime = formatRelativeTimeFromIso(item.published, 'Recently');
+        const safePublishedMs = Math.min(Date.now(), publishedMs);
+        const relTime = formatRelativeTimeFromIso(new Date(safePublishedMs).toISOString(), 'Recently');
 
         return {
           id: `ext-photo-${idx}-${Buffer.from(item.link || String(idx)).toString('base64url').slice(0, 12)}`,
@@ -913,6 +931,7 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
           sourceLabel: label,
           isExtracted: true,
           timestamp: relTime,
+          createdAtMs: safePublishedMs,
           likes: 16 + ((idx * 9) % 88),
           likedByMe: false,
           upvotes: 22 + ((idx * 7) % 95),
@@ -1061,8 +1080,10 @@ export async function syncVideosFeed(): Promise<ExternalFeedsResponse> {
             embedUrl: `https://www.youtube.com/embed/${item.videoId}?rel=0`,
             externalUrl: `https://www.youtube.com/watch?v=${item.videoId}`,
             sourceLabel: `${item.channelName} · Cooking Video`,
+            sourcePlatform: 'youtube' as const,
             isExtracted: true,
             timestamp: formatRelativeTimeFromIso(item.publishedIso, 'Recently'),
+            createdAtMs: Math.min(Date.now(), item.publishedMs),
             likes: 24 + ((idx * 13) % 140),
             likedByMe: false,
             upvotes: 35 + ((idx * 11) % 180),
@@ -1527,97 +1548,233 @@ function parseRelativeLinkedInTimeToMs(raw: string | undefined, idx: number): nu
 
 async function fetchLiveRedditCommunities(): Promise<CommunityPost[]> {
   const subreddits: Array<{ slug: string; display: string; category: CommunityPost['category'] }> = [
-    { slug: 'culinaryplating', display: 'r/CulinaryPlating', category: 'Photo' },
-    { slug: 'chefit', display: 'r/Chefit', category: 'General' },
-    { slug: 'kitchenconfidential', display: 'r/KitchenConfidential', category: 'General' },
+    { slug: 'Cooking', display: 'r/Cooking', category: 'General' },
+    { slug: 'food', display: 'r/food', category: 'Photo' },
+    { slug: 'Chefit', display: 'r/Chefit', category: 'General' },
+    { slug: 'KitchenConfidential', display: 'r/KitchenConfidential', category: 'General' },
+    { slug: 'CulinaryPlating', display: 'r/CulinaryPlating', category: 'Photo' },
   ];
 
-  const buckets = await Promise.all(
-    subreddits.map(async (sub) => {
-      const items: CommunityPost[] = [];
+  // Query Arctic Shift sequentially with after=2d (without sort=desc, which triggers 422 timeouts)
+  const merged: CommunityPost[] = [];
+  const seenIds = new Set<string>();
+  for (let sIdx = 0; sIdx < subreddits.length; sIdx++) {
+    const sub = subreddits[sIdx];
+    try {
+      if (sIdx > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 140));
+      }
+      const res = await fetch(
+        `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub.slug)}&limit=18&after=2d`,
+        {
+          headers: { 'User-Agent': 'Chefsbook-LiveFeed/2.0' },
+          signal: AbortSignal.timeout(5500),
+        }
+      );
+      if (!res.ok) continue;
+      const json = await readJsonResponseSafely<{ data?: RedditArcticPost[] }>(
+        res,
+        'Reddit culinary feed'
+      );
+      for (const p of json.data || []) {
+        if (!p || !p.id || !p.title) continue;
+        if (p.over_18 || p.removed_by_category || p._meta?.was_deleted_later) continue;
+        if (!p.author || p.author === '[deleted]' || p.author === 'AutoModerator') continue;
+        const title = cleanPlainText(p.title, 180);
+        if (!title || /^\[.*removed.*\]$/i.test(title)) continue;
+
+        const postId = `social-reddit-${sub.slug.toLowerCase()}-${p.id}`;
+        if (seenIds.has(postId)) continue;
+        seenIds.add(postId);
+
+        const bodyRaw = cleanPlainText(p.selftext || '', 900);
+        const image = extractRealRedditImage(p);
+        const permalink =
+          typeof p.permalink === 'string' && p.permalink.startsWith('/')
+            ? `https://www.reddit.com${p.permalink}`
+            : `https://www.reddit.com/${sub.display}/`;
+        const rawCreatedMs =
+          typeof p.created_utc === 'number' && Number.isFinite(p.created_utc)
+            ? p.created_utc * 1000
+            : Date.now();
+        const createdMs = Math.min(Date.now(), rawCreatedMs);
+        const score = Math.max(1, Number(p.score) || 1);
+        const commentsCount = Math.max(0, Number(p.num_comments) || 0);
+
+        merged.push({
+          id: postId,
+          communityId: 'grp-social',
+          communityName: sub.display,
+          authorId: `reddit-u-${p.author.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`,
+          authorName: `u/${p.author}`,
+          authorRole: sub.display,
+          authorWorkplace: 'Reddit Chefs Community',
+          authorExperienceYears: 8,
+          authorAvatar: '',
+          city: sub.display,
+          category: image ? 'Photo' : sub.category,
+          title,
+          body:
+            bodyRaw ||
+            (image
+              ? `Shared live in ${sub.display} on Reddit.`
+              : `Live culinary discussion posted in ${sub.display}.`),
+          image,
+          externalUrl: permalink,
+          sourceLabel: `Reddit · ${sub.display}`,
+          sourcePlatform: 'reddit',
+          isExtracted: true,
+          timestamp: formatRelativeTimeFromIso(new Date(createdMs).toISOString(), 'Just now'),
+          createdAtMs: createdMs,
+          likes: score,
+          views: Math.max(40, score * 9 + commentsCount * 14),
+          likedByMe: false,
+          upvotes: score,
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        });
+      }
+    } catch {
+      // continue with remaining subreddits
+    }
+  }
+
+  merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  return merged;
+}
+
+interface MastodonStatus {
+  id?: string;
+  created_at?: string;
+  url?: string;
+  sensitive?: boolean;
+  spoiler_text?: string;
+  content?: string;
+  favourites_count?: number;
+  reblogs_count?: number;
+  replies_count?: number;
+  language?: string | null;
+  account?: {
+    id?: string;
+    username?: string;
+    acct?: string;
+    display_name?: string;
+    avatar?: string;
+  };
+  media_attachments?: Array<{
+    type?: string;
+    url?: string;
+    preview_url?: string;
+    description?: string | null;
+  }>;
+}
+
+const MASTODON_SPAM_RE =
+  /\b(donate|donation|gofundme|paypal|cashapp|venmo|ko-fi|patreon|fundraiser|buy food to eat|desperately need|please help my family|crypto|nft|airdrop|giveaway|onlyfans|promo code|discount code|affiliate|click link in bio|bitcoin|ethereum)\b/i;
+
+async function fetchLiveMastodonCulinary(): Promise<CommunityPost[]> {
+  const tags: Array<{ tag: string; label: string; category: CommunityPost['category'] }> = [
+    { tag: 'cooking', label: '#cooking', category: 'General' },
+    { tag: 'baking', label: '#baking', category: 'Recipe' },
+    { tag: 'chef', label: '#chef', category: 'General' },
+    { tag: 'foodphotography', label: '#foodphotography', category: 'Photo' },
+  ];
+
+  const collected: CommunityPost[] = [];
+  const seenIds = new Set<string>();
+
+  await Promise.all(
+    tags.map(async ({ tag, label, category }) => {
       try {
         const res = await fetch(
-          `https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=${encodeURIComponent(sub.slug)}&limit=35&sort=desc`,
+          `https://mastodon.social/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=16`,
           {
-            headers: { 'User-Agent': 'Chefsbook-LiveFeed/1.0' },
-            signal: AbortSignal.timeout(9000),
+            headers: { 'User-Agent': 'Chefsbook-LiveFeed/2.0', Accept: 'application/json' },
+            signal: AbortSignal.timeout(5500),
           }
         );
-        if (!res.ok) return items;
-        const json = await readJsonResponseSafely<{ data?: RedditArcticPost[] }>(
-          res,
-          'Reddit culinary feed'
-        );
-        for (const p of json.data || []) {
-          if (!p || !p.id || !p.title) continue;
-          if (p.over_18 || p.removed_by_category || p._meta?.was_deleted_later) continue;
-          if (!p.author || p.author === '[deleted]' || p.author === 'AutoModerator') continue;
-          const title = cleanPlainText(p.title, 180);
-          if (!title || /^\[.*removed.*\]$/i.test(title)) continue;
+        if (!res.ok) return;
+        const statuses = await readJsonResponseSafely<MastodonStatus[]>(res, 'Mastodon culinary tag');
+        if (!Array.isArray(statuses)) return;
 
-          const bodyRaw = cleanPlainText(p.selftext || '', 900);
-          const image = extractRealRedditImage(p);
-          const permalink =
-            typeof p.permalink === 'string' && p.permalink.startsWith('/')
-              ? `https://www.reddit.com${p.permalink}`
-              : `https://www.reddit.com/${sub.display}/`;
-          const createdMs =
-            typeof p.created_utc === 'number' && Number.isFinite(p.created_utc)
-              ? p.created_utc * 1000
-              : Date.now();
-          const score = Math.max(1, Number(p.score) || 1);
-          const commentsCount = Math.max(0, Number(p.num_comments) || 0);
+        for (const st of statuses) {
+          if (!st || !st.id || st.sensitive || st.spoiler_text) continue;
+          if (st.language && st.language !== 'en') continue;
+          const postId = `social-mastodon-${st.id}`;
+          if (seenIds.has(postId)) continue;
 
-          items.push({
-            id: `social-reddit-${sub.slug}-${p.id}`,
+          const plainBody = cleanPlainText(
+            (st.content || '')
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<\/p>/gi, '\n'),
+            700
+          );
+          if (!plainBody || plainBody.length < 24) continue;
+          if (MASTODON_SPAM_RE.test(plainBody)) continue;
+
+          const imageAttachment = (st.media_attachments || []).find(
+            (m) => m && m.type === 'image' && isSafeHttpUrl(m.url)
+          );
+          const image = imageAttachment?.url;
+          // Require either genuine culinary relevance or a real dish photo
+          if (!image && !CULINARY_RELEVANCE_RE.test(plainBody)) continue;
+
+          seenIds.add(postId);
+          const parsedMs = st.created_at ? Date.parse(st.created_at) : Date.now();
+          const createdMs = Number.isFinite(parsedMs) ? Math.min(Date.now(), parsedMs) : Date.now();
+          const rawAuthor = cleanPlainText(
+            st.account?.display_name || st.account?.username || 'Chef Creator',
+            56,
+            'Chef Creator'
+          );
+          const authorName = rawAuthor.replace(/:[a-zA-Z0-9_+-]+:/g, '').trim() || 'Chef Creator';
+          const firstLine = plainBody.split(/\n|(?<=[.!?])\s+/)[0] || plainBody;
+          const title = firstLine.length > 110 ? `${firstLine.slice(0, 107).trim()}...` : firstLine;
+          const favs = Math.max(0, Number(st.favourites_count) || 0);
+          const reblogs = Math.max(0, Number(st.reblogs_count) || 0);
+          const replies = Math.max(0, Number(st.replies_count) || 0);
+          const avatarUrl = isSafeHttpUrl(st.account?.avatar) ? st.account!.avatar! : '';
+
+          collected.push({
+            id: postId,
             communityId: 'grp-social',
-            communityName: sub.display,
-            authorId: `reddit-u-${p.author.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`,
-            authorName: `u/${p.author}`,
-            authorRole: sub.display,
-            authorWorkplace: 'Reddit Chefs Community',
-            authorExperienceYears: 8,
-            authorAvatar: '',
-            city: sub.display,
-            category: image ? 'Photo' : sub.category,
+            communityName: `mastodon/${label}`,
+            authorId: `mastodon-${(st.account?.acct || st.account?.id || st.id).toLowerCase().replace(/[^a-z0-9_.-]/g, '')}`,
+            authorName,
+            authorRole: `Live Culinary · ${label}`,
+            authorWorkplace: 'Mastodon Food Community',
+            authorExperienceYears: 7,
+            authorAvatar: avatarUrl,
+            city: 'Global Kitchen',
+            category: image ? 'Photo' : category,
             title,
-            body:
-              bodyRaw ||
-              (image
-                ? `Shared live in ${sub.display} on Reddit.`
-                : `Live culinary discussion posted in ${sub.display}.`),
+            body: plainBody,
             image,
-            externalUrl: permalink,
-            sourceLabel: `Reddit · ${sub.display}`,
-            sourcePlatform: 'reddit',
+            externalUrl: isSafeHttpUrl(st.url) ? st.url : undefined,
+            sourceLabel: `Live Kitchen · ${label}`,
+            sourcePlatform: 'mastodon',
             isExtracted: true,
             timestamp: formatRelativeTimeFromIso(new Date(createdMs).toISOString(), 'Just now'),
             createdAtMs: createdMs,
-            likes: score,
-            views: Math.max(40, score * 9 + commentsCount * 14),
+            likes: Math.max(3, favs + reblogs * 2),
+            shares: reblogs,
+            views: Math.max(35, (favs + reblogs + replies + 4) * 11),
             likedByMe: false,
-            upvotes: score,
+            upvotes: Math.max(4, favs + reblogs),
             userVote: 0,
             savedByMe: false,
             comments: [],
           });
         }
       } catch {
-        // continue with remaining subreddits
+        // continue with remaining tags
       }
-      return items;
     })
   );
 
-  // Interleave CulinaryPlating, Chefit, and KitchenConfidential so every refresh shows all 3 subreddits
-  const merged: CommunityPost[] = [];
-  const maxLen = Math.max(...buckets.map((b) => b.length), 0);
-  for (let i = 0; i < maxLen; i++) {
-    for (const bucket of buckets) {
-      if (bucket[i]) merged.push(bucket[i]);
-    }
-  }
-  return merged;
+  collected.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  return collected;
 }
 
 async function fetchLiveLinkedInWorldchefs(): Promise<CommunityPost[]> {
@@ -1703,7 +1860,7 @@ async function fetchLiveLinkedInWorldchefs(): Promise<CommunityPost[]> {
 
 async function fetchGoogleNewsSocialRss(params: {
   query: string;
-  platform: 'linkedin' | 'instagram' | 'facebook';
+  platform: 'linkedin' | 'instagram' | 'facebook' | 'news';
   sourceLabel: string;
   communityName: string;
   defaultAuthor: string;
@@ -1728,10 +1885,12 @@ async function fetchGoogleNewsSocialRss(params: {
       const rawTitle = cleanPlainText(block.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '', 260);
       const rawLink = cleanPlainText(block.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '', 500);
       const pubDate = cleanPlainText(block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '', 80);
+      const rawSource = cleanPlainText(block.match(/<source[^>]*>([\s\S]*?)<\/source>/)?.[1] || '', 60);
       if (!rawTitle || rawTitle.length < 14) continue;
 
       const cleanedHeadline = rawTitle
         .replace(/\s+-\s+(LinkedIn|Instagram|Facebook)\s*$/i, '')
+        .replace(rawSource ? new RegExp(`\\s+-\\s+${rawSource.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i') : /$^/, '')
         .trim();
       const dedupeKey = cleanedHeadline.toLowerCase().slice(0, 72);
       if (seen.has(dedupeKey)) continue;
@@ -1739,14 +1898,20 @@ async function fetchGoogleNewsSocialRss(params: {
 
       const link = isSafeHttpUrl(rawLink) ? rawLink : params.fallbackSourceUrl;
       const parsedMs = pubDate ? Date.parse(pubDate) : NaN;
-      const createdMs = Number.isFinite(parsedMs) ? parsedMs : Date.now() - (i + 1) * 3_600_000;
+      const createdMs = Number.isFinite(parsedMs)
+        ? Math.min(Date.now(), parsedMs)
+        : Date.now() - (i + 1) * 3_600_000;
 
-      // Try extracting real @handle from Instagram post text when present
+      // Try extracting real @handle from Instagram post text or real publisher name for live culinary news
       const igHandleMatch =
         params.platform === 'instagram'
           ? cleanedHeadline.match(/@([a-zA-Z0-9_.]{3,30})/)
           : null;
-      const authorName = igHandleMatch ? `@${igHandleMatch[1]}` : params.defaultAuthor;
+      const authorName = igHandleMatch
+        ? `@${igHandleMatch[1]}`
+        : params.platform === 'news' && rawSource
+        ? rawSource
+        : params.defaultAuthor;
 
       const title =
         cleanedHeadline.length > 118 ? `${cleanedHeadline.slice(0, 115).trim()}...` : cleanedHeadline;
@@ -1761,7 +1926,7 @@ async function fetchGoogleNewsSocialRss(params: {
         authorId: `social-${params.platform}-${authorName.toLowerCase().replace(/[^a-z0-9_]+/g, '')}`,
         authorName,
         authorRole: params.defaultRole,
-        authorWorkplace: params.sourceLabel,
+        authorWorkplace: rawSource || params.sourceLabel,
         authorExperienceYears: 10,
         authorAvatar: '',
         city: params.sourceLabel,
@@ -1800,6 +1965,9 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
     try {
       const [
         redditPosts,
+        mastodonPosts,
+        freshCulinaryNews1h,
+        freshCulinaryNews1d,
         worldchefsLinkedIn,
         liChef,
         liCulinary,
@@ -1813,26 +1981,47 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
         fbChefsGroup,
       ] = await Promise.all([
         fetchLiveRedditCommunities(),
+        fetchLiveMastodonCulinary(),
+        fetchGoogleNewsSocialRss({
+          query: '(chef OR michelin OR restaurant OR "culinary" OR recipe OR pastry) when:2h',
+          platform: 'news',
+          sourceLabel: 'Live Culinary Wire',
+          communityName: 'c/global-chef-social',
+          defaultAuthor: 'Culinary Wire',
+          defaultRole: 'Live Culinary News',
+          fallbackSourceUrl: 'https://news.google.com/',
+          limitCount: 20,
+        }),
+        fetchGoogleNewsSocialRss({
+          query: '("executive chef" OR "michelin star" OR "fine dining" OR "restaurant opening" OR "new menu") when:1d',
+          platform: 'news',
+          sourceLabel: 'Chef Industry Dispatch',
+          communityName: 'c/global-chef-social',
+          defaultAuthor: 'Culinary Dispatch',
+          defaultRole: 'Chef Industry News',
+          fallbackSourceUrl: 'https://news.google.com/',
+          limitCount: 18,
+        }),
         fetchLiveLinkedInWorldchefs(),
         fetchGoogleNewsSocialRss({
-          query: 'site:linkedin.com/posts "#chef" when:14d',
+          query: 'site:linkedin.com/posts "#chef" when:7d',
           platform: 'linkedin',
           sourceLabel: 'LinkedIn · #chef',
           communityName: 'linkedin/#chef',
           defaultAuthor: 'LinkedIn #chef',
           defaultRole: 'LinkedIn Culinary Feed',
           fallbackSourceUrl: 'https://www.linkedin.com/feed/hashtag/?keywords=chef',
-          limitCount: 16,
+          limitCount: 14,
         }),
         fetchGoogleNewsSocialRss({
-          query: 'site:linkedin.com/posts "#culinary" when:14d',
+          query: 'site:linkedin.com/posts "#culinary" when:7d',
           platform: 'linkedin',
           sourceLabel: 'LinkedIn · #culinary',
           communityName: 'linkedin/#culinary',
           defaultAuthor: 'LinkedIn #culinary',
           defaultRole: 'LinkedIn Culinary Feed',
           fallbackSourceUrl: 'https://www.linkedin.com/feed/hashtag/?keywords=culinary',
-          limitCount: 16,
+          limitCount: 14,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:linkedin.com/posts "#foodinnovation" when:14d',
@@ -1842,7 +2031,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: 'LinkedIn #foodinnovation',
           defaultRole: 'Food Innovation Network',
           fallbackSourceUrl: 'https://www.linkedin.com/feed/hashtag/?keywords=foodinnovation',
-          limitCount: 16,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:linkedin.com/posts "#hospitality" when:14d',
@@ -1852,7 +2041,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: 'LinkedIn #hospitality',
           defaultRole: 'Hospitality Leaders',
           fallbackSourceUrl: 'https://www.linkedin.com/feed/hashtag/?keywords=hospitality',
-          limitCount: 16,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:instagram.com/worldchefs OR (site:instagram.com "worldchefs") when:30d',
@@ -1862,7 +2051,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: '@worldchefs',
           defaultRole: 'Worldchefs Official',
           fallbackSourceUrl: 'https://www.instagram.com/worldchefs/',
-          limitCount: 14,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:instagram.com/chefsroll OR (site:instagram.com "chefsroll") when:30d',
@@ -1872,7 +2061,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: '@chefsroll',
           defaultRole: 'Chefs Roll Community',
           fallbackSourceUrl: 'https://www.instagram.com/chefsroll/',
-          limitCount: 14,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:instagram.com/chefsofinstagram OR (site:instagram.com "chefsofinstagram") when:30d',
@@ -1882,7 +2071,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: '@chefsofinstagram',
           defaultRole: 'Chefs of Instagram',
           fallbackSourceUrl: 'https://www.instagram.com/chefsofinstagram/',
-          limitCount: 14,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:instagram.com ("thebestchefs" OR "thebestchefawards" OR "The Best Chef")',
@@ -1892,7 +2081,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: '@thebestchefs',
           defaultRole: 'The Best Chef Awards',
           fallbackSourceUrl: 'https://www.instagram.com/thebestchefs/',
-          limitCount: 14,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:instagram.com/michelinguide OR (site:instagram.com "michelinguide") when:30d',
@@ -1902,7 +2091,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: '@michelinguide',
           defaultRole: 'MICHELIN Guide',
           fallbackSourceUrl: 'https://www.instagram.com/michelinGuide/',
-          limitCount: 14,
+          limitCount: 12,
         }),
         fetchGoogleNewsSocialRss({
           query: 'site:facebook.com ("chefsandcooksworldwide" OR "chefs and cooks" OR "worldchefs" OR "executive chef") when:30d',
@@ -1912,43 +2101,45 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           defaultAuthor: 'Chefs & Cooks Worldwide',
           defaultRole: 'Facebook Chefs Community',
           fallbackSourceUrl: 'https://www.facebook.com/groups/chefsandcooksworldwide',
-          limitCount: 18,
+          limitCount: 14,
         }),
       ]);
 
-      // Interleave across all 4 platforms (Reddit with real photos, LinkedIn Worldchefs with real photos & embeds, LinkedIn hashtags, Instagram 5 accounts, Facebook group)
-      const buckets: CommunityPost[][] = [
-        redditPosts,
-        worldchefsLinkedIn,
-        igMichelin,
-        liChef,
-        igChefsroll,
-        fbChefsGroup,
-        igWorldchefs,
-        liCulinary,
-        igTheBestChefs,
-        liFoodInnovation,
-        igChefsofIg,
-        liHospitality,
+      const allFresh: CommunityPost[] = [
+        ...mastodonPosts,
+        ...redditPosts,
+        ...freshCulinaryNews1h,
+        ...freshCulinaryNews1d,
+        ...worldchefsLinkedIn,
+        ...igMichelin,
+        ...liChef,
+        ...igChefsroll,
+        ...fbChefsGroup,
+        ...igWorldchefs,
+        ...liCulinary,
+        ...igTheBestChefs,
+        ...liFoodInnovation,
+        ...igChefsofIg,
+        ...liHospitality,
       ];
 
-      const merged: CommunityPost[] = [];
+      // Deduplicate and sort strictly newest-first by createdAtMs so 1m/5m/15m/1h posts always sit at the top
+      const deduped: CommunityPost[] = [];
       const seenIds = new Set<string>();
-      const maxLen = Math.max(...buckets.map((b) => b.length), 0);
-      for (let i = 0; i < maxLen && merged.length < 240; i++) {
-        for (const bucket of buckets) {
-          const item = bucket[i];
-          if (!item || seenIds.has(item.id)) continue;
-          seenIds.add(item.id);
-          merged.push(item);
-        }
+      for (const item of allFresh) {
+        if (!item || seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        deduped.push(item);
       }
+      deduped.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
-      if (merged.length > 0) {
+      if (deduped.length > 0) {
         const existing = feedsCache.social || [];
-        const mergedIds = new Set(merged.map((p) => p.id));
-        const retained = existing.filter((p) => !mergedIds.has(p.id)).slice(0, 80);
-        feedsCache.social = [...merged, ...retained].slice(0, 280);
+        const freshIds = new Set(deduped.map((p) => p.id));
+        const retained = existing.filter((p) => !freshIds.has(p.id)).slice(0, 80);
+        const combined = [...deduped, ...retained];
+        combined.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        feedsCache.social = combined.slice(0, 320);
         feedsCache.meta.social = {
           lastSyncedAt: nowIso,
           error: null,

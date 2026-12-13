@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import type express from 'express';
-import type { CommunityGroup, CommunityPost } from '../src/types.ts';
+import type { ChefReactionType, CommunityGroup, CommunityPost } from '../src/types.ts';
 import { REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
 import { getExternalFeeds } from './contentSync.ts';
 import {
@@ -96,6 +96,9 @@ export const DEFAULT_COMMUNITIES: CommunityGroup[] = [
 interface PersistedPostInteraction {
   likes?: number;
   views?: number;
+  shares?: number;
+  reactions?: Partial<Record<ChefReactionType, number>>;
+  myReaction?: ChefReactionType | null;
   upvotes?: number;
   boostScore?: number;
   isBoosted?: boolean;
@@ -268,10 +271,14 @@ function defaultBaselineViews(post: CommunityPost): number {
 export function applySavedInteractions(post: CommunityPost): CommunityPost {
   const patch = feedMutations.interactions[post.id];
   const baseViews = defaultBaselineViews(post);
+  const baseShares = typeof post.shares === 'number' ? post.shares : 0;
   if (!patch) {
     return {
       ...post,
       views: baseViews,
+      shares: baseShares,
+      reactions: post.reactions || {},
+      myReaction: post.myReaction ?? (post.likedByMe ? 'like' : null),
       boostScore: post.boostScore ?? 0,
       isBoosted: Boolean(post.isBoosted),
     };
@@ -280,6 +287,12 @@ export function applySavedInteractions(post: CommunityPost): CommunityPost {
     ...post,
     likes: typeof patch.likes === 'number' ? patch.likes : post.likes,
     views: typeof patch.views === 'number' ? patch.views : baseViews,
+    shares: typeof patch.shares === 'number' ? patch.shares : baseShares,
+    reactions: patch.reactions ? { ...patch.reactions } : post.reactions || {},
+    myReaction:
+      patch.myReaction !== undefined
+        ? patch.myReaction
+        : post.myReaction ?? (patch.likedByMe ?? post.likedByMe ? 'like' : null),
     upvotes: typeof patch.upvotes === 'number' ? patch.upvotes : post.upvotes,
     boostScore: typeof patch.boostScore === 'number' ? patch.boostScore : post.boostScore ?? 0,
     isBoosted: typeof patch.isBoosted === 'boolean' ? patch.isBoosted : Boolean(post.isBoosted),
@@ -290,19 +303,120 @@ export function applySavedInteractions(post: CommunityPost): CommunityPost {
   };
 }
 
-function inferPostCreatedAtMs(post: CommunityPost, indexHint = 0): number {
-  if (typeof post.createdAtMs === 'number' && post.createdAtMs > 0) {
-    return post.createdAtMs;
+export function formatLiveRelativeTimestamp(createdAtMs: number, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin === 1) return '1 min ago';
+  if (diffMin < 60) return `${diffMin} mins ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr === 1) return '1 hour ago';
+  if (diffHr < 24) return `${diffHr} hours ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return '1 day ago';
+  if (diffDays < 7) return `${diffDays} days ago`;
+  return new Date(createdAtMs).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function parseTimestampStringToMs(raw: string | undefined, nowMs: number): number | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'just now' || lower === 'now') return nowMs - 20_000;
+
+  const secM = /^(\d+)\s*(?:s|sec|secs|second|seconds)\b/.exec(lower);
+  if (secM) return nowMs - Number(secM[1]) * 1000;
+
+  const minM = /^(\d+)\s*(?:m|min|mins|minute|minutes)\b/.exec(lower);
+  if (minM) return nowMs - Number(minM[1]) * 60_000;
+
+  const hrM = /^(\d+)\s*(?:h|hr|hrs|hour|hours)\b/.exec(lower);
+  if (hrM) return nowMs - Number(hrM[1]) * 3_600_000;
+
+  const dayM = /^(\d+)\s*(?:d|day|days)\b/.exec(lower);
+  if (dayM) return nowMs - Number(dayM[1]) * 86_400_000;
+
+  const wkM = /^(\d+)\s*(?:w|wk|wks|week|weeks)\b/.exec(lower);
+  if (wkM) return nowMs - Number(wkM[1]) * 7 * 86_400_000;
+
+  const moM = /^(\d+)\s*(?:mo|mos|month|months)\b/.exec(lower);
+  if (moM) return nowMs - Number(moM[1]) * 30 * 86_400_000;
+
+  const yrM = /^(\d+)\s*(?:y|yr|yrs|year|years)\b/.exec(lower);
+  if (yrM) return nowMs - Number(yrM[1]) * 365 * 86_400_000;
+
+  // Parse absolute dates like "Aug 18, 2026" or ISO strings
+  const parsedAbs = Date.parse(s);
+  if (Number.isFinite(parsedAbs) && parsedAbs > 1_200_000_000_000) {
+    return Math.min(nowMs, parsedAbs);
+  }
+  return null;
+}
+
+function inferPostCreatedAtMs(post: CommunityPost, indexHint = 0, nowMs = Date.now()): number {
+  if (
+    typeof post.createdAtMs === 'number' &&
+    Number.isFinite(post.createdAtMs) &&
+    post.createdAtMs > 1_200_000_000_000
+  ) {
+    return Math.min(nowMs, post.createdAtMs);
+  }
+  const fromTimestamp = parseTimestampStringToMs(post.timestamp, nowMs);
+  if (fromTimestamp !== null) {
+    return fromTimestamp;
   }
   const idMatch = /(\d{12,14})/.exec(post.id);
   if (idMatch) {
     const num = Number(idMatch[1]);
-    if (num > 1_600_000_000_000 && num < 2_100_000_000_000) return num;
+    if (num > 1_600_000_000_000 && num < 2_100_000_000_000) {
+      return Math.min(nowMs, num);
+    }
   }
-  const now = Date.now();
-  if (post.timestamp === 'Just now') return now - 30_000;
-  // Spread live synced posts evenly across a realistic recent 8-hour window so they stay fresh
-  return now - ((indexHint % 24) + 1) * 20 * 60_000;
+  // Never fake a recent minute-old timestamp for undated archive items
+  return nowMs - (48 + (indexHint % 96)) * 3_600_000;
+}
+
+function computeMeaningfulSocialInteractions(post: CommunityPost): number {
+  const likes = Math.max(0, Number(post.likes) || 0);
+  const views = Math.max(0, Number(post.views) || 0);
+  const shares = Math.max(0, Number(post.shares) || 0);
+  const commentsCount = Array.isArray(post.comments) ? post.comments.length : 0;
+  const upvotes = Math.max(0, Number(post.upvotes) || 0);
+  const reactionCounts = post.reactions ? Object.values(post.reactions) : [];
+  const totalReactions = reactionCounts.reduce<number>(
+    (acc, val) => acc + (typeof val === 'number' && Number.isFinite(val) ? Math.max(0, val) : 0),
+    0
+  );
+
+  // Facebook MSI weights: Shares (6x) & Comments (5x) beat passive Likes (1.5x)
+  return (
+    Math.min(commentsCount, 40) * 5.0 +
+    Math.min(shares, 50) * 6.0 +
+    Math.min(totalReactions, 120) * 2.0 +
+    Math.min(likes, 160) * 1.5 +
+    Math.min(upvotes, 140) * 0.8 +
+    Math.log10(Math.max(10, views + 10)) * 5.5 +
+    (post.savedByMe ? 4 : 0) +
+    (post.image ? 16 : 0) +
+    (post.embedUrl ? 6 : 0)
+  );
+}
+
+function computeRecencyBand(ageMinutes: number): number {
+  if (ageMinutes <= 15) return 0;      // 0 - 15 mins (Just posted)
+  if (ageMinutes <= 60) return 1;      // 15 mins - 1 hour
+  if (ageMinutes <= 180) return 2;     // 1 - 3 hours
+  if (ageMinutes <= 360) return 3;     // 3 - 6 hours
+  if (ageMinutes <= 720) return 4;     // 6 - 12 hours
+  if (ageMinutes <= 1440) return 5;    // 12 - 24 hours
+  if (ageMinutes <= 4320) return 6;    // 1 - 3 days
+  if (ageMinutes <= 10080) return 7;   // 3 - 7 days
+  return 8;                            // > 7 days
 }
 
 export function computeAlgorithmScore(
@@ -311,32 +425,22 @@ export function computeAlgorithmScore(
   nowMs: number,
   indexHint = 0
 ): number {
-  const likes = Math.max(0, Number(post.likes) || 0);
-  const views = Math.max(0, Number(post.views) || 0);
-  const commentsCount = Array.isArray(post.comments) ? post.comments.length : 0;
-  const upvotes = Math.max(0, Number(post.upvotes) || 0);
+  const msi = computeMeaningfulSocialInteractions(post);
   const boostScore = Number(post.boostScore) || 0;
   const isBoosted = Boolean(post.isBoosted);
 
-  const engagement =
-    Math.min(likes, 120) * 1.4 +
-    Math.min(commentsCount, 30) * 4.0 +
-    Math.min(upvotes, 120) * 1.0 +
-    Math.log10(Math.max(10, views + 10)) * 6.0 +
-    (post.savedByMe ? 4 : 0);
+  const createdMs = inferPostCreatedAtMs(post, indexHint, nowMs);
+  const ageHours = Math.max(0.05, (nowMs - createdMs) / 3_600_000);
+  // Strong Facebook recency gravity so 1m/5m/1h posts decisively outrank multi-day posts
+  const recencyGravity = 1 / Math.pow(ageHours + 0.35, 1.35);
 
-  const createdMs = inferPostCreatedAtMs(post, indexHint);
-  const ageHours = Math.max(0.15, (nowMs - createdMs) / 3_600_000);
-  const recencyMultiplier = 1 / Math.pow(ageHours + 2, 0.58);
-
-  // Only give a fresh-post boost if a user post is genuinely recent (< 30 min); archive gallery items stay balanced
   const isSeedArchive = post.id.startsWith('sb-gallery-');
-  const freshUserLift =
-    post.isUserPost && !isSeedArchive ? (ageHours < 0.5 ? 24 : 6) : 0;
-  const affinity = (followedAuthorIds.has(post.authorId) ? 14 : 0) + freshUserLift;
+  const affinity =
+    (followedAuthorIds.has(post.authorId) ? 45 : 0) +
+    (post.isUserPost && !isSeedArchive && ageHours <= 48 ? 28 : 0);
 
   const rawScore =
-    (engagement + affinity + 16) * recencyMultiplier +
+    (msi + affinity + 20) * recencyGravity +
     (isBoosted ? 65 : 0) +
     Math.min(boostScore, 80);
 
@@ -344,7 +448,7 @@ export function computeAlgorithmScore(
 }
 
 // Build 700+ 100% REAL embedded posts (ZERO fake chefs, ZERO AI generated posts, ZERO repeated images):
-// Includes live posts from all 14 LinkedIn/Instagram/Facebook/Reddit chef sources alongside real user posts,
+// Combines real Chefsbook member posts, live social posts (Mastodon, Reddit, Culinary Wire, LinkedIn, IG, FB),
 // real cooking videos, real original photographs, real Allrecipes dishes, and real Chefest culinary books.
 function buildLiveRealFeedPosts(): CommunityPost[] {
   const ext = getExternalFeeds();
@@ -380,7 +484,6 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     sourcePlatform: p.sourcePlatform || ('chefest' as const),
   }));
 
-  // Interleave live social posts (2 per cycle) with real videos, photos, recipes, and books for vibrant variety
   const embeddedStream: CommunityPost[] = [];
   const seenIds = new Set<string>(feedMutations.userPosts.map((p) => p.id));
   const maxLen = Math.max(
@@ -391,8 +494,8 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     books.length
   );
 
-  for (let i = 0; i < maxLen && embeddedStream.length < 780; i++) {
-    const candidates = [social[i * 2], videos[i], social[i * 2 + 1], photos[i], recipes[i], books[i]];
+  for (let i = 0; i < maxLen && embeddedStream.length < 850; i++) {
+    const candidates = [social[i * 2], photos[i], social[i * 2 + 1], videos[i], recipes[i], books[i]];
     for (const item of candidates) {
       if (!item || seenIds.has(item.id)) continue;
       seenIds.add(item.id);
@@ -404,8 +507,7 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
   return [...userFirst, ...embeddedStream].map(applySavedInteractions);
 }
 
-// Deterministic per-session hash noise in [0, 1) so pagination stays consistent within one session
-// while every refresh / back-and-forth navigation / reopen produces a fresh feed order.
+// Tiny deterministic per-session hash noise in [0, 1) for tie-breaking within the SAME recency band
 function deterministicPostJitter(postId: string, seed: number): number {
   let hash = (seed ^ 0x811c9dc5) >>> 0;
   for (let i = 0; i < postId.length; i++) {
@@ -423,10 +525,13 @@ export function queryCommunityFeed(params: {
   limit: number;
   category?: string;
   communityId?: string;
-  sort?: 'algorithm' | 'new' | 'top';
+  sort?: 'algorithm' | 'friends' | 'new' | 'top';
   q?: string;
+  viewerChefId?: string;
   followedAuthorIds?: string[];
   excludeIds?: string[];
+  seenOnceIds?: string[];
+  seenTwiceIds?: string[];
   seed?: number;
 }): {
   posts: CommunityPost[];
@@ -443,11 +548,20 @@ export function queryCommunityFeed(params: {
   const allPosts = buildLiveRealFeedPosts();
   const category = (params.category || 'All').trim();
   const communityId = (params.communityId || 'all').trim();
-  const sort: 'algorithm' | 'new' | 'top' =
-    params.sort === 'top' ? 'top' : params.sort === 'new' ? 'new' : 'algorithm';
+  const sort: 'algorithm' | 'friends' | 'new' | 'top' =
+    params.sort === 'top'
+      ? 'top'
+      : params.sort === 'new'
+      ? 'new'
+      : params.sort === 'friends'
+      ? 'friends'
+      : 'algorithm';
   const q = (params.q || '').trim().toLowerCase();
-  const followedSet = new Set(params.followedAuthorIds || []);
+  const viewerChefId = (params.viewerChefId || '').trim();
+  const followedSet = new Set((params.followedAuthorIds || []).filter(Boolean));
   const excludeSet = new Set((params.excludeIds || []).filter(Boolean));
+  const seenOnceSet = new Set((params.seenOnceIds || []).filter(Boolean));
+  const seenTwiceSet = new Set((params.seenTwiceIds || []).filter(Boolean));
   const hasSeed = typeof params.seed === 'number' && Number.isFinite(params.seed) && params.seed > 0;
   const seed = hasSeed ? Math.floor(params.seed!) : 0;
   const nowMs = Date.now();
@@ -464,7 +578,18 @@ export function queryCommunityFeed(params: {
     Saved: 0,
   };
   const communityCounts: Record<string, number> = {};
-  const filtered: Array<CommunityPost & { _seen: boolean; _jitter: number; _createdMs: number }> = [];
+
+  interface RankedFeedItem extends CommunityPost {
+    _tier: number; // 0 = Friends (<2 impressions), 1 = Unseen Discovery, 2 = Seen Pool
+    _impressions: number;
+    _isFriendPost: boolean;
+    _recencyBand: number;
+    _msi: number;
+    _jitter: number;
+    _createdMs: number;
+  }
+
+  const filtered: RankedFeedItem[] = [];
 
   allPosts.forEach((post, idx) => {
     categoryCounts[post.category] = (categoryCounts[post.category] || 0) + 1;
@@ -490,71 +615,179 @@ export function queryCommunityFeed(params: {
       if (!matchesQuery) return;
     }
 
-    const createdMs = inferPostCreatedAtMs(post, idx);
-    const isSeen = excludeSet.has(post.id);
-    const jitter = hasSeed ? deterministicPostJitter(post.id, seed) : 0;
-    const baseScore = computeAlgorithmScore(post, followedSet, nowMs, idx);
-    // Give fresh live social posts (Reddit/LinkedIn/Instagram/Facebook) strong discovery lift
+    const createdMs = inferPostCreatedAtMs(post, idx, nowMs);
+    const ageMinutes = Math.max(0.1, (nowMs - createdMs) / 60_000);
+    const ageHours = ageMinutes / 60;
+    const recencyBand = computeRecencyBand(ageMinutes);
+
+    const impressions = seenTwiceSet.has(post.id)
+      ? 2
+      : seenOnceSet.has(post.id) || excludeSet.has(post.id)
+      ? 1
+      : 0;
+
     const isSeedArchive = post.id.startsWith('sb-gallery-');
-    const liveSocialLift =
-      post.communityId === 'grp-social' ? 38 + (post.image ? 22 : 0) + (post.embedUrl ? 14 : 0) : 0;
-    const freshnessSpread = hasSeed ? jitter * (isSeedArchive ? 18 : 160) : 0;
-    const seenPenalty = isSeen ? -500 : 0;
+    const isFollowedAuthor = followedSet.has(post.authorId);
+    const isOwnBrandNew =
+      Boolean(viewerChefId) && post.authorId === viewerChefId && ageMinutes <= 15 && impressions === 0;
+    const isRealCommunityPeer =
+      Boolean(post.isUserPost) && !isSeedArchive && post.authorId !== viewerChefId && ageHours <= 72;
+    const isFriendPost = isFollowedAuthor || isOwnBrandNew || isRealCommunityPeer;
+
+    if (sort === 'friends' && !isFollowedAuthor && !(post.isUserPost && !isSeedArchive)) {
+      return;
+    }
+
+    const msi = computeMeaningfulSocialInteractions(post);
+    const baseScore = computeAlgorithmScore(post, followedSet, nowMs, idx);
+    const jitter = hasSeed ? deterministicPostJitter(post.id, seed) : 0;
+
+    // Reverse-Engineered Facebook Feed Tiers:
+    // Tier 0: Friends & followed chefs' posts sit FIRST for up to 2 views (impressions < 2),
+    //         then automatically rotate out into Tier 2 on impression >= 2!
+    // Tier 1: Unseen global culinary posts (impressions === 0), strictly ordered newest-to-older by recency band + MSI.
+    // Tier 2: Already-seen posts (discovery impressions >= 1, or friend impressions >= 2) — always below fresh posts.
+    let tier = 1;
+    if (isFriendPost && ageHours <= 72 && impressions < 2) {
+      // Seen once friend posts stay in Tier 0 if posted within 24h; unseen friend posts always sit first
+      tier = impressions === 0 || ageHours <= 24 ? 0 : 2;
+    } else if (impressions >= 1) {
+      tier = 2;
+    } else {
+      tier = 1;
+    }
+
+    let feedReason: string | undefined;
+    if (isFollowedAuthor && tier === 0) {
+      feedReason = impressions === 0 ? 'From a chef you follow' : 'Recent from a chef you follow';
+    } else if (isOwnBrandNew) {
+      feedReason = 'Your new post';
+    } else if (isRealCommunityPeer && tier === 0) {
+      feedReason = 'New on Chefsbook';
+    } else if (post.isBoosted) {
+      feedReason = 'Featured in kitchens';
+    } else if (ageMinutes <= 20 && tier <= 1) {
+      feedReason = 'Just posted';
+    } else if (msi >= 150 && ageHours <= 48) {
+      feedReason = 'Trending in kitchens';
+    }
+
+    // Small within-band score combining Facebook MSI, visual appeal, boost, and subtle session tie-break (<= 3 pts)
+    const withinBandScore =
+      msi +
+      (post.isBoosted ? 90 : 0) +
+      Math.min(Number(post.boostScore) || 0, 80) +
+      (post.communityId === 'grp-social' ? 14 : 0) +
+      jitter * 3;
 
     filtered.push({
       ...post,
-      algorithmScore: Math.round((baseScore + liveSocialLift + freshnessSpread + seenPenalty) * 100) / 100,
-      _seen: isSeen,
+      createdAtMs: createdMs,
+      timestamp: formatLiveRelativeTimestamp(createdMs, nowMs),
+      feedReason,
+      algorithmScore: Math.round((baseScore + (tier === 0 ? 500 : 0)) * 100) / 100,
+      _tier: tier,
+      _impressions: impressions,
+      _isFriendPost: isFriendPost,
+      _recencyBand: recencyBand,
+      _msi: withinBandScore,
       _jitter: jitter,
       _createdMs: createdMs,
     });
   });
 
-  const freshUnseenCount = filtered.filter((p) => !p._seen).length;
+  const freshUnseenCount = filtered.filter((p) => p._tier <= 1).length;
 
   if (sort === 'algorithm') {
     filtered.sort((a, b) => {
-      // Unseen posts ALWAYS come before already-seen posts so every reopen/refresh delivers new content!
-      if (freshUnseenCount > 0 && a._seen !== b._seen) {
-        return a._seen ? 1 : -1;
+      // 1. Tier order: Friends (<2 views) FIRST -> Unseen Fresh Discovery -> Seen Pool
+      if (a._tier !== b._tier) return a._tier - b._tier;
+
+      // 2. Inside Tier 0 (Friends): unseen (0 views) come before seen-once (1 view), then newest-first!
+      if (a._tier === 0) {
+        if (a._impressions !== b._impressions) return a._impressions - b._impressions;
+        return b._createdMs - a._createdMs;
       }
-      return (b.algorithmScore || 0) - (a.algorithmScore || 0);
+
+      // 3. Inside Tier 1 (Fresh Discovery): strict chronological recency bands (1m -> 5m -> 15m -> 1h -> 2h -> ...)
+      if (a._recencyBand !== b._recencyBand) {
+        return a._recencyBand - b._recencyBand;
+      }
+
+      // 4. Within the same recency band: in 0-60m bands sort strictly newest-first (1m -> 2m -> 5m -> 10m -> 30m -> 1h);
+      //    in older bands blend recency with Facebook MSI engagement
+      const timeDiffMinutes = (b._createdMs - a._createdMs) / 60_000;
+      if (a._recencyBand <= 1 && Math.abs(timeDiffMinutes) >= 1) {
+        return b._createdMs - a._createdMs;
+      }
+      if (a._recencyBand === 2 && Math.abs(timeDiffMinutes) >= 10) {
+        return b._createdMs - a._createdMs;
+      }
+      if (b._msi !== a._msi) return b._msi - a._msi;
+      return b._createdMs - a._createdMs;
+    });
+  } else if (sort === 'friends') {
+    filtered.sort((a, b) => {
+      if (a._impressions !== b._impressions) return a._impressions - b._impressions;
+      return b._createdMs - a._createdMs;
     });
   } else if (sort === 'new') {
     filtered.sort((a, b) => {
-      if (freshUnseenCount > 0 && a._seen !== b._seen) {
-        return a._seen ? 1 : -1;
-      }
-      const ageDiff = b._createdMs - a._createdMs;
-      if (Math.abs(ageDiff) > 45 * 60_000) return ageDiff;
-      return b._jitter - a._jitter;
+      // Strictly chronological newest-first (1 min, 2 mins, 5 mins, 10 mins, 1 hour...)
+      const diff = b._createdMs - a._createdMs;
+      if (Math.abs(diff) > 30_000) return diff;
+      return b._msi - a._msi;
     });
   } else if (sort === 'top') {
     filtered.sort((a, b) => {
-      if (freshUnseenCount > 0 && a._seen !== b._seen) {
-        return a._seen ? 1 : -1;
+      if (freshUnseenCount > 0 && (a._tier === 2) !== (b._tier === 2)) {
+        return a._tier === 2 ? 1 : -1;
       }
-      return (
-        b.likes + b.upvotes + (b.boostScore || 0) + b._jitter * 25 -
-        (a.likes + a.upvotes + (a.boostScore || 0) + a._jitter * 25)
-      );
+      // Viral engagement combined with recency so stale months-old items don't freeze Trending
+      const aTop = a._msi / Math.pow(Math.max(1, (nowMs - a._createdMs) / 86_400_000) + 0.5, 0.45);
+      const bTop = b._msi / Math.pow(Math.max(1, (nowMs - b._createdMs) / 86_400_000) + 0.5, 0.45);
+      return bTop - aTop;
     });
   }
 
-  // Diversify authors across consecutive cards so no single chef dominates back-to-back top slots
-  const diversified: typeof filtered = [];
-  const deferred: typeof filtered = [];
-  for (const item of filtered) {
+  // Stage 4 — Facebook Integrity & Diversity Rules:
+  // 1) Never repeat the same discovery author within a rolling 10-post window (and never back-to-back for friends).
+  // 2) Keep YouTube videos balanced (never 2 YouTube videos back-to-back) so photos, chef posts, live discussions, recipes, and videos weave naturally.
+  const diversified: RankedFeedItem[] = [];
+  const deferred: RankedFeedItem[] = [];
+
+  const violatesDiversity = (candidate: RankedFeedItem): boolean => {
+    if (diversified.length === 0) return false;
     const prev = diversified[diversified.length - 1];
-    const prevAuthor = prev ? prev.authorName.trim().toLowerCase() : '';
-    const currAuthor = item.authorName.trim().toLowerCase();
-    if (prev && currAuthor && prevAuthor === currAuthor) {
+    const currAuthor = candidate.authorName.trim().toLowerCase();
+    if (currAuthor) {
+      const windowSize = candidate._tier === 0 ? 1 : 10;
+      const recentWindow = diversified.slice(-windowSize);
+      if (recentWindow.some((item) => item.authorName.trim().toLowerCase() === currAuthor)) {
+        return true;
+      }
+    }
+    if (
+      sort === 'algorithm' &&
+      prev.sourcePlatform === 'youtube' &&
+      candidate.sourcePlatform === 'youtube'
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  for (const item of filtered) {
+    if (violatesDiversity(item)) {
       deferred.push(item);
     } else {
       diversified.push(item);
-      // Pull one deferred item back in once another author has separated it
-      if (deferred.length > 0 && deferred[0].authorName.trim().toLowerCase() !== currAuthor) {
-        diversified.push(deferred.shift()!);
+      // Re-insert the earliest deferred post if it now satisfies diversity (and belongs to the same or better tier)
+      const readyIdx = deferred.findIndex(
+        (d) => d._tier <= item._tier && !violatesDiversity(d)
+      );
+      if (readyIdx !== -1) {
+        diversified.push(deferred.splice(readyIdx, 1)[0]);
       }
     }
   }
@@ -563,7 +796,18 @@ export function queryCommunityFeed(params: {
   const start = (params.page - 1) * params.limit;
   const pagePosts: CommunityPost[] = diversified
     .slice(start, start + params.limit)
-    .map(({ _seen: _s, _jitter: _j, _createdMs: _c, ...clean }) => clean);
+    .map(
+      ({
+        _tier: _t,
+        _impressions: _imp,
+        _isFriendPost: _f,
+        _recencyBand: _rb,
+        _msi: _m,
+        _jitter: _j,
+        _createdMs: _c,
+        ...clean
+      }) => clean
+    );
 
   return {
     posts: pagePosts,
@@ -590,6 +834,9 @@ export function addUserCommunityPost(post: CommunityPost): CommunityPost {
     isUserPost: true,
     createdAtMs: post.createdAtMs || existing?.createdAtMs || Date.now(),
     views: post.views ?? existing?.views ?? 1,
+    shares: post.shares ?? existing?.shares ?? 0,
+    reactions: post.reactions ?? existing?.reactions ?? {},
+    myReaction: post.myReaction ?? existing?.myReaction ?? (post.likedByMe ? 'like' : null),
     boostScore: post.boostScore ?? existing?.boostScore ?? 0,
     isBoosted: post.isBoosted ?? existing?.isBoosted ?? false,
   };
@@ -614,6 +861,8 @@ export function mutateCommunityPost(
   action:
     | { type: 'vote'; dir: 1 | -1 }
     | { type: 'like' }
+    | { type: 'react'; reaction: ChefReactionType }
+    | { type: 'share' }
     | { type: 'view' }
     | { type: 'save' }
     | { type: 'comment'; author: string; text: string }
@@ -621,7 +870,11 @@ export function mutateCommunityPost(
   const target = findAnyPostIncludingReels(postId);
   if (!target) return null;
 
-  const updated: CommunityPost = { ...target, comments: [...target.comments] };
+  const updated: CommunityPost = {
+    ...target,
+    comments: [...target.comments],
+    reactions: { ...(target.reactions || {}) },
+  };
 
   if (action.type === 'vote') {
     const nextVote: -1 | 0 | 1 = updated.userVote === action.dir ? 0 : action.dir;
@@ -631,6 +884,29 @@ export function mutateCommunityPost(
   } else if (action.type === 'like') {
     updated.likedByMe = !updated.likedByMe;
     updated.likes = updated.likedByMe ? updated.likes + 1 : Math.max(0, updated.likes - 1);
+    updated.myReaction = updated.likedByMe ? 'like' : null;
+  } else if (action.type === 'react') {
+    const prevReaction = updated.myReaction || (updated.likedByMe ? 'like' : null);
+    const nextReaction: ChefReactionType | null =
+      prevReaction === action.reaction ? null : action.reaction;
+    const counts: Partial<Record<ChefReactionType, number>> = { ...(updated.reactions || {}) };
+    if (prevReaction) {
+      counts[prevReaction] = Math.max(0, (counts[prevReaction] || 1) - 1);
+      if (counts[prevReaction] === 0) delete counts[prevReaction];
+    }
+    if (nextReaction) {
+      counts[nextReaction] = (counts[nextReaction] || 0) + 1;
+    }
+    if (!prevReaction && nextReaction) {
+      updated.likes = (updated.likes || 0) + 1;
+    } else if (prevReaction && !nextReaction) {
+      updated.likes = Math.max(0, (updated.likes || 0) - 1);
+    }
+    updated.reactions = counts;
+    updated.myReaction = nextReaction;
+    updated.likedByMe = Boolean(nextReaction);
+  } else if (action.type === 'share') {
+    updated.shares = (updated.shares || 0) + 1;
   } else if (action.type === 'view') {
     updated.views = (updated.views || 0) + 1;
   } else if (action.type === 'save') {
@@ -651,6 +927,9 @@ export function mutateCommunityPost(
     ...(feedMutations.interactions[postId] || {}),
     likes: updated.likes,
     views: updated.views,
+    shares: updated.shares,
+    reactions: updated.reactions,
+    myReaction: updated.myReaction,
     upvotes: updated.upvotes,
     likedByMe: updated.likedByMe,
     userVote: updated.userVote,

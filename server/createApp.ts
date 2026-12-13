@@ -1752,24 +1752,59 @@ export function createApiApp(): express.Express {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
     const category = typeof req.query.category === 'string' ? req.query.category : 'All';
     const communityId = typeof req.query.communityId === 'string' ? req.query.communityId : 'all';
-    const sort: 'algorithm' | 'new' | 'top' =
-      req.query.sort === 'top' ? 'top' : req.query.sort === 'new' ? 'new' : 'algorithm';
+    const sort: 'algorithm' | 'friends' | 'new' | 'top' =
+      req.query.sort === 'top'
+        ? 'top'
+        : req.query.sort === 'new'
+        ? 'new'
+        : req.query.sort === 'friends'
+        ? 'friends'
+        : 'algorithm';
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
     const forceRefresh = req.query.refresh === '1';
     const rawSeed = Number(req.query.seed);
     const seed = Number.isFinite(rawSeed) && rawSeed > 0 ? rawSeed : undefined;
-    const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude.slice(0, 5000) : '';
-    const excludeIds = rawExclude
-      ? rawExclude
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 180)
-      : [];
+
+    const parseIdList = (raw: unknown): string[] =>
+      typeof raw === 'string' && raw.trim()
+        ? raw
+            .slice(0, 6000)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 220)
+        : [];
+
+    const excludeIds = parseIdList(req.query.exclude);
+    const seenOnceIds = parseIdList(req.query.seenOnce);
+    const seenTwiceIds = parseIdList(req.query.seenTwice);
 
     const currentExt = getExternalFeeds();
+    const nowMs = Date.now();
+    const lastSocialMs = currentExt.meta?.social?.lastSyncedAt
+      ? Date.parse(currentExt.meta.social.lastSyncedAt)
+      : 0;
+    const lastMediaMs = currentExt.meta?.media?.lastSyncedAt
+      ? Date.parse(currentExt.meta.media.lastSyncedAt)
+      : 0;
+    const socialStaleMs = Number.isFinite(lastSocialMs) ? nowMs - lastSocialMs : Infinity;
+    const mediaStaleMs = Number.isFinite(lastMediaMs) ? nowMs - lastMediaMs : Infinity;
+
     if ((currentExt.social?.length || 0) === 0) {
-      await syncSocialCommunityFeeds().catch(() => {});
+      await Promise.race([
+        syncSocialCommunityFeeds().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4500)),
+      ]);
+    } else if (forceRefresh && socialStaleMs > 45_000) {
+      // On explicit user refresh, actually await fresh live posts (bounded to 3.5s so UI stays snappy)
+      const jobs: Array<Promise<unknown>> = [syncSocialCommunityFeeds().catch(() => {})];
+      if (mediaStaleMs > 180_000) {
+        jobs.push(syncMediaFeed().catch(() => {}));
+      }
+      await Promise.race([
+        Promise.allSettled(jobs),
+        new Promise((resolve) => setTimeout(resolve, 3500)),
+      ]);
     } else {
       triggerSocialFeedBackgroundRefresh(forceRefresh);
     }
@@ -1784,19 +1819,16 @@ export function createApiApp(): express.Express {
       communityId,
       sort,
       q,
+      viewerChefId: viewer?.id,
       followedAuthorIds,
       excludeIds,
+      seenOnceIds,
+      seenTwiceIds,
       seed,
     });
 
-    if (seed || excludeIds.length > 0 || forceRefresh) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-      sendCompressedJson(req, res, result);
-      return;
-    }
-
-    const cacheKey = `feed:${page}:${limit}:${category}:${communityId}:${sort}:${q}:${followedAuthorIds.length}`;
-    sendCompressedJson(req, res, result, cacheKey);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    sendCompressedJson(req, res, result);
   });
 
   app.get('/api/feed/user-uploads', (req, res) => {
@@ -1907,6 +1939,18 @@ export function createApiApp(): express.Express {
       updated = mutateCommunityPost(postId, { type: 'vote', dir });
     } else if (actionType === 'like') {
       updated = mutateCommunityPost(postId, { type: 'like' });
+    } else if (actionType === 'react') {
+      const allowedReactions = new Set(['like', 'fire', 'chef', 'clap', 'yum']);
+      const rawReaction = typeof req.body?.reaction === 'string' ? req.body.reaction : 'like';
+      const reaction = (allowedReactions.has(rawReaction) ? rawReaction : 'like') as
+        | 'like'
+        | 'fire'
+        | 'chef'
+        | 'clap'
+        | 'yum';
+      updated = mutateCommunityPost(postId, { type: 'react', reaction });
+    } else if (actionType === 'share') {
+      updated = mutateCommunityPost(postId, { type: 'share' });
     } else if (actionType === 'view') {
       updated = mutateCommunityPost(postId, { type: 'view' });
     } else if (actionType === 'save') {
