@@ -498,7 +498,7 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     books.length
   );
 
-  for (let i = 0; i < maxLen && embeddedStream.length < 2200; i++) {
+  for (let i = 0; i < maxLen && embeddedStream.length < 4500; i++) {
     const candidates = [
       social[i * 2],
       grondaPosts[i * 2],

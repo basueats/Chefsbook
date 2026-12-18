@@ -16,7 +16,9 @@ import {
   getAllChefsAdmin,
   getAllRegisteredChefIds,
   getChefPresenceSnapshot,
+  getFollowCountsForChefId,
   getFollowerIdsForChef,
+  getFollowingIdsForChef,
   getFollowSummaryForChef,
   getPublicChefs,
   getRegisteredChefCount,
@@ -79,6 +81,7 @@ import {
 } from './pushService.ts';
 import {
   getGrondaSyncStatus,
+  hydrateGrondaChefDetailOnDemand,
   initGrondaFromCache,
   syncGrondaChefsAndFeeds,
 } from './grondaSync.ts';
@@ -1314,16 +1317,18 @@ export function createApiApp(): express.Express {
   });
 
   // Full Chef Profile & All Historical + Live Synced Posts/Photos/Videos for a specific chef
-  app.get('/api/chefs/:id/profile', (req, res) => {
+  app.get('/api/chefs/:id/profile', async (req, res) => {
     const viewer = extractBearerChef(req);
     if (!viewer) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
     const targetId = cleanText(req.params.id, 128);
+    if (targetId.startsWith('gronda-chef-')) {
+      await hydrateGrondaChefDetailOnDemand(targetId).catch(() => null);
+    }
     const found = findChefById(targetId);
-    const followSummary = getFollowSummaryForChef(viewer.id);
-    const counts = followSummary.countsByChefId[targetId];
+    const counts = getFollowCountsForChefId(targetId);
     const posts = queryChefProfilePosts(targetId, found?.name);
     res.setHeader('Cache-Control', 'no-store');
     if (!found) {
@@ -1337,15 +1342,15 @@ export function createApiApp(): express.Express {
     const sanitizedChef = isSelf
       ? {
           ...found,
-          followersCount: counts?.followersCount ?? found.followersCount ?? 0,
-          followingCount: counts?.followingCount ?? found.followingCount ?? 0,
+          followersCount: counts.followersCount ?? found.followersCount ?? 0,
+          followingCount: counts.followingCount ?? found.followingCount ?? 0,
         }
       : {
           ...found,
           email: '',
           phone: '',
-          followersCount: counts?.followersCount ?? found.followersCount ?? 0,
-          followingCount: counts?.followingCount ?? found.followingCount ?? 0,
+          followersCount: counts.followersCount ?? found.followersCount ?? 0,
+          followingCount: counts.followingCount ?? found.followingCount ?? 0,
         };
     res.json({ chef: sanitizedChef, posts });
   });
@@ -1883,7 +1888,7 @@ export function createApiApp(): express.Express {
     }
 
     const viewer = extractBearerChef(req);
-    const followedAuthorIds = viewer ? getFollowSummaryForChef(viewer.id).followingIds : [];
+    const followedAuthorIds = viewer ? getFollowingIdsForChef(viewer.id) : [];
 
     const result = queryCommunityFeed({
       page,

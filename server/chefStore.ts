@@ -240,29 +240,52 @@ export function getChefFollowingCount(chefId: string): number {
   return Array.isArray(list) ? list.length : 0;
 }
 
+export function getFollowingIdsForChef(viewerChefId: string): string[] {
+  const list = followStore.followingByChef[viewerChefId];
+  return Array.isArray(list) ? [...list] : [];
+}
+
+export function getFollowCountsForChefId(chefId: string): {
+  followersCount: number;
+  followingCount: number;
+} {
+  return {
+    followersCount: getChefFollowerCount(chefId),
+    followingCount: getChefFollowingCount(chefId),
+  };
+}
+
 export function getFollowSummaryForChef(viewerChefId: string): {
   followingIds: string[];
   countsByChefId: Record<string, { followersCount: number; followingCount: number }>;
 } {
-  const followingIds = Array.isArray(followStore.followingByChef[viewerChefId])
-    ? [...followStore.followingByChef[viewerChefId]]
-    : [];
-  const countsByChefId: Record<string, { followersCount: number; followingCount: number }> = {};
-  for (const c of chefsDb) {
-    countsByChefId[c.id] = {
-      followersCount: getChefFollowerCount(c.id),
-      followingCount: getChefFollowingCount(c.id),
-    };
-  }
+  const followingIds = getFollowingIdsForChef(viewerChefId);
+  const directFollowCounts: Record<string, number> = {};
   for (const list of Object.values(followStore.followingByChef)) {
     if (!Array.isArray(list)) continue;
     for (const targetId of list) {
-      if (!countsByChefId[targetId]) {
-        countsByChefId[targetId] = {
-          followersCount: getChefFollowerCount(targetId),
-          followingCount: getChefFollowingCount(targetId),
-        };
-      }
+      directFollowCounts[targetId] = (directFollowCounts[targetId] || 0) + 1;
+    }
+  }
+  const countsByChefId: Record<string, { followersCount: number; followingCount: number }> = {};
+  for (const c of chefsDb) {
+    const boost = Math.max(0, Number(followStore.followerBoostByChef[c.id]) || 0);
+    const direct = directFollowCounts[c.id] || 0;
+    const followingCount = getChefFollowingCount(c.id);
+    if (boost > 0 || direct > 0 || followingCount > 0) {
+      countsByChefId[c.id] = {
+        followersCount: boost + direct,
+        followingCount,
+      };
+    }
+  }
+  for (const targetId of Object.keys(directFollowCounts)) {
+    if (!countsByChefId[targetId]) {
+      const boost = Math.max(0, Number(followStore.followerBoostByChef[targetId]) || 0);
+      countsByChefId[targetId] = {
+        followersCount: boost + directFollowCounts[targetId],
+        followingCount: getChefFollowingCount(targetId),
+      };
     }
   }
   return { followingIds, countsByChefId };

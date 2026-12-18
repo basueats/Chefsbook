@@ -1950,19 +1950,26 @@ export default function App() {
     };
   }, [currentChef?.id, authToken]);
 
+  const currentChefRef = useRef<Chef | null>(currentChef);
+  useEffect(() => {
+    currentChefRef.current = currentChef;
+  }, [currentChef]);
+
   // Permanent Cloud Firestore sync & rehydration so real chefs, locked portraits, follows, & chef posts survive restarts
   useEffect(() => {
-    if (!currentChef || !authToken) return;
+    const activeChefId = currentChef?.id;
+    if (!activeChefId || !authToken) return;
     let cancelled = false;
 
     const runCloudSync = async () => {
-      if (!auth.currentUser) return;
+      const activeChef = currentChefRef.current;
+      if (!auth.currentUser || !activeChef) return;
 
-      if (currentChef.profileCompleted !== false) {
-        await saveChefProfileToFirestore(currentChef).catch(() => {});
+      if (activeChef.profileCompleted !== false) {
+        await saveChefProfileToFirestore(activeChef).catch(() => {});
       }
       // Ensure our E2EE public key is published on chefsPublic/{uid} after profile write
-      void ensureChefE2EEIdentityInFirestore(currentChef.id)
+      void ensureChefE2EEIdentityInFirestore(activeChef.id)
         .then((kp) => {
           if (kp && !cancelled) setMyE2EEKeyPair(kp);
         })
@@ -2009,14 +2016,14 @@ export default function App() {
 
           const myCloudMatch = cloudChefs.find(
             (c) =>
-              c.id === currentChef.id ||
-              (currentChef.email && c.email?.toLowerCase() === currentChef.email.toLowerCase())
+              c.id === activeChef.id ||
+              (activeChef.email && c.email?.toLowerCase() === activeChef.email.toLowerCase())
           );
           if (
             myCloudMatch &&
             (myCloudMatch.avatarLocked || isCustomPortrait(myCloudMatch.avatar)) &&
-            !currentChef.avatarLocked &&
-            !isCustomPortrait(currentChef.avatar)
+            !activeChef.avatarLocked &&
+            !isCustomPortrait(activeChef.avatar)
           ) {
             setCurrentChef((prev) =>
               prev ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true } : prev
@@ -2115,7 +2122,7 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [currentChef, authToken, effectiveAdminToken, fetchAdminDatabase, setUserPosts]);
+  }, [currentChef?.id, authToken, effectiveAdminToken, fetchAdminDatabase, setUserPosts]);
 
   // Active Website-Only Presence + Shared 24-Hour Story Subscriptions & Periodic Expiry Pruner
   useEffect(() => {

@@ -3,7 +3,9 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/
 import {
   collection,
   deleteDoc,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -49,11 +51,8 @@ function createFirestoreInstance() {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 20,
-        },
         ignoreUndefinedProperties: true,
+        experimentalForceLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -124,13 +123,68 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let isPageExiting = false;
+let networkPaused = false;
+let connectionTestSucceeded = false;
+
+export async function pauseFirestoreNetwork(): Promise<void> {
+  if (networkPaused) return;
+  networkPaused = true;
+  try {
+    await disableNetwork(db);
+  } catch {
+    // ignore if already disabled
+  }
+}
+
+export async function resumeFirestoreNetwork(): Promise<void> {
+  if (isPageExiting) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!networkPaused) return;
+  networkPaused = false;
+  try {
+    await enableNetwork(db);
+  } catch {
+    // ignore transient enable failures
+  }
+}
+
+async function verifyFirestoreConfigViaRest(): Promise<'ok' | 'bad_config' | 'network_error'> {
+  if (!firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId || !firebaseConfig.apiKey) {
+    return 'bad_config';
+  }
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(5000) : undefined,
+    });
+    if (res.status === 200 || res.status === 403 || res.status === 401) {
+      return 'ok';
+    }
+    if (res.status === 404 || res.status === 400) {
+      return 'bad_config';
+    }
+    return 'ok';
+  } catch {
+    return 'network_error';
+  }
+}
+
 async function testConnection() {
+  if (connectionTestSucceeded || isPageExiting) return;
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     if (typeof window !== 'undefined') {
       window.addEventListener(
         'online',
         () => {
-          void testConnection();
+          void resumeFirestoreNetwork().then(() => testConnection());
         },
         { once: true }
       );
@@ -138,27 +192,113 @@ async function testConnection() {
     return;
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await getDocFromServer(doc(db, 'test', 'connection'));
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.visibilityState === 'visible') {
+          void testConnection();
+        }
+      },
+      { once: true }
+    );
+    return;
+  }
+
+  // First confirm endpoint/project configuration with lightweight REST so transient WebChannel drops never emit false config errors
+  const restProbe = await verifyFirestoreConfigViaRest();
+  if (restProbe === 'bad_config') {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+  if (restProbe === 'network_error') {
+    if (typeof window !== 'undefined') {
+      window.addEventListener(
+        'online',
+        () => {
+          void resumeFirestoreNetwork().then(() => testConnection());
+        },
+        { once: true }
+      );
+    }
+    return;
+  }
+
+  if (isPageExiting) return;
+
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionTestSucceeded = true;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code).toLowerCase()
+        : '';
+    const isTransientOffline =
+      msg.includes('client is offline') ||
+      msg.includes('unavailable') ||
+      code === 'unavailable';
+    if (!isTransientOffline) {
+      // Reaching Firestore and receiving permission-denied confirms healthy connectivity
+      connectionTestSucceeded = true;
       return;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (!msg.includes('the client is offline')) {
-        // Reaching Firestore and receiving permission-denied confirms healthy connectivity
-        return;
-      }
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        continue;
-      }
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        console.error('Please check your Firebase configuration.');
-      }
+    }
+    // REST already confirmed project/database config is valid; cycle network quietly if still online
+    if (!isPageExiting && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      await pauseFirestoreNetwork();
+      await resumeFirestoreNetwork();
     }
   }
 }
-void testConnection();
+
+function attachNetworkLifecycleListeners() {
+  if (typeof window === 'undefined') return;
+  const handleExit = () => {
+    isPageExiting = true;
+    void pauseFirestoreNetwork();
+  };
+  const handleResume = () => {
+    isPageExiting = false;
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      void resumeFirestoreNetwork().then(() => {
+        if (!connectionTestSucceeded) {
+          void testConnection();
+        }
+      });
+    }
+  };
+  window.addEventListener('offline', handleExit);
+  window.addEventListener('pagehide', handleExit);
+  window.addEventListener('beforeunload', handleExit);
+  window.addEventListener('online', handleResume);
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted || networkPaused) {
+      handleResume();
+    }
+  });
+}
+
+function scheduleInitialConnectionCheck() {
+  attachNetworkLifecycleListeners();
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    void testConnection();
+    return;
+  }
+  const run = () => {
+    window.setTimeout(() => {
+      if (!isPageExiting) {
+        void testConnection();
+      }
+    }, 1500);
+  };
+  if (document.readyState === 'complete') {
+    run();
+  } else {
+    window.addEventListener('load', run, { once: true });
+  }
+}
+scheduleInitialConnectionCheck();
 
 export async function signInChefWithGoogle(): Promise<{
   idToken: string;
@@ -1084,6 +1224,7 @@ export interface FirestoreRawDirectMsg {
 export function subscribeDirectMessagesFromFirestore(params: {
   currentChefId: string;
   myPrivateKeyJwk?: string;
+  getPrivateKeyJwk?: () => string | undefined;
   onThreadsUpdate: (threads: MessageThread[], incomingUnreadMsgs: FirestoreRawDirectMsg[]) => void;
 }): () => void {
   const user = auth.currentUser;
@@ -1105,6 +1246,7 @@ export function subscribeDirectMessagesFromFirestore(params: {
     const incomingUnreadMsgs: FirestoreRawDirectMsg[] = [];
     const toAckDelivered: string[] = [];
     const sorted = Array.from(docsById.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+    const activePrivateKey = params.getPrivateKeyJwk?.() || params.myPrivateKeyJwk;
 
     for (const m of sorted) {
       const isMine = m.senderUid === uid || m.senderChefId === params.currentChefId;
@@ -1127,10 +1269,10 @@ export function subscribeDirectMessagesFromFirestore(params: {
         if (cached) {
           resolvedText = cached.text;
           resolvedImage = cached.image;
-        } else if (params.myPrivateKeyJwk) {
+        } else if (activePrivateKey) {
           const peerKey = isMine ? m.recipientPublicKey : m.senderPublicKey;
           if (peerKey) {
-            const plain = await decryptMessagePayload(params.myPrivateKeyJwk, peerKey, {
+            const plain = await decryptMessagePayload(activePrivateKey, peerKey, {
               ciphertext: m.ciphertext!,
               iv: m.iv!,
             });

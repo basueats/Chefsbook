@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { pauseFirestoreNetwork } from './firebase.ts';
 import './index.css';
 
 const DEPLOY_VERSION_KEY = 'chefsbook_deployed_app_version_v1';
@@ -30,7 +31,13 @@ if (typeof window !== 'undefined') {
       // ignore storage errors
     }
     reloadingNow = true;
-    window.location.reload();
+    void pauseFirestoreNetwork()
+      .catch(() => {})
+      .finally(() => {
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 40);
+      });
   };
 
   const checkDeployedVersion = async (forceNow = false) => {

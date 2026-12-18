@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import type { Chef, ChefNotification, MessageThread, NavSection } from '../types';
 import {
   auth,
@@ -426,38 +427,79 @@ export function useAutoNotifications({
     };
   }, [currentChef, authToken, pushSubscribed, ensureOsNotificationPermission, syncWebPushSubscription]);
 
+  const currentChefId = currentChef?.id || '';
+
   // Real-time Firestore listener for cross-device encrypted private messages & feed post notifications
   useEffect(() => {
-    if (!currentChef || !auth.currentUser || !auth.currentUser.emailVerified) return;
+    if (!currentChefId) return;
+    let cancelled = false;
+    let unsubMessages: (() => void) | null = null;
+    let unsubBroadcasts: (() => void) | null = null;
+    let initTimer: number | null = null;
 
-    const unsubMessages = subscribeDirectMessagesFromFirestore({
-      currentChefId: currentChef.id,
-      myPrivateKeyJwk,
-      onThreadsUpdate: (fsThreads, incomingUnread) => {
-        if (fsThreads.length > 0 && onServerThreadsRef.current) {
-          onServerThreadsRef.current(fsThreads);
-        }
-        if (incomingUnread.length > 0) {
-          const msgNotifs: ChefNotification[] = incomingUnread.map((m) => ({
-            id: `fs-dm-${m.id}`,
-            messageId: m.id,
-            priority: 'high',
-            recipientId: currentChef.id,
-            type: 'message',
-            actorId: m.senderChefId,
-            actorName: m.senderName,
-            actorAvatar: m.senderAvatar || '',
-            title: `New message from ${m.senderName}`,
-            body: m.text || (m.image ? 'Sent a kitchen photo' : 'End-to-end encrypted message'),
-            createdAt: new Date(m.createdAtMs).toISOString(),
-            createdAtMs: m.createdAtMs,
-            read: false,
-            targetSection: 'messages',
-            targetId: m.senderChefId,
-          }));
+    const detachListeners = () => {
+      if (initTimer !== null) {
+        window.clearTimeout(initTimer);
+        initTimer = null;
+      }
+      unsubMessages?.();
+      unsubMessages = null;
+      unsubBroadcasts?.();
+      unsubBroadcasts = null;
+    };
+
+    const attachListeners = () => {
+      if (cancelled || unsubMessages || !auth.currentUser || !auth.currentUser.emailVerified) return;
+
+      unsubMessages = subscribeDirectMessagesFromFirestore({
+        currentChefId,
+        getPrivateKeyJwk: () => privateKeyRef.current,
+        onThreadsUpdate: (fsThreads, incomingUnread) => {
+          if (fsThreads.length > 0 && onServerThreadsRef.current) {
+            onServerThreadsRef.current(fsThreads);
+          }
+          if (incomingUnread.length > 0) {
+            const msgNotifs: ChefNotification[] = incomingUnread.map((m) => ({
+              id: `fs-dm-${m.id}`,
+              messageId: m.id,
+              priority: 'high',
+              recipientId: currentChefId,
+              type: 'message',
+              actorId: m.senderChefId,
+              actorName: m.senderName,
+              actorAvatar: m.senderAvatar || '',
+              title: `New message from ${m.senderName}`,
+              body: m.text || (m.image ? 'Sent a kitchen photo' : 'End-to-end encrypted message'),
+              createdAt: new Date(m.createdAtMs).toISOString(),
+              createdAtMs: m.createdAtMs,
+              read: false,
+              targetSection: 'messages',
+              targetId: m.senderChefId,
+            }));
+            setCloudNotifications((prev) => {
+              const byKey = new Map(prev.map((n) => [canonicalNotifDedupeKey(n), n]));
+              for (const item of msgNotifs) {
+                const key = canonicalNotifDedupeKey(item);
+                if (!byKey.has(key)) byKey.set(key, item);
+              }
+              return Array.from(byKey.values())
+                .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+                .slice(0, 60);
+            });
+            const fresh = msgNotifs.filter((n) => !knownKeysRef.current.has(canonicalNotifDedupeKey(n)));
+            msgNotifs.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
+            if (cloudInitializedRef.current && fresh.length > 0) {
+              triggerAlertsForFresh(fresh);
+            }
+          }
+        },
+      });
+
+      unsubBroadcasts = subscribeFeedBroadcastsFromFirestore({
+        onNewBroadcasts: (broadcasts) => {
           setCloudNotifications((prev) => {
             const byKey = new Map(prev.map((n) => [canonicalNotifDedupeKey(n), n]));
-            for (const item of msgNotifs) {
+            for (const item of broadcasts) {
               const key = canonicalNotifDedupeKey(item);
               if (!byKey.has(key)) byKey.set(key, item);
             }
@@ -465,51 +507,44 @@ export function useAutoNotifications({
               .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
               .slice(0, 60);
           });
-          const fresh = msgNotifs.filter((n) => !knownKeysRef.current.has(canonicalNotifDedupeKey(n)));
-          msgNotifs.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
-          if (cloudInitializedRef.current && fresh.length > 0) {
+
+          const fresh = broadcasts.filter((n) => {
+            const key = canonicalNotifDedupeKey(n);
+            if (knownKeysRef.current.has(key)) return false;
+            return cloudInitializedRef.current || Date.now() - n.createdAtMs < 120_000;
+          });
+          broadcasts.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
+          if (fresh.length > 0) {
             triggerAlertsForFresh(fresh);
           }
-        }
-      },
-    });
+          cloudInitializedRef.current = true;
+        },
+      });
 
-    const unsubBroadcasts = subscribeFeedBroadcastsFromFirestore({
-      onNewBroadcasts: (broadcasts) => {
-        setCloudNotifications((prev) => {
-          const byKey = new Map(prev.map((n) => [canonicalNotifDedupeKey(n), n]));
-          for (const item of broadcasts) {
-            const key = canonicalNotifDedupeKey(item);
-            if (!byKey.has(key)) byKey.set(key, item);
-          }
-          return Array.from(byKey.values())
-            .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-            .slice(0, 60);
-        });
-
-        const fresh = broadcasts.filter((n) => {
-          const key = canonicalNotifDedupeKey(n);
-          if (knownKeysRef.current.has(key)) return false;
-          return cloudInitializedRef.current || Date.now() - n.createdAtMs < 120_000;
-        });
-        broadcasts.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
-        if (fresh.length > 0) {
-          triggerAlertsForFresh(fresh);
-        }
+      initTimer = window.setTimeout(() => {
         cloudInitializedRef.current = true;
-      },
+      }, 1500);
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (cancelled) return;
+      if (fbUser && fbUser.emailVerified) {
+        attachListeners();
+      } else {
+        detachListeners();
+      }
     });
 
-    const initTimer = window.setTimeout(() => {
-      cloudInitializedRef.current = true;
-    }, 1500);
+    if (auth.currentUser?.emailVerified) {
+      attachListeners();
+    }
 
     return () => {
-      window.clearTimeout(initTimer);
-      unsubMessages();
-      unsubBroadcasts();
+      cancelled = true;
+      unsubAuth();
+      detachListeners();
     };
-  }, [currentChef, myPrivateKeyJwk, triggerAlertsForFresh]);
+  }, [currentChefId, triggerAlertsForFresh]);
 
   const pollNow = useCallback(async () => {
     if (!currentChef || !authToken || pollingInFlightRef.current) return;

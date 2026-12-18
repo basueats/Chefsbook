@@ -9,7 +9,12 @@ const GRONDA_CACHE_FILE = resolveDataFilePath('gronda-sync.json');
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-export const GRONDA_SEARCH_SOURCES = [
+export const GRONDA_SEARCH_SOURCES: ReadonlyArray<{
+  placeId: string;
+  label: string;
+  url: string;
+  isGlobal?: boolean;
+}> = [
   {
     placeId: 'ChIJvRKrsd9IXj4RpwoIwFYv0zM',
     label: 'United Arab Emirates',
@@ -25,7 +30,13 @@ export const GRONDA_SEARCH_SOURCES = [
     label: 'Qatar',
     url: 'https://gronda.com/search/chefs?hl=en-IN&location=ChIJf-jc_zTFRT4RMkArgc-I-hw',
   },
-] as const;
+  {
+    placeId: '',
+    label: 'Global',
+    url: 'https://gronda.com/search/chefs?hl=en-IN',
+    isGlobal: true,
+  },
+];
 
 interface GrondaLocationFilter {
   place_id: string;
@@ -136,6 +147,7 @@ interface GrondaSyncCache {
   chefs: Chef[];
   posts: CommunityPost[];
   profilesById: Record<string, GrondaInitialUserRaw>;
+  searchRowsById?: Record<string, GrondaSearchChefRaw>;
   stats: {
     totalChefs: number;
     totalPosts: number;
@@ -153,6 +165,7 @@ let grondaCache: GrondaSyncCache = {
   chefs: [],
   posts: [],
   profilesById: {},
+  searchRowsById: {},
   stats: {
     totalChefs: 0,
     totalPosts: 0,
@@ -168,6 +181,20 @@ let grondaCache: GrondaSyncCache = {
 let cacheLoadedFromDisk = false;
 let syncInFlight: Promise<GrondaSyncCache> | null = null;
 let profileCursor = 0;
+let postsByChefIdIndex = new Map<string, CommunityPost[]>();
+
+function rebuildPostsByChefIndex(posts: CommunityPost[]) {
+  const next = new Map<string, CommunityPost[]>();
+  for (const p of posts) {
+    let list = next.get(p.authorId);
+    if (!list) {
+      list = [];
+      next.set(p.authorId, list);
+    }
+    list.push(p);
+  }
+  postsByChefIdIndex = next;
+}
 
 function unwrapGrondaHdMediaUrl(raw?: string | null): string {
   if (typeof raw !== 'string') return '';
@@ -412,7 +439,59 @@ async function fetchLocationFilterFromSearchPage(url: string): Promise<GrondaLoc
   return obj && obj.place_id && obj.bounds && obj.country_code ? obj : null;
 }
 
+async function postGrondaSearchPage(
+  page: number,
+  size: number,
+  payload: Record<string, unknown>
+): Promise<{ data?: GrondaSearchChefRaw[]; total?: number } | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`https://gronda.com/api/search/chefs?page=${page}&size=${size}`, {
+        method: 'POST',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        return (await res.json()) as { data?: GrondaSearchChefRaw[]; total?: number };
+      }
+    } catch {
+      // Retry once after short backoff
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
+  }
+  return null;
+}
+
 async function fetchSearchChefsForLocation(source: (typeof GRONDA_SEARCH_SOURCES)[number]): Promise<GrondaSearchChefRaw[]> {
+  if (source.isGlobal) {
+    const first = await postGrondaSearchPage(1, 100, {});
+    const firstRows = Array.isArray(first?.data) ? first!.data! : [];
+    if (firstRows.length === 0) return [];
+    const total = Math.max(firstRows.length, Number(first?.total) || 4800);
+    // Fetch all featured pages across the global directory (e.g. 4734+ chefs -> 48 pages of 100)
+    const totalPages = Math.min(60, Math.max(1, Math.ceil(total / 100)));
+    const remainingPages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) => idx + 2);
+    const restResults = await runPool(remainingPages, 6, async (page) => {
+      const json = await postGrondaSearchPage(page, 100, {});
+      return Array.isArray(json?.data) ? json!.data! : [];
+    });
+    const collected: GrondaSearchChefRaw[] = [];
+    for (const r of firstRows) {
+      collected.push({ ...r, _region: r.location_name ? undefined : 'International' });
+    }
+    for (const batch of restResults) {
+      for (const r of batch) {
+        collected.push({ ...r, _region: r.location_name ? undefined : 'International' });
+      }
+    }
+    return collected;
+  }
+
   let loc = await fetchLocationFilterFromSearchPage(source.url).catch(() => null);
   if (!loc) {
     await new Promise((r) => setTimeout(r, 800));
@@ -433,35 +512,14 @@ async function fetchSearchChefsForLocation(source: (typeof GRONDA_SEARCH_SOURCES
 
   const collected: GrondaSearchChefRaw[] = [];
   for (let page = 1; page <= 10; page++) {
-    let json: { data?: GrondaSearchChefRaw[]; total?: number } | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetch(`https://gronda.com/api/search/chefs?page=${page}&size=25`, {
-          method: 'POST',
-          headers: {
-            'User-Agent': BROWSER_UA,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (res.ok) {
-          json = (await res.json()) as { data?: GrondaSearchChefRaw[]; total?: number };
-          break;
-        }
-      } catch {
-        // Retry once after short backoff
-      }
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
-    }
+    const json = await postGrondaSearchPage(page, 50, payload);
     if (!json) break;
     const rows = Array.isArray(json.data) ? json.data : [];
     if (rows.length === 0) break;
     for (const r of rows) {
       collected.push({ ...r, _region: loc.description || source.label });
     }
-    if (page * 25 >= (Number(json.total) || 0)) break;
+    if (page * 50 >= (Number(json.total) || 0)) break;
   }
   return collected;
 }
@@ -741,14 +799,20 @@ export function initGrondaFromCache(): GrondaSyncCache {
     const raw = fs.readFileSync(GRONDA_CACHE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<GrondaSyncCache>;
     if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
+      const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
       grondaCache = {
         lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
         chefs: parsed.chefs,
-        posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+        posts,
         profilesById:
           parsed.profilesById && typeof parsed.profilesById === 'object' ? parsed.profilesById : {},
+        searchRowsById:
+          parsed.searchRowsById && typeof parsed.searchRowsById === 'object'
+            ? parsed.searchRowsById
+            : {},
         stats: parsed.stats || grondaCache.stats,
       };
+      rebuildPostsByChefIndex(posts);
       upsertSyncedChefsInDb(grondaCache.chefs);
     }
   } catch (err) {
@@ -764,7 +828,7 @@ export function getGrondaSyncedPosts(): CommunityPost[] {
 
 export function getGrondaPostsForChef(chefId: string): CommunityPost[] {
   initGrondaFromCache();
-  return grondaCache.posts.filter((p) => p.authorId === chefId);
+  return postsByChefIdIndex.get(chefId) || [];
 }
 
 export function getGrondaSyncStatus() {
@@ -774,6 +838,74 @@ export function getGrondaSyncStatus() {
     stats: grondaCache.stats,
     sources: GRONDA_SEARCH_SOURCES.map((s) => ({ label: s.label, url: s.url })),
   };
+}
+
+// Hydrate a single Gronda chef's full SSR profile & historical popular stories on demand when clicked
+export async function hydrateGrondaChefDetailOnDemand(chefId: string): Promise<{
+  chef?: Chef;
+  posts?: CommunityPost[];
+} | null> {
+  initGrondaFromCache();
+  if (!chefId.startsWith('gronda-chef-')) return null;
+  const numericKey = chefId.slice('gronda-chef-'.length);
+  if (!numericKey) return null;
+  if (grondaCache.profilesById[numericKey]) {
+    return {
+      chef: grondaCache.chefs.find((c) => c.id === chefId),
+      posts: getGrondaPostsForChef(chefId),
+    };
+  }
+  const searchRow = grondaCache.searchRowsById?.[numericKey];
+  const existingChef = grondaCache.chefs.find((c) => c.id === chefId);
+  const publicUrl =
+    searchRow?.public_url ||
+    (existingChef?.websiteUrl?.includes('/@') ? existingChef.websiteUrl.split('/@')[1] : '');
+  if (!publicUrl) return null;
+
+  const detail = await fetchSingleGrondaProfile(publicUrl);
+  if (!detail) return null;
+
+  grondaCache.profilesById[numericKey] = detail;
+  const syntheticSearchRow: GrondaSearchChefRaw = searchRow || {
+    id: detail.id,
+    user_id: detail.id,
+    first_name: detail.first_name,
+    last_name: detail.last_name,
+    public_url: detail.public_url,
+    profile_img: detail.profile_img,
+    is_creator: detail.is_creator,
+    is_pro: detail.is_pro,
+    location_name: detail.location_name,
+    storiesCount: detail.stories_count,
+    stories: detail.stories || [],
+  };
+
+  const { chef, posts } = buildChefAndPostsFromGronda(syntheticSearchRow, detail);
+  const idx = grondaCache.chefs.findIndex((c) => c.id === chefId);
+  if (idx >= 0) {
+    grondaCache.chefs[idx] = chef;
+  } else {
+    grondaCache.chefs.push(chef);
+  }
+
+  const existingIds = new Set(grondaCache.posts.map((p) => p.id));
+  const mergedChefPostsMap = new Map<string, CommunityPost>();
+  for (const oldPost of getGrondaPostsForChef(chefId)) {
+    mergedChefPostsMap.set(oldPost.id, oldPost);
+  }
+  for (const newPost of posts) {
+    mergedChefPostsMap.set(newPost.id, newPost);
+    if (!existingIds.has(newPost.id)) {
+      grondaCache.posts.unshift(newPost);
+      existingIds.add(newPost.id);
+    }
+  }
+  const updatedChefPosts = Array.from(mergedChefPostsMap.values()).sort(
+    (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+  );
+  postsByChefIdIndex.set(chefId, updatedChefPosts);
+  upsertSyncedChefsInDb([chef]);
+  return { chef, posts: updatedChefPosts };
 }
 
 export async function syncGrondaChefsAndFeeds(options?: {
@@ -805,32 +937,47 @@ export async function syncGrondaChefsAndFeeds(options?: {
       const nextProfilesById: Record<string, GrondaInitialUserRaw> = {
         ...grondaCache.profilesById,
       };
+      const nextSearchRowsById: Record<string, GrondaSearchChefRaw> = {
+        ...(grondaCache.searchRowsById || {}),
+      };
+      for (const row of allSearchChefs) {
+        const key = String(row.user_id || row.id);
+        nextSearchRowsById[key] = {
+          id: row.id,
+          user_id: row.user_id,
+          public_url: row.public_url,
+        };
+      }
 
-      // Choose which profiles to fetch: all missing ones, OR all when forceFull, OR a rotating slice of 28 for live updates
+      // Prioritize missing SSR profiles (up to 80 per sync cycle, or all if <= 140 missing or forceFull) + rotating 28 live-refresh profiles
       const missingProfiles = allSearchChefs.filter((c) => {
         const key = String(c.user_id || c.id);
         return !nextProfilesById[key] && Boolean(c.public_url);
       });
 
-      let targetsToFetch: GrondaSearchChefRaw[];
-      if (options?.forceFull || missingProfiles.length > 30) {
-        targetsToFetch = allSearchChefs.filter((c) => Boolean(c.public_url));
-      } else {
-        const rotatingBatch: GrondaSearchChefRaw[] = [];
-        const batchSize = Math.min(28, allSearchChefs.length);
-        for (let i = 0; i < batchSize; i++) {
-          const item = allSearchChefs[(profileCursor + i) % allSearchChefs.length];
-          if (item?.public_url) rotatingBatch.push(item);
+      const targetMap = new Map<number, GrondaSearchChefRaw>();
+      if (options?.forceFull || missingProfiles.length <= 140) {
+        for (const m of missingProfiles) {
+          targetMap.set(Number(m.user_id || m.id), m);
         }
-        profileCursor = (profileCursor + batchSize) % Math.max(1, allSearchChefs.length);
-        const targetMap = new Map<number, GrondaSearchChefRaw>();
-        for (const m of missingProfiles) targetMap.set(Number(m.user_id || m.id), m);
-        for (const r of rotatingBatch) targetMap.set(Number(r.user_id || r.id), r);
-        targetsToFetch = Array.from(targetMap.values());
+      } else {
+        for (const m of missingProfiles.slice(0, 80)) {
+          targetMap.set(Number(m.user_id || m.id), m);
+        }
       }
 
+      const rotatingBatchSize = Math.min(28, allSearchChefs.length);
+      for (let i = 0; i < rotatingBatchSize; i++) {
+        const item = allSearchChefs[(profileCursor + i) % allSearchChefs.length];
+        if (item?.public_url) {
+          targetMap.set(Number(item.user_id || item.id), item);
+        }
+      }
+      profileCursor = (profileCursor + rotatingBatchSize) % Math.max(1, allSearchChefs.length);
+
+      const targetsToFetch = Array.from(targetMap.values());
       if (targetsToFetch.length > 0) {
-        const fetched = await runPool(targetsToFetch, 8, async (chefRow) => {
+        const fetched = await runPool(targetsToFetch, 10, async (chefRow) => {
           const detail = await fetchSingleGrondaProfile(chefRow.public_url || '');
           return { key: String(chefRow.user_id || chefRow.id), detail };
         });
@@ -861,12 +1008,8 @@ export async function syncGrondaChefsAndFeeds(options?: {
       }
 
       // Preserve previously cached chefs/posts for any region whose search call transiently returned 0 rows
-      const failedRegionLabels = new Set(
-        GRONDA_SEARCH_SOURCES.filter((_, idx) => (searchBatches[idx]?.length || 0) === 0).map((s) =>
-          s.label.toLowerCase()
-        )
-      );
-      if (failedRegionLabels.size > 0) {
+      const anyRegionFailed = searchBatches.some((b) => b.length === 0);
+      if (anyRegionFailed) {
         const preservedChefIds = new Set<string>();
         for (const prevChef of grondaCache.chefs) {
           if (
@@ -906,6 +1049,7 @@ export async function syncGrondaChefsAndFeeds(options?: {
         chefs: nextChefs,
         posts: nextPosts,
         profilesById: nextProfilesById,
+        searchRowsById: nextSearchRowsById,
         stats: {
           totalChefs: nextChefs.length,
           totalPosts: nextPosts.length,
@@ -918,6 +1062,7 @@ export async function syncGrondaChefsAndFeeds(options?: {
         },
       };
 
+      rebuildPostsByChefIndex(nextPosts);
       upsertSyncedChefsInDb(nextChefs);
       safeWriteJsonAtomicSync(GRONDA_CACHE_FILE, grondaCache);
     } catch (err) {
