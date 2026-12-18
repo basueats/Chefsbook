@@ -48,6 +48,35 @@ async function startServer() {
       }
     });
 
+    // Self-unregister any legacy dev-sw.js from earlier sessions so stale Vite chunks are never cached
+    app.get('/dev-sw.js', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.send(
+        'self.addEventListener("install", () => self.skipWaiting());' +
+          'self.addEventListener("activate", (event) => {' +
+          '  event.waitUntil(self.registration.unregister());' +
+          '});'
+      );
+    });
+
+    // Ensure dev entry HTML and /src/* modules never get cached with mismatched ?v= dependency hashes
+    app.use((req, res, next) => {
+      const reqPath = req.path || '';
+      const isViteDep = reqPath.includes('/.vite/deps/');
+      const isApi = reqPath.startsWith('/api/');
+      if (!isApi && !isViteDep) {
+        const origWriteHead = res.writeHead.bind(res);
+        res.writeHead = ((statusCode: number, ...args: unknown[]) => {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+          return origWriteHead(statusCode, ...(args as []));
+        }) as typeof res.writeHead;
+      }
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');

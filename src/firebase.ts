@@ -347,7 +347,7 @@ function isCustomUploadedUrl(url: string | undefined): boolean {
   if (!url) return false;
   const s = url.trim();
   if (s.startsWith('data:image/')) return true;
-  if (s.startsWith('/api/feed/media/') || s.startsWith('/api/chefs/')) return true;
+  if (s.startsWith('/api/feed/media/')) return true;
   return false;
 }
 
@@ -480,19 +480,23 @@ export function saveChefProfileToFirestore(
       if (existingPub.exists()) {
         const existingData = existingPub.data() as Record<string, unknown>;
         const existingAvatar = typeof existingData.avatar === 'string' ? existingData.avatar : '';
+        const existingIsEphemeralDisk = existingAvatar.startsWith('/api/chefs/avatar/');
         const existingLocked =
-          Boolean(existingData.avatarLocked) || isCustomUploadedUrl(existingAvatar);
+          !existingIsEphemeralDisk &&
+          (Boolean(existingData.avatarLocked) || isCustomUploadedUrl(existingAvatar));
 
         const isIncomingDataUrl = Boolean(
-          uploadedAvatarDataUrl && uploadedAvatarDataUrl.startsWith('data:image/')
+          (uploadedAvatarDataUrl && uploadedAvatarDataUrl.startsWith('data:image/')) ||
+            candidateAvatar.startsWith('data:image/')
         );
-        // Protect any permanently uploaded portrait against accidental fallback or URL-over-bytes overwrites
+        // Protect any permanently uploaded inline portrait against accidental fallback overwrites,
+        // while NEVER letting a stale ephemeral /api/chefs/avatar/ path block a new upload or valid URL.
         if (
           !isIncomingDataUrl &&
           existingLocked &&
           existingAvatar &&
-          ((existingAvatar.startsWith('data:image/') && !candidateAvatar.startsWith('data:image/')) ||
-            !isCustomUploadedUrl(candidateAvatar)) &&
+          existingAvatar.startsWith('data:image/') &&
+          !candidateAvatar.startsWith('data:image/') &&
           safeAvatarForFirestore(existingAvatar, '')
         ) {
           candidateAvatar = safeAvatarForFirestore(existingAvatar, candidateAvatar);
@@ -500,8 +504,8 @@ export function saveChefProfileToFirestore(
 
         const safeLocked =
           isIncomingDataUrl ||
-          Boolean(chef.avatarLocked) ||
           isCustomUploadedUrl(candidateAvatar) ||
+          (Boolean(chef.avatarLocked) && !candidateAvatar.startsWith('/api/chefs/avatar/')) ||
           existingLocked;
 
         await updateDoc(publicRef, {
@@ -636,7 +640,9 @@ function mapFirestorePublicChef(
     city: String(pub?.city || 'Global'),
     country: String(pub?.country || 'International'),
     avatar: avatarStr,
-    avatarLocked: Boolean(pub?.avatarLocked) || isCustomUploadedUrl(avatarStr),
+    avatarLocked:
+      !avatarStr.startsWith('/api/chefs/avatar/') &&
+      (Boolean(pub?.avatarLocked) || isCustomUploadedUrl(avatarStr)),
     cuisines: Array.isArray(pub?.cuisines) ? pub.cuisines.map(String) : ['International'],
     experienceYears:
       typeof pub?.experienceYears === 'number' &&

@@ -301,13 +301,16 @@ export async function compressPortraitForCloud(file: File): Promise<string> {
     [600, 0.76],
     [480, 0.7],
     [360, 0.62],
-    [280, 0.52],
+    [280, 0.54],
+    [240, 0.48],
+    [200, 0.44],
+    [160, 0.4],
   ];
 
   let result = '';
   for (const [dim, quality] of passes) {
     result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
-    if (result.length <= 215_000) {
+    if (result.length <= 200_000) {
       return result;
     }
   }

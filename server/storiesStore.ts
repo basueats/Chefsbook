@@ -600,3 +600,90 @@ export function mergeCloudStoriesIntoDb(
   }
   return getActiveChefStories(nowMs, viewerChefId);
 }
+
+export function syncExternalStoriesIntoDb(
+  incoming: Array<{
+    id: string;
+    chef: Chef;
+    title: string;
+    mediaImage?: string;
+    mediaVideo?: string;
+    createdAtMs: number;
+    likes?: number;
+    views?: number;
+  }>
+): number {
+  const nowMs = Date.now();
+  pruneExpiredStoriesNow(nowMs);
+  if (!Array.isArray(incoming) || incoming.length === 0) return 0;
+
+  let changed = false;
+  const byId = new Map<string, StoredChefStory>();
+  for (const existing of storiesDb) {
+    byId.set(existing.id, existing);
+  }
+
+  for (const item of incoming.slice(0, 120)) {
+    if (!item?.id || !item?.chef?.id || !item?.title?.trim()) continue;
+    const createdAtMs = Number(item.createdAtMs);
+    if (
+      !Number.isFinite(createdAtMs) ||
+      createdAtMs <= nowMs - STORY_TTL_MS ||
+      createdAtMs > nowMs + 60_000
+    ) {
+      continue;
+    }
+    if (!item.mediaImage && !item.mediaVideo) continue;
+
+    const cleanId = item.id.startsWith('sync-st-') ? item.id : `sync-st-${item.id}`;
+    const existing = byId.get(cleanId);
+    const expiresAtMs = createdAtMs + STORY_TTL_MS;
+
+    if (!existing) {
+      byId.set(cleanId, {
+        id: cleanId,
+        chefId: item.chef.id,
+        chefName: item.chef.name,
+        chefAvatar: item.chef.avatar || '',
+        chefWorkplace: `${item.chef.title || 'Chef'}${
+          item.chef.currentWorkplace ? ` · ${item.chef.currentWorkplace}` : ''
+        }`,
+        title: item.title.trim().slice(0, 140),
+        mediaImage: item.mediaImage || '',
+        mediaVideo: item.mediaVideo || undefined,
+        timeAgo: formatRelativeStoryTime(createdAtMs, nowMs),
+        createdAtMs,
+        expiresAtMs,
+        likes: clampInt(item.likes || 4, 0, 5_000_000),
+        likedByIds: [],
+        views: clampInt(item.views || 40, 1, 50_000_000),
+        boostScore: 0,
+        isBoosted: false,
+        comments: [],
+      });
+      changed = true;
+    } else if (
+      existing.chefAvatar !== (item.chef.avatar || '') ||
+      existing.mediaImage !== (item.mediaImage || '') ||
+      existing.mediaVideo !== (item.mediaVideo || undefined)
+    ) {
+      existing.chefAvatar = item.chef.avatar || existing.chefAvatar;
+      existing.mediaImage = item.mediaImage || existing.mediaImage;
+      existing.mediaVideo = item.mediaVideo || existing.mediaVideo;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    // Keep all user-uploaded stories first, plus newest synced 24h stories up to cap
+    const all = Array.from(byId.values());
+    const userStories = sortStoriesForDisplay(all.filter((s) => !s.id.startsWith('sync-st-')));
+    const syncedStories = sortStoriesForDisplay(all.filter((s) => s.id.startsWith('sync-st-')));
+    const remainingSlots = Math.max(0, 400 - userStories.length);
+    storiesDb = [...userStories, ...syncedStories.slice(0, remainingSlots)];
+    invalidateReadCache();
+    scheduleStoriesPersist(false);
+  }
+  return storiesDb.filter((s) => s.id.startsWith('sync-st-')).length;
+}
+

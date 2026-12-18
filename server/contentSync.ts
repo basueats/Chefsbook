@@ -180,8 +180,45 @@ function loadCachedFeeds(): ExternalFeedsResponse {
         error: sanitizeCachedSyncError(incoming.error),
       };
     };
+    const sanitizeLoadedMedia = (items: unknown): CommunityPost[] => {
+      if (!Array.isArray(items)) return [];
+      return items.map((rawItem) => {
+        const item = rawItem as CommunityPost;
+        const cleanAuthor =
+          item.authorName === 'Gronda Chefs' ? 'Culinary Collective' : item.authorName;
+        const cleanRole =
+          item.authorRole === 'Gronda Culinary Creator' ? 'Pro Culinary Creator' : item.authorRole;
+        const cleanWorkplace =
+          item.authorWorkplace === 'Gronda · Chefs Community'
+            ? 'Chefsbook · Chefs Community'
+            : item.authorWorkplace;
+        const cleanCity =
+          item.city === 'Gronda Global Chefs' ? 'Global Culinary Network' : item.city;
+        const cleanSourceLabel =
+          item.sourceLabel && /gronda/i.test(item.sourceLabel)
+            ? 'Chefsbook · Chef Creation'
+            : item.sourceLabel;
+        const cleanExternalUrl =
+          item.externalUrl && /gronda\.com/i.test(item.externalUrl) ? undefined : item.externalUrl;
+        const cleanBody =
+          typeof item.body === 'string'
+            ? item.body.replace(/\bshared on Gronda\b/gi, 'shared on Chefsbook').replace(/\bGronda\b/gi, 'Chefsbook')
+            : item.body;
+        return {
+          ...item,
+          authorName: cleanAuthor,
+          authorRole: cleanRole,
+          authorWorkplace: cleanWorkplace,
+          city: cleanCity,
+          sourceLabel: cleanSourceLabel,
+          externalUrl: cleanExternalUrl,
+          sourcePlatform: item.sourcePlatform === 'gronda' ? undefined : item.sourcePlatform,
+          body: cleanBody,
+        };
+      });
+    };
     return {
-      media: Array.isArray(parsed.media) ? parsed.media : [],
+      media: sanitizeLoadedMedia(parsed.media),
       recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
       books: Array.isArray(parsed.books) ? parsed.books : [],
       videos: Array.isArray(parsed.videos) ? parsed.videos : [],
@@ -836,7 +873,9 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
                   if (!rawTitle || !ogImg || !ogImg.startsWith('https://')) return null;
 
                   const title = cleanPlainText(rawTitle, 140);
-                  const desc = cleanPlainText(rawDesc, 260, `${title} — professional culinary creation shared on Gronda.`);
+                  const desc = cleanPlainText(rawDesc, 260, `${title} — professional culinary creation.`)
+                    .replace(/\bshared on Gronda\b/gi, 'shared on Chefsbook')
+                    .replace(/\bGronda\b/gi, 'Chefsbook');
                   // Extract real chef name from "Title | Chef Name" or "With Chef Name"
                   const pipeChef = title.includes('|') ? title.split('|').slice(-1)[0].trim() : '';
                   const withChef = desc.match(/\bwith\s+([A-ZÀ-ÿ][a-zA-ZÀ-ÿ'’.-]+(?:\s+[A-ZÀ-ÿ][a-zA-ZÀ-ÿ'’.-]+){0,2})/i)?.[1]?.trim() || '';
@@ -845,7 +884,7 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
                       ? pipeChef
                       : withChef && withChef.length >= 3 && withChef.length <= 40
                       ? withChef
-                      : 'Gronda Chefs';
+                      : 'Culinary Collective';
 
                   const idx = b + offset;
                   const slugId = Buffer.from(pageUrl).toString('base64url').slice(0, 14);
@@ -859,18 +898,16 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
                     communityName: 'c/kitchen-photos',
                     authorId: `source-gronda-${authorName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
                     authorName,
-                    authorRole: 'Gronda Culinary Creator',
-                    authorWorkplace: 'Gronda · Chefs Community',
+                    authorRole: 'Pro Culinary Creator',
+                    authorWorkplace: 'Chefsbook · Chefs Community',
                     authorExperienceYears: 10 + (idx % 12),
                     authorAvatar: ogImg,
-                    city: 'Gronda Global Chefs',
+                    city: 'Global Culinary Network',
                     category: 'Photo' as const,
                     title,
                     body: desc,
                     image: ogImg,
-                    externalUrl: pageUrl,
-                    sourceLabel: 'Gronda · Chef Creation',
-                    sourcePlatform: 'gronda' as const,
+                    sourceLabel: 'Chefsbook · Chef Creation',
                     isExtracted: true,
                     timestamp: idx < 12 ? `${idx + 6} hours ago` : `${Math.min(14, Math.floor(idx / 6) + 1)} days ago`,
                     createdAtMs: grondaCreatedMs,

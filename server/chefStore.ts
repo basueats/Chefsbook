@@ -181,15 +181,21 @@ function persistFollowStore() {
   }, 150);
 }
 
+function isMissingLocalChefAvatar(raw?: string | null): boolean {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s.startsWith('/api/chefs/avatar/')) return false;
+  const filename = s.slice('/api/chefs/avatar/'.length);
+  return !resolveChefAvatarFile(filename);
+}
+
 export function isCustomUploadedAvatar(raw?: string | null): boolean {
   const s = typeof raw === 'string' ? raw.trim() : '';
   if (!s) return false;
-  if (
-    s.startsWith('data:image/') ||
-    s.startsWith('/api/chefs/avatar/') ||
-    s.startsWith('/api/feed/media/')
-  ) {
+  if (s.startsWith('data:image/') || s.startsWith('/api/feed/media/')) {
     return true;
+  }
+  if (s.startsWith('/api/chefs/avatar/')) {
+    return !isMissingLocalChefAvatar(s);
   }
   if (/lh3\.googleusercontent\.com|googleusercontent\.com\/a\/|wikimedia\.org|REAL_CHEF_PHOTOS/i.test(s)) {
     return false;
@@ -537,11 +543,43 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     if (
       FAKE_SEED_CHEF_IDS.has(chef.id) ||
       chef.id.startsWith('chef-net-') ||
-      (isGrondaSynced && chef.name === 'Gronda Chef' && !chef.avatar) ||
+      (isGrondaSynced && (chef.name === 'Gronda Chef' || chef.name === 'Culinary Creator') && !chef.avatar) ||
       idOrNameBlocked
     ) {
       changed = true;
       continue;
+    }
+    const nextName = isGrondaSynced && chef.name === 'Gronda Chef' ? 'Culinary Creator' : chef.name;
+    const nextWorkplace =
+      isGrondaSynced && chef.currentWorkplace === 'Gronda Culinary Network'
+        ? 'Global Culinary Network'
+        : chef.currentWorkplace;
+    const nextBio = isGrondaSynced && chef.bio
+      ? chef.bio
+          .replace(/\s+on Gronda\b/gi, '')
+          .replace(/\bGronda Culinary Network\b/gi, 'Global Culinary Network')
+          .replace(/\bGronda\b/gi, 'Chefsbook')
+      : chef.bio;
+    const nextAwards =
+      isGrondaSynced && Array.isArray(chef.awards)
+        ? chef.awards.map((a) => (a === 'Gronda Pro Culinary Creator' ? 'Pro Culinary Creator' : a))
+        : chef.awards;
+    const nextAvailability =
+      isGrondaSynced && chef.availability === 'Active on Gronda Culinary Network'
+        ? 'Active on Chefsbook Culinary Network'
+        : chef.availability;
+    const nextWebsiteUrl =
+      isGrondaSynced && chef.websiteUrl && /gronda\.com/i.test(chef.websiteUrl)
+        ? undefined
+        : chef.websiteUrl;
+    if (
+      nextName !== chef.name ||
+      nextWorkplace !== chef.currentWorkplace ||
+      nextBio !== chef.bio ||
+      nextAvailability !== chef.availability ||
+      nextWebsiteUrl !== chef.websiteUrl
+    ) {
+      changed = true;
     }
     const nextCuisines = Array.isArray(chef.cuisines)
       ? chef.cuisines.map((c) => {
@@ -553,7 +591,12 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
         })
       : [];
     let nextAvatar = chef.avatar;
-    if (nextAvatar && LEGACY_AVATAR_UPGRADES[nextAvatar]) {
+    let nextAvatarLocked = Boolean(chef.avatarLocked);
+    if (nextAvatar && isMissingLocalChefAvatar(nextAvatar)) {
+      changed = true;
+      nextAvatar = '';
+      nextAvatarLocked = false;
+    } else if (nextAvatar && LEGACY_AVATAR_UPGRADES[nextAvatar]) {
       changed = true;
       nextAvatar = LEGACY_AVATAR_UPGRADES[nextAvatar];
     } else if (!isGrondaSynced && nextAvatar && /tarek/i.test(nextAvatar)) {
@@ -568,6 +611,8 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     }
     const nextProfileCompleted = isChefProfileComplete({
       ...chef,
+      name: nextName,
+      currentWorkplace: nextWorkplace,
       cuisines: nextCuisines,
       avatar: nextAvatar,
     });
@@ -576,8 +621,15 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     }
     cleaned.push({
       ...chef,
+      name: nextName,
+      currentWorkplace: nextWorkplace,
+      bio: nextBio,
+      awards: nextAwards,
+      availability: nextAvailability,
+      websiteUrl: nextWebsiteUrl,
       cuisines: nextCuisines,
       avatar: nextAvatar,
+      avatarLocked: nextAvatarLocked && isCustomUploadedAvatar(nextAvatar),
       profileCompleted: nextProfileCompleted,
     });
   }
@@ -759,16 +811,22 @@ export function mergeCloudChefIntoDb(
     return enrichChefWithFollows(existing);
   }
 
-  const rawIncomingAvatar = sanitizeAvatarUrl(incoming.avatar);
+  const rawIncomingSanitized = sanitizeAvatarUrl(incoming.avatar);
+  const rawIncomingAvatar =
+    rawIncomingSanitized && !isMissingLocalChefAvatar(rawIncomingSanitized)
+      ? rawIncomingSanitized
+      : null;
   const incomingAvatar =
     rawIncomingAvatar && rawIncomingAvatar.startsWith('data:image/')
       ? persistChefAvatarDataUrl(existing?.id || cleanId, rawIncomingAvatar)
       : rawIncomingAvatar;
+  const existingSafeAvatar =
+    existing?.avatar && !isMissingLocalChefAvatar(existing.avatar) ? existing.avatar : '';
   // Protect uploaded custom portrait photos: never replace an uploaded photo with a Google/Wikimedia fallback
-  const existingHasCustom = Boolean(existing && isCustomUploadedAvatar(existing.avatar));
+  const existingHasCustom = Boolean(existingSafeAvatar && isCustomUploadedAvatar(existingSafeAvatar));
   const chosenAvatar = existingHasCustom && !isCustomUploadedAvatar(incomingAvatar)
-    ? { avatar: existing!.avatar, avatarLocked: true }
-    : pickBestAvatar([incomingAvatar, existing?.avatar], existing?.avatar || '');
+    ? { avatar: existingSafeAvatar, avatarLocked: true }
+    : pickBestAvatar([incomingAvatar, existingSafeAvatar], existingSafeAvatar || '');
   const safeAvatar = chosenAvatar.avatar;
   const nowIso = new Date().toISOString();
 
@@ -918,12 +976,24 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
   for (const existing of chefsDb) {
     seenIds.add(existing.id);
     const incoming = incomingById.get(existing.id);
-    if (incoming && existing.id.startsWith('gronda-chef-')) {
+    const isSyncedChef =
+      existing.id.startsWith('gronda-chef-') ||
+      existing.id.startsWith('sidechef-chef-') ||
+      existing.id.startsWith('foodinf-chef-') ||
+      existing.id.startsWith('foodiesnchefs-chef-') ||
+      existing.id.startsWith('chefslink-chef-') ||
+      existing.id.startsWith('thechefandthedish-chef-') ||
+      existing.id.startsWith('chefpin-chef-') ||
+      existing.id.startsWith('chefsmastery-chef-');
+    if (incoming && isSyncedChef) {
       updated += 1;
+      const keepCustomAvatar = existing.avatarLocked && isCustomUploadedAvatar(existing.avatar);
       nextDb.push({
         ...existing,
         ...incoming,
         id: existing.id,
+        avatar: keepCustomAvatar ? existing.avatar : incoming.avatar || existing.avatar,
+        avatarLocked: keepCustomAvatar ? true : incoming.avatarLocked,
         email: existing.email || incoming.email || '',
         registeredAt: existing.registeredAt || incoming.registeredAt || new Date().toISOString(),
         lastLoginAt: existing.lastLoginAt || incoming.lastLoginAt || new Date().toISOString(),
@@ -1100,10 +1170,15 @@ const ALLOWED_VIDEO_MIME_EXT: Record<string, string> = {
 };
 
 export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): string {
+  const compact = dataUrl.replace(/\s+/g, '');
   const match = /^data:image\/([a-z0-9.+-]+)(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=]+)$/i.exec(
-    dataUrl.replace(/\s+/g, '')
+    compact
   );
   if (!match) return dataUrl;
+  // Keep compact portraits inline in JSON & Firestore so they NEVER disappear across container restarts or preview/prod switches
+  if (compact.length <= 255_000) {
+    return compact;
+  }
   const rawSubtype = match[1].toLowerCase();
   const ext =
     rawSubtype === 'png'
@@ -1114,7 +1189,7 @@ export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): strin
       ? '.gif'
       : '.jpg';
   const buf = Buffer.from(match[2], 'base64');
-  if (buf.length < 64 || buf.length > 5 * 1024 * 1024) return dataUrl;
+  if (buf.length < 64 || buf.length > 5 * 1024 * 1024) return compact;
 
   const safeChefSlug = chefId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'chef';
   const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
@@ -2084,10 +2159,12 @@ async function fetchChefProfileFromFirestoreRest(params: {
     const restoredCity = readFsString(pub, 'city');
     const restoredCountry = readFsString(pub, 'country');
     const rawFsAvatar = sanitizeAvatarUrl(readFsString(pub, 'avatar'));
+    const usableFsAvatar =
+      rawFsAvatar && !isMissingLocalChefAvatar(rawFsAvatar) ? rawFsAvatar : '';
     const restoredAvatar =
-      (rawFsAvatar && rawFsAvatar.startsWith('data:image/')
-        ? persistChefAvatarDataUrl(`chef-g-${params.uid.slice(0, 24)}`, rawFsAvatar)
-        : rawFsAvatar) ||
+      (usableFsAvatar && usableFsAvatar.startsWith('data:image/')
+        ? persistChefAvatarDataUrl(`chef-g-${params.uid.slice(0, 24)}`, usableFsAvatar)
+        : usableFsAvatar) ||
       params.fallbackPhoto ||
       '';
     const restoredCuisines = readFsStringArray(pub, 'cuisines');
@@ -2520,10 +2597,13 @@ export function updateChefProfileInDb(params: {
       ? sanitizeBoundedStringList(params.body.languages, 10, 40)
       : current.languages;
 
-  let avatar = current.avatar || '';
+  const currentUsableAvatar =
+    current.avatar && !isMissingLocalChefAvatar(current.avatar) ? current.avatar : '';
+  let avatar = currentUsableAvatar;
+  let uploadedNewAvatar = false;
   if (params.body.avatar !== undefined) {
     const rawAvatarStr = typeof params.body.avatar === 'string' ? params.body.avatar.trim() : '';
-    if (rawAvatarStr) {
+    if (rawAvatarStr && !isMissingLocalChefAvatar(rawAvatarStr)) {
       const sanitized = sanitizeAvatarUrl(rawAvatarStr);
       if (!sanitized) {
         return {
@@ -2535,6 +2615,7 @@ export function updateChefProfileInDb(params: {
       avatar = sanitized.startsWith('data:image/')
         ? persistChefAvatarDataUrl(existing?.id || current.id, sanitized)
         : sanitized;
+      uploadedNewAvatar = avatar.startsWith('data:image/') || isCustomUploadedAvatar(avatar);
     }
   }
 
@@ -2646,7 +2727,10 @@ export function updateChefProfileInDb(params: {
     city,
     country,
     avatar,
-    avatarLocked: isCustomUploadedAvatar(avatar) || Boolean(current.avatarLocked),
+    avatarLocked:
+      uploadedNewAvatar ||
+      isCustomUploadedAvatar(avatar) ||
+      (Boolean(current.avatarLocked) && isCustomUploadedAvatar(currentUsableAvatar)),
     cuisines,
     experienceYears,
     bio,

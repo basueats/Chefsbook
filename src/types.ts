@@ -169,6 +169,13 @@ export interface CommunityPost {
     | 'allrecipes'
     | 'chefest'
     | 'gronda'
+    | 'sidechef'
+    | 'foodinfluencers'
+    | 'foodiesnchefs'
+    | 'chefslink'
+    | 'thechefandthedish'
+    | 'chefpin'
+    | 'chefsmastery'
     | 'mastodon'
     | 'news';
   isExtracted?: boolean;

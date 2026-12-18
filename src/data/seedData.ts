@@ -96,16 +96,6 @@ export const CONNECTED_FACEBOOK_GROUPS = [
     resolvedUrl: 'https://www.facebook.com/groups/sindicatulospitalitatii/',
     embedSupported: false,
   },
-  {
-    id: 'fb-page-gronda-3',
-    name: 'Gronda — Culinary Creations & Chefs',
-    subtitle: 'Facebook Culinary Page',
-    shareUrl: 'https://www.facebook.com/share/1AJpLEf4xP/',
-    resolvedUrl: 'https://www.facebook.com/GrondaEN',
-    embedSupported: true,
-    embedPluginUrl:
-      'https://www.facebook.com/plugins/page.php?href=https%3A%2F%2Fwww.facebook.com%2FGrondaEN&tabs=timeline&width=500&height=560&small_header=true&adapt_container_width=true&hide_cover=false&show_facepile=false',
-  },
 ] as const;
 
 export const INITIAL_COMMUNITIES: CommunityGroup[] = [

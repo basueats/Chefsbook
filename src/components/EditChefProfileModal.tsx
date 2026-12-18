@@ -30,7 +30,7 @@ interface EditChefProfileModalProps {
     chefs: Chef[];
     totalChefsCapacity?: number;
     uploadedAvatarDataUrl?: string;
-  }) => void;
+  }) => Promise<void> | void;
 }
 
 const AVAILABILITY_OPTIONS = [
@@ -389,14 +389,16 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
         setError(typeof data.error === 'string' ? data.error : 'Could not update chef profile.');
         return;
       }
-      onSaved({
-        token: data.token as string,
-        chef: data.chef as Chef,
-        chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
-        totalChefsCapacity:
-          typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
-        uploadedAvatarDataUrl,
-      });
+      await Promise.resolve(
+        onSaved({
+          token: data.token as string,
+          chef: data.chef as Chef,
+          chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
+          totalChefsCapacity:
+            typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
+          uploadedAvatarDataUrl,
+        })
+      );
     } catch {
       setError('Network error while saving profile changes.');
     } finally {
@@ -491,10 +493,20 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handlePhotoUpload(file);
+                      }}
                       className="hidden"
                     />
                   </label>
+                  {uploadedAvatarDataUrl && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Photo ready — click Save Profile Changes
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-500">
                   Upload a crisp headshot or kitchen portrait (JPG, PNG, or WebP). Stored permanently

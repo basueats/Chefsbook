@@ -240,7 +240,6 @@ export default function App() {
   const [createPostSignal, setCreatePostSignal] = useState(0);
   const [selectedChefDetail, setSelectedChefDetail] = useState<Chef | null>(null);
   const [selectedChefProfilePosts, setSelectedChefProfilePosts] = useState<CommunityPost[]>([]);
-  const [isSyncingGronda, setIsSyncingGronda] = useState(false);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
     'chefsbook_communities_v7',
@@ -882,7 +881,16 @@ export default function App() {
         if (!res.ok) return;
         const data = (await res.json()) as ChefsPageResponse;
         if (Array.isArray(data.chefs)) {
-          setChefs(data.chefs);
+          const activeSelf = currentChefRef.current;
+          const patchedChefs =
+            activeSelf && activeSelf.avatar && activeSelf.avatar.startsWith('data:image/')
+              ? data.chefs.map((c) =>
+                  c.id === activeSelf.id
+                    ? { ...c, avatar: activeSelf.avatar, avatarLocked: true }
+                    : c
+                )
+              : data.chefs;
+          setChefs(patchedChefs);
           setTotalChefsCount(data.total);
           setChefsPage(data.page);
           setChefsHasMore(data.hasMore);
@@ -893,31 +901,6 @@ export default function App() {
     },
     [authToken]
   );
-
-  const handleSyncGrondaChefs = useCallback(async () => {
-    if (!authToken || isSyncingGronda) return;
-    setIsSyncingGronda(true);
-    try {
-      const res = await fetch('/api/gronda/sync', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ forceFull: false }),
-      });
-      if (res.ok) {
-        await fetchChefsDirectory({ page: 1, q: chefSearch, cuisine: chefCuisineTab });
-        await fetchCommunityFeedPage(1, feedFilterRef.current, false, {
-          refresh: true,
-          seedOverride: Date.now(),
-          excludeSeen: false,
-        });
-      }
-    } finally {
-      setIsSyncingGronda(false);
-    }
-  }, [authToken, isSyncingGronda, fetchChefsDirectory, chefSearch, chefCuisineTab, fetchCommunityFeedPage]);
 
   useEffect(() => {
     if (!selectedChefId || !authToken) {
@@ -1984,7 +1967,7 @@ export default function App() {
 
         if (!cancelled && cloudChefs.length > 0) {
           const isCustomPortrait = (src?: string) =>
-            Boolean(src && (src.startsWith('data:image/') || src.startsWith('/api/')));
+            Boolean(src && (src.startsWith('data:image/') || src.startsWith('/api/feed/media/')));
 
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
@@ -1994,14 +1977,24 @@ export default function App() {
               if (!existing) {
                 byKey.set(c.id, c);
               } else {
+                const existingIsData = isCustomPortrait(existing.avatar);
+                const cloudIsData = isCustomPortrait(c.avatar);
+                const existingUsable =
+                  Boolean(existing.avatar) && !existing.avatar.startsWith('/api/chefs/avatar/');
+                const cloudUsable =
+                  Boolean(c.avatar) && !c.avatar.startsWith('/api/chefs/avatar/');
                 const keepExistingAvatar =
-                  Boolean(existing.avatarLocked) ||
-                  isCustomPortrait(existing.avatar) ||
-                  (!c.avatarLocked && !isCustomPortrait(c.avatar));
+                  existingIsData ||
+                  (!cloudIsData &&
+                    ((existingUsable && Boolean(existing.avatarLocked)) || !cloudUsable));
                 byKey.set(c.id, {
                   ...existing,
                   avatar: keepExistingAvatar ? existing.avatar : c.avatar,
-                  avatarLocked: Boolean(existing.avatarLocked || c.avatarLocked),
+                  avatarLocked: Boolean(
+                    existingIsData ||
+                      cloudIsData ||
+                      (keepExistingAvatar ? existing.avatarLocked : c.avatarLocked)
+                  ),
                   email: existing.email || c.email,
                   phone: existing.phone || c.phone,
                   firebaseUid: existing.firebaseUid || c.firebaseUid,
@@ -2021,12 +2014,16 @@ export default function App() {
           );
           if (
             myCloudMatch &&
-            (myCloudMatch.avatarLocked || isCustomPortrait(myCloudMatch.avatar)) &&
-            !activeChef.avatarLocked &&
+            isCustomPortrait(myCloudMatch.avatar) &&
             !isCustomPortrait(activeChef.avatar)
           ) {
             setCurrentChef((prev) =>
               prev ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true } : prev
+            );
+            setSelectedChefDetail((prev) =>
+              prev && prev.id === activeChef.id
+                ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true }
+                : prev
             );
           }
 
@@ -3529,32 +3526,32 @@ export default function App() {
             selectedChef={selectedChef}
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}
-            onProfileUpdated={(payload) => {
+            onProfileUpdated={async (payload) => {
               setAuthToken(payload.token);
               setCurrentChef(payload.chef);
+              setSelectedChefDetail((prev) =>
+                prev && prev.id === payload.chef.id ? payload.chef : prev
+              );
               syncChefAvatarEverywhere(payload.chef);
-              if (payload.chefs.length > 0) {
-                setChefs(payload.chefs);
-              } else {
-                setChefs((prev) => {
-                  const exists = prev.some((c) => c.id === payload.chef.id);
-                  return exists
-                    ? prev.map((c) => (c.id === payload.chef.id ? payload.chef : c))
-                    : [payload.chef, ...prev];
-                });
-              }
+              setChefs((prev) => {
+                const baseList = payload.chefs.length > 0 ? payload.chefs : prev;
+                const exists = baseList.some((c) => c.id === payload.chef.id);
+                return exists
+                  ? baseList.map((c) => (c.id === payload.chef.id ? payload.chef : c))
+                  : [payload.chef, ...baseList];
+              });
               if (typeof payload.totalChefsCapacity === 'number') {
                 setTotalChefsCount(payload.totalChefsCapacity);
               }
               if (payload.chef.profileCompleted !== false) {
-                void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(() => {});
+                await saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
+                  () => {}
+                );
               }
             }}
             showRegisterModal={showRegisterModal}
             onSetShowRegisterModal={setShowRegisterModal}
             onRegisterChef={handleRegisterChefInDb}
-            onRefreshSyncedChefs={handleSyncGrondaChefs}
-            isSyncingChefs={isSyncingGronda}
           />
         )}
 
@@ -3686,14 +3683,21 @@ export default function App() {
               // ignore storage errors
             }
           }}
-          onSaved={(payload) => {
+          onSaved={async (payload) => {
             setShowSecondLoginBoostModal(false);
             setAuthToken(payload.token);
             setCurrentChef(payload.chef);
+            setSelectedChefDetail((prev) =>
+              prev && prev.id === payload.chef.id ? payload.chef : prev
+            );
             syncChefAvatarEverywhere(payload.chef);
-            if (payload.chefs.length > 0) {
-              setChefs(payload.chefs);
-            }
+            setChefs((prev) => {
+              const baseList = payload.chefs.length > 0 ? payload.chefs : prev;
+              const exists = baseList.some((c) => c.id === payload.chef.id);
+              return exists
+                ? baseList.map((c) => (c.id === payload.chef.id ? payload.chef : c))
+                : [payload.chef, ...baseList];
+            });
             if (typeof payload.totalChefsCapacity === 'number') {
               setTotalChefsCount(payload.totalChefsCapacity);
             }
@@ -3705,7 +3709,7 @@ export default function App() {
             } catch {
               // ignore storage errors
             }
-            void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
+            await saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
               () => {}
             );
           }}

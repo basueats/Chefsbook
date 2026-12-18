@@ -6,6 +6,7 @@ import type express from 'express';
 import type { ChefReactionType, CommunityGroup, CommunityPost } from '../src/types.ts';
 import { REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
 import { getExternalFeeds } from './contentSync.ts';
+import { getExternalCreatorPostsForChef, getExternalCreatorSyncedPosts } from './externalCreatorsSync.ts';
 import { getGrondaPostsForChef, getGrondaSyncedPosts } from './grondaSync.ts';
 import {
   getDataDir,
@@ -18,6 +19,18 @@ import { buildSupritamGalleryPosts } from './supritamGallerySeed.ts';
 
 const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
 const FEED_MEDIA_DIR = path.resolve(getDataDir(), 'feed-media');
+const CHEF_AVATAR_DIR = path.resolve(getDataDir(), 'chef-avatars');
+
+function sanitizeMissingLocalPostAvatar(raw?: string): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s.startsWith('/api/chefs/avatar/')) return s;
+  const filename = s.slice('/api/chefs/avatar/'.length);
+  const target = path.resolve(CHEF_AVATAR_DIR, filename);
+  if (!target.startsWith(CHEF_AVATAR_DIR + path.sep) || !fs.existsSync(target)) {
+    return '';
+  }
+  return s;
+}
 
 export const SHARD_COUNT = 64;
 
@@ -273,9 +286,11 @@ export function applySavedInteractions(post: CommunityPost): CommunityPost {
   const patch = feedMutations.interactions[post.id];
   const baseViews = defaultBaselineViews(post);
   const baseShares = typeof post.shares === 'number' ? post.shares : 0;
+  const safeAuthorAvatar = sanitizeMissingLocalPostAvatar(post.authorAvatar);
   if (!patch) {
     return {
       ...post,
+      authorAvatar: safeAuthorAvatar,
       views: baseViews,
       shares: baseShares,
       reactions: post.reactions || {},
@@ -286,6 +301,7 @@ export function applySavedInteractions(post: CommunityPost): CommunityPost {
   }
   return {
     ...post,
+    authorAvatar: safeAuthorAvatar,
     likes: typeof patch.likes === 'number' ? patch.likes : post.likes,
     views: typeof patch.views === 'number' ? patch.views : baseViews,
     shares: typeof patch.shares === 'number' ? patch.shares : baseShares,
@@ -304,6 +320,38 @@ export function applySavedInteractions(post: CommunityPost): CommunityPost {
   };
 }
 
+export function syncChefAvatarInFeedStore(params: {
+  id: string;
+  avatar: string;
+  name?: string;
+}): void {
+  const cleanId = params.id.trim();
+  const nextAvatar = params.avatar.trim();
+  if (!cleanId || !nextAvatar) return;
+  let updated = false;
+  feedMutations.userPosts = feedMutations.userPosts.map((p) => {
+    if (p.authorId === cleanId && p.authorAvatar !== nextAvatar) {
+      updated = true;
+      return {
+        ...p,
+        authorAvatar: nextAvatar,
+        ...(params.name ? { authorName: params.name } : {}),
+      };
+    }
+    return p;
+  });
+  if (updated) {
+    invalidateReadCache();
+    scheduleFeedPersist(true);
+  }
+}
+
+const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
 export function formatLiveRelativeTimestamp(createdAtMs: number, nowMs: number): string {
   const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
   if (diffSec < 60) return 'Just now';
@@ -316,11 +364,7 @@ export function formatLiveRelativeTimestamp(createdAtMs: number, nowMs: number):
   const diffDays = Math.floor(diffHr / 24);
   if (diffDays === 1) return '1 day ago';
   if (diffDays < 7) return `${diffDays} days ago`;
-  return new Date(createdAtMs).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return SHORT_DATE_FMT.format(createdAtMs);
 }
 
 function parseTimestampStringToMs(raw: string | undefined, nowMs: number): number | null {
@@ -486,24 +530,28 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
   }));
 
   const grondaPosts = getGrondaSyncedPosts();
+  const externalCreatorPosts = getExternalCreatorSyncedPosts();
 
   const embeddedStream: CommunityPost[] = [];
   const seenIds = new Set<string>(feedMutations.userPosts.map((p) => p.id));
   const maxLen = Math.max(
     Math.ceil(social.length / 2),
     Math.ceil(grondaPosts.length / 2),
+    Math.ceil(externalCreatorPosts.length / 2),
     videos.length,
     photos.length,
     recipes.length,
     books.length
   );
 
-  for (let i = 0; i < maxLen && embeddedStream.length < 4500; i++) {
+  for (let i = 0; i < maxLen && embeddedStream.length < 35000; i++) {
     const candidates = [
       social[i * 2],
       grondaPosts[i * 2],
+      externalCreatorPosts[i * 2],
       photos[i],
       grondaPosts[i * 2 + 1],
+      externalCreatorPosts[i * 2 + 1],
       social[i * 2 + 1],
       videos[i],
       recipes[i],
@@ -790,7 +838,13 @@ export function queryCommunityFeed(params: {
     return false;
   };
 
+  const start = (params.page - 1) * params.limit;
+  const targetDiversifiedCount = start + params.limit;
+
   for (const item of filtered) {
+    if (diversified.length >= targetDiversifiedCount) {
+      break;
+    }
     if (violatesDiversity(item)) {
       deferred.push(item);
     } else {
@@ -804,9 +858,9 @@ export function queryCommunityFeed(params: {
       }
     }
   }
-  diversified.push(...deferred);
-
-  const start = (params.page - 1) * params.limit;
+  if (diversified.length < targetDiversifiedCount) {
+    diversified.push(...deferred);
+  }
   const pagePosts: CommunityPost[] = diversified
     .slice(start, start + params.limit)
     .map(
@@ -1157,6 +1211,12 @@ export function queryChefProfilePosts(chefId: string, chefName?: string): Commun
   }
 
   for (const p of getGrondaPostsForChef(cleanId)) {
+    if (!byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+
+  for (const p of getExternalCreatorPostsForChef(cleanId)) {
     if (!byId.has(p.id)) {
       byId.set(p.id, p);
     }

@@ -18,7 +18,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   Search,
   Sparkles,
   UserCheck,
@@ -111,7 +110,7 @@ interface ChefsViewProps {
     chefs: Chef[];
     totalChefsCapacity?: number;
     uploadedAvatarDataUrl?: string;
-  }) => void;
+  }) => Promise<void> | void;
   showRegisterModal: boolean;
   onSetShowRegisterModal: (open: boolean) => void;
   onRegisterChef: (payload: {
@@ -127,8 +126,6 @@ interface ChefsViewProps {
     bio: string;
     avatar: string;
   }) => Promise<{ chef?: Chef; error?: string }>;
-  onRefreshSyncedChefs?: () => Promise<void> | void;
-  isSyncingChefs?: boolean;
 }
 
 const DIRECTORY_CUISINE_TABS = [
@@ -163,8 +160,6 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   showRegisterModal,
   onSetShowRegisterModal,
   onRegisterChef,
-  onRefreshSyncedChefs,
-  isSyncingChefs = false,
 }) => {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -1144,8 +1139,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
             chef={displayedChef}
             authToken={authToken}
             onClose={() => setShowEditProfileModal(false)}
-            onSaved={(payload) => {
-              onProfileUpdated(payload);
+            onSaved={async (payload) => {
+              await Promise.resolve(onProfileUpdated(payload));
               setShowEditProfileModal(false);
             }}
           />
@@ -1171,17 +1166,6 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {onRefreshSyncedChefs && (
-            <button
-              type="button"
-              onClick={() => void onRefreshSyncedChefs()}
-              disabled={isSyncingChefs}
-              className="px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingChefs ? 'animate-spin' : ''}`} />
-              {isSyncingChefs ? 'Syncing Gronda...' : 'Sync Gronda Feed'}
-            </button>
-          )}
           <button
             type="button"
             onClick={() => onSetShowRegisterModal(true)}
@@ -1450,7 +1434,11 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      void handlePhotoUpload(file);
+                    }}
                     className="hidden"
                   />
                 </label>

@@ -10,6 +10,16 @@ const AUTO_RELOAD_GUARD_KEY = 'chefsbook_auto_reload_ts_v1';
 
 // Automatically register, detect deployments, and silently update installed PWAs & web shortcuts on open
 if (typeof window !== 'undefined') {
+  try {
+    const currentUrl = new URL(window.location.href);
+    if (currentUrl.searchParams.has('_cb')) {
+      currentUrl.searchParams.delete('_cb');
+      window.history.replaceState(null, '', currentUrl.toString());
+    }
+  } catch {
+    // ignore URL cleanup errors
+  }
+
   let swRegistration: ServiceWorkerRegistration | null = null;
   let lastUpdateCheckMs = 0;
   let reloadingNow = false;
@@ -77,7 +87,7 @@ if (typeof window !== 'undefined') {
     }
   };
 
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
     let hadInitialController = Boolean(navigator.serviceWorker.controller);
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -113,6 +123,24 @@ if (typeof window !== 'undefined') {
       },
     });
   } else {
+    if (import.meta.env.DEV && 'serviceWorker' in navigator) {
+      const hadDevController = Boolean(navigator.serviceWorker.controller);
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then(async (regs) => {
+          if (regs.length > 0) {
+            await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+          }
+          if ('caches' in window) {
+            const keys = await window.caches.keys().catch(() => [] as string[]);
+            await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+          }
+          if (hadDevController) {
+            triggerSafeAutoReload();
+          }
+        })
+        .catch(() => {});
+    }
     void checkDeployedVersion(true);
   }
 

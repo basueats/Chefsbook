@@ -356,7 +356,11 @@ export const CompleteChefProfileModal: React.FC<CompleteChefProfileModalProps> =
                 <input
                   type="file"
                   accept="image/*"
-                  onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    void handlePhotoUpload(file);
+                  }}
                   className="hidden"
                 />
               </label>

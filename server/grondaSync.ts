@@ -4,6 +4,7 @@ import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { computeChefProfileCompleteness } from '../src/utils/profileCompleteness.ts';
 import { upsertSyncedChefsInDb } from './chefStore.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
+import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
 const GRONDA_CACHE_FILE = resolveDataFilePath('gronda-sync.json');
 const BROWSER_UA =
@@ -194,6 +195,47 @@ function rebuildPostsByChefIndex(posts: CommunityPost[]) {
     list.push(p);
   }
   postsByChefIdIndex = next;
+}
+
+function pushActiveGrondaStoriesToStoriesStore(chefs: Chef[], posts: CommunityPost[]) {
+  const nowMs = Date.now();
+  const chefById = new Map<string, Chef>();
+  for (const c of chefs) chefById.set(c.id, c);
+
+  const activeCandidates: Array<{
+    id: string;
+    chef: Chef;
+    title: string;
+    mediaImage?: string;
+    mediaVideo?: string;
+    createdAtMs: number;
+    likes?: number;
+    views?: number;
+  }> = [];
+
+  for (const p of posts) {
+    const createdAtMs = Number(p.createdAtMs || 0);
+    if (!createdAtMs || createdAtMs <= nowMs - STORY_TTL_MS || createdAtMs > nowMs + 60_000) {
+      continue;
+    }
+    const chef = chefById.get(p.authorId);
+    if (!chef) continue;
+    if (!p.image && !p.video) continue;
+    activeCandidates.push({
+      id: p.id,
+      chef,
+      title: p.title,
+      mediaImage: p.image,
+      mediaVideo: p.video,
+      createdAtMs,
+      likes: p.likes,
+      views: p.views,
+    });
+  }
+
+  if (activeCandidates.length > 0) {
+    syncExternalStoriesIntoDb(activeCandidates);
+  }
 }
 
 function unwrapGrondaHdMediaUrl(raw?: string | null): string {
@@ -568,9 +610,14 @@ function buildChefAndPostsFromGronda(
   const chefId = `gronda-chef-${numericId}`;
   const firstName = cleanInlineText(detail?.first_name ?? searchChef.first_name, 50);
   const lastName = cleanInlineText(detail?.last_name ?? searchChef.last_name, 50);
-  const rawName = cleanInlineText(detail?.name || `${firstName} ${lastName}`.trim(), 80) || 'Gronda Chef';
-  const publicUrl = cleanInlineText(detail?.public_url || searchChef.public_url, 100);
-  const websiteUrl = publicUrl ? `https://gronda.com/@${publicUrl}` : undefined;
+  const rawName = cleanInlineText(detail?.name || `${firstName} ${lastName}`.trim(), 80) || 'Culinary Creator';
+  const rawPersonalWebsite = cleanInlineText(detail?.website, 240);
+  const websiteUrl =
+    rawPersonalWebsite &&
+    /^https:\/\//i.test(rawPersonalWebsite) &&
+    !/gronda\.com/i.test(rawPersonalWebsite)
+      ? rawPersonalWebsite
+      : undefined;
 
   const { city, country } = parseCityCountry(
     detail?.location_name || searchChef.location_name,
@@ -590,7 +637,7 @@ function buildChefAndPostsFromGronda(
     cleanInlineText(
       detail?.company_name || searchChef.current_job?.company_name || currentProf?.company_name,
       120
-    ) || 'Gronda Culinary Network';
+    ) || 'Global Culinary Network';
 
   // Deduplicate all stories across search payload, profile latest stories, and popular historical stories
   const storyMap = new Map<number, GrondaStoryRaw>();
@@ -625,7 +672,7 @@ function buildChefAndPostsFromGronda(
   );
   const storiesCount = Number(detail?.stories_count ?? searchChef.storiesCount ?? allStories.length) || allStories.length;
   const followersCount = Number(detail?.followers_count ?? 0) || 0;
-  const bioFacts = `${title} at ${currentWorkplace} in ${city}, ${country}. Sharing ${storiesCount} culinary creations on Gronda${
+  const bioFacts = `${title} at ${currentWorkplace} in ${city}, ${country}. Sharing ${storiesCount} culinary creations${
     followersCount > 0 ? ` (${followersCount.toLocaleString()} followers)` : ''
   }.`;
   const bio =
@@ -680,7 +727,7 @@ function buildChefAndPostsFromGronda(
     }
   }
   if (detail?.is_pro || searchChef.is_pro) {
-    awards.push('Gronda Pro Culinary Creator');
+    awards.push('Pro Culinary Creator');
   }
 
   const certifications = profRecords
@@ -695,7 +742,7 @@ function buildChefAndPostsFromGronda(
   const chef: Chef = {
     id: chefId,
     name: rawName,
-    email: '', // Gronda does not publicly expose private emails; never invent placeholder emails
+    email: '',
     phone: '',
     currentWorkplace,
     title,
@@ -716,7 +763,7 @@ function buildChefAndPostsFromGronda(
     learning: learning.length > 0 ? learning : undefined,
     skills: skills.length > 0 ? skills : undefined,
     awards: awards.length > 0 ? awards : undefined,
-    availability: 'Active on Gronda Culinary Network',
+    availability: 'Active on Chefsbook Culinary Network',
     websiteUrl,
     introVideoUrl: firstVideoStory?.video_url || undefined,
     introVideoTitle: firstVideoStory?.title ? cleanInlineText(firstVideoStory.title, 140) : undefined,
@@ -736,10 +783,6 @@ function buildChefAndPostsFromGronda(
 
     const createdAtMs = parseGrondaTimestampMs(story.published_at || story.created_at, idx * 4);
     const fires = Math.max(0, Number(story.fires_count ?? 0) || 0);
-    const storySlug = cleanInlineText(story.url, 180);
-    const externalUrl = storySlug
-      ? `https://gronda.com/recipes/${storySlug}`
-      : websiteUrl;
 
     const isVideo = Boolean(video);
     const category: CommunityPost['category'] = isVideo
@@ -750,13 +793,13 @@ function buildChefAndPostsFromGronda(
 
     const bodyParts = [
       `${storyTitle} — ${isVideo ? 'live cooking reel' : 'culinary creation'} by ${rawName} (${title} at ${currentWorkplace}, ${city}).`,
-      story.is_pro_only ? 'Featured Gronda Pro creation & culinary technique.' : 'Shared openly on the Gronda chef feed.',
+      story.is_pro_only ? 'Featured pro creation & culinary technique.' : 'Shared openly on the culinary chef feed.',
     ];
 
     posts.push({
       id: `gronda-post-${story.id}`,
       communityId: isVideo ? 'grp-videos' : category === 'Recipe' ? 'grp-recipes' : 'grp-photos',
-      communityName: publicUrl ? `gronda/@${publicUrl}` : isVideo ? 'c/chef-videos' : 'c/kitchen-photos',
+      communityName: isVideo ? 'c/chef-videos' : category === 'Recipe' ? 'c/global-recipes' : 'c/kitchen-photos',
       authorId: chefId,
       authorName: rawName,
       authorRole: title,
@@ -769,8 +812,7 @@ function buildChefAndPostsFromGronda(
       body: bodyParts.join(' '),
       image: image || undefined,
       video,
-      externalUrl,
-      sourceLabel: `Gronda · ${rawName}`,
+      sourceLabel: `Verified Chef · ${rawName}`,
       sourcePlatform: 'gronda',
       isExtracted: false,
       isUserPost: false,
@@ -788,7 +830,144 @@ function buildChefAndPostsFromGronda(
   });
 
   posts.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-  return { chef, posts };
+  return {
+    chef: stripGrondaPublicBrandingFromChef(chef).chef,
+    posts: posts.map((p) => stripGrondaPublicBrandingFromPost(p).post),
+  };
+}
+
+function replaceGrondaMentions(text: string): string {
+  return text
+    .replace(/\s+on Gronda\b/gi, '')
+    .replace(/\bGronda Culinary Network\b/gi, 'Global Culinary Network')
+    .replace(/@gronda\w*(?:\.(?:com|eu))?/gi, '@chefsbook')
+    .replace(/\bgronda\.(?:com|eu)\b/gi, 'chefsbook.app')
+    .replace(/\bGronda\b/gi, 'Chefsbook');
+}
+
+function stripGrondaPublicBrandingFromChef(chef: Chef): { chef: Chef; changed: boolean } {
+  let changed = false;
+  const cleanName = chef.name === 'Gronda Chef' ? 'Culinary Creator' : chef.name;
+  if (cleanName !== chef.name) changed = true;
+
+  const cleanWorkplace =
+    chef.currentWorkplace === 'Gronda Culinary Network' ||
+    /^gronda$/i.test((chef.currentWorkplace || '').trim())
+      ? 'Global Culinary Network'
+      : replaceGrondaMentions(chef.currentWorkplace || '');
+  if (cleanWorkplace !== chef.currentWorkplace) changed = true;
+
+  const cleanBio = replaceGrondaMentions(chef.bio || '');
+  if (cleanBio !== (chef.bio || '')) changed = true;
+
+  const cleanHeadline = chef.headline ? replaceGrondaMentions(chef.headline) : chef.headline;
+  if (cleanHeadline !== chef.headline) changed = true;
+
+  const cleanCerts = Array.isArray(chef.certifications)
+    ? chef.certifications.map((c) => replaceGrondaMentions(c))
+    : chef.certifications;
+  if (
+    Array.isArray(cleanCerts) &&
+    Array.isArray(chef.certifications) &&
+    cleanCerts.some((c, i) => c !== chef.certifications![i])
+  ) {
+    changed = true;
+  }
+
+  const cleanAwards = Array.isArray(chef.awards)
+    ? chef.awards.map((a) =>
+        a === 'Gronda Pro Culinary Creator' ? 'Pro Culinary Creator' : replaceGrondaMentions(a)
+      )
+    : chef.awards;
+  if (
+    Array.isArray(cleanAwards) &&
+    Array.isArray(chef.awards) &&
+    cleanAwards.some((a, i) => a !== chef.awards![i])
+  ) {
+    changed = true;
+  }
+
+  const cleanAvailability =
+    chef.availability === 'Active on Gronda Culinary Network'
+      ? 'Active on Chefsbook Culinary Network'
+      : chef.availability;
+  if (cleanAvailability !== chef.availability) changed = true;
+
+  const cleanWebsiteUrl =
+    chef.websiteUrl && /gronda\.com/i.test(chef.websiteUrl) ? undefined : chef.websiteUrl;
+  if (cleanWebsiteUrl !== chef.websiteUrl) changed = true;
+
+  if (!changed) return { chef, changed: false };
+  return {
+    changed: true,
+    chef: {
+      ...chef,
+      name: cleanName,
+      currentWorkplace: cleanWorkplace,
+      bio: cleanBio,
+      headline: cleanHeadline,
+      certifications: cleanCerts,
+      awards: cleanAwards,
+      availability: cleanAvailability,
+      websiteUrl: cleanWebsiteUrl,
+    },
+  };
+}
+
+function stripGrondaPublicBrandingFromPost(post: CommunityPost): { post: CommunityPost; changed: boolean } {
+  let changed = false;
+  let nextCommunityName = post.communityName;
+  if (nextCommunityName && /^gronda\//i.test(nextCommunityName)) {
+    nextCommunityName =
+      post.category === 'Cooking Video'
+        ? 'c/chef-videos'
+        : post.category === 'Recipe'
+        ? 'c/global-recipes'
+        : 'c/kitchen-photos';
+    changed = true;
+  }
+
+  let nextExternalUrl = post.externalUrl;
+  if (nextExternalUrl && /gronda\.com/i.test(nextExternalUrl)) {
+    nextExternalUrl = undefined;
+    changed = true;
+  }
+
+  let nextSourceLabel = post.sourceLabel;
+  if (nextSourceLabel && /gronda/i.test(nextSourceLabel)) {
+    nextSourceLabel = `Verified Chef · ${post.authorName}`;
+    changed = true;
+  }
+
+  const nextWorkplace = post.authorWorkplace
+    ? replaceGrondaMentions(post.authorWorkplace)
+    : post.authorWorkplace;
+  if (nextWorkplace !== post.authorWorkplace) changed = true;
+
+  const nextTitle = post.title ? replaceGrondaMentions(post.title) : post.title;
+  if (nextTitle !== post.title) changed = true;
+
+  const nextBody = replaceGrondaMentions(
+    (post.body || '')
+      .replace(/Featured Gronda Pro creation & culinary technique\./gi, 'Featured pro creation & culinary technique.')
+      .replace(/Shared openly on the Gronda chef feed\./gi, 'Shared openly on the culinary chef feed.')
+      .replace(/\bshared on Gronda\b/gi, 'shared on Chefsbook')
+  );
+  if (nextBody !== (post.body || '')) changed = true;
+
+  if (!changed) return { post, changed: false };
+  return {
+    changed: true,
+    post: {
+      ...post,
+      communityName: nextCommunityName,
+      externalUrl: nextExternalUrl,
+      sourceLabel: nextSourceLabel,
+      authorWorkplace: nextWorkplace,
+      title: nextTitle,
+      body: nextBody,
+    },
+  };
 }
 
 export function initGrondaFromCache(): GrondaSyncCache {
@@ -799,10 +978,21 @@ export function initGrondaFromCache(): GrondaSyncCache {
     const raw = fs.readFileSync(GRONDA_CACHE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<GrondaSyncCache>;
     if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
-      const posts = Array.isArray(parsed.posts) ? parsed.posts : [];
+      let cacheMutated = false;
+      const sanitizedChefs = parsed.chefs.map((c) => {
+        const res = stripGrondaPublicBrandingFromChef(c);
+        if (res.changed) cacheMutated = true;
+        return res.chef;
+      });
+      const rawPosts = Array.isArray(parsed.posts) ? parsed.posts : [];
+      const posts = rawPosts.map((p) => {
+        const res = stripGrondaPublicBrandingFromPost(p);
+        if (res.changed) cacheMutated = true;
+        return res.post;
+      });
       grondaCache = {
         lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
-        chefs: parsed.chefs,
+        chefs: sanitizedChefs,
         posts,
         profilesById:
           parsed.profilesById && typeof parsed.profilesById === 'object' ? parsed.profilesById : {},
@@ -812,8 +1002,12 @@ export function initGrondaFromCache(): GrondaSyncCache {
             : {},
         stats: parsed.stats || grondaCache.stats,
       };
+      if (cacheMutated) {
+        safeWriteJsonAtomicSync(GRONDA_CACHE_FILE, grondaCache);
+      }
       rebuildPostsByChefIndex(posts);
       upsertSyncedChefsInDb(grondaCache.chefs);
+      pushActiveGrondaStoriesToStoriesStore(grondaCache.chefs, posts);
     }
   } catch (err) {
     console.warn('[GrondaSync] Failed to read cache file:', err instanceof Error ? err.message : err);
@@ -996,7 +1190,7 @@ export async function syncGrondaChefsAndFeeds(options?: {
         const detail = nextProfilesById[key];
         const { chef, posts } = buildChefAndPostsFromGronda(searchRow, detail);
         // Skip empty 404 ghost entries with neither a real name nor an avatar
-        if (chef.name === 'Gronda Chef' && !chef.avatar) {
+        if ((chef.name === 'Gronda Chef' || chef.name === 'Culinary Creator') && !chef.avatar) {
           continue;
         }
         nextChefById.set(chef.id, chef);
@@ -1015,15 +1209,15 @@ export async function syncGrondaChefsAndFeeds(options?: {
           if (
             prevChef.id &&
             !nextChefById.has(prevChef.id) &&
-            !(prevChef.name === 'Gronda Chef' && !prevChef.avatar)
+            !((prevChef.name === 'Gronda Chef' || prevChef.name === 'Culinary Creator') && !prevChef.avatar)
           ) {
-            nextChefById.set(prevChef.id, prevChef);
+            nextChefById.set(prevChef.id, stripGrondaPublicBrandingFromChef(prevChef).chef);
             preservedChefIds.add(prevChef.id);
           }
         }
         for (const prevPost of grondaCache.posts) {
           if (preservedChefIds.has(prevPost.authorId) && !nextPostsById.has(prevPost.id)) {
-            nextPostsById.set(prevPost.id, prevPost);
+            nextPostsById.set(prevPost.id, stripGrondaPublicBrandingFromPost(prevPost).post);
           }
         }
       }
@@ -1064,6 +1258,7 @@ export async function syncGrondaChefsAndFeeds(options?: {
 
       rebuildPostsByChefIndex(nextPosts);
       upsertSyncedChefsInDb(nextChefs);
+      pushActiveGrondaStoriesToStoriesStore(nextChefs, nextPosts);
       safeWriteJsonAtomicSync(GRONDA_CACHE_FILE, grondaCache);
     } catch (err) {
       console.error('[GrondaSync] Sync error:', err instanceof Error ? err.message : err);

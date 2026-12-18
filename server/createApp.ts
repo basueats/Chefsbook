@@ -86,6 +86,12 @@ import {
   syncGrondaChefsAndFeeds,
 } from './grondaSync.ts';
 import {
+  getExternalCreatorsSyncStatus,
+  hydrateExternalChefDetailOnDemand,
+  initExternalCreatorsFromCache,
+  syncExternalCreatorsAndFeeds,
+} from './externalCreatorsSync.ts';
+import {
   addUserCommunityPost,
   adminBoostMultiplePosts,
   adminBoostPost,
@@ -99,6 +105,7 @@ import {
   queryCommunityFeed,
   resolveFeedMediaFile,
   sendCompressedJson,
+  syncChefAvatarInFeedStore,
 } from './scaleEngine.ts';
 import {
   addChefStoryInDb,
@@ -861,6 +868,7 @@ function extractAdminSession(req: express.Request): { email: string; role: 'admi
 
 export function createApiApp(): express.Express {
   initGrondaFromCache();
+  initExternalCreatorsFromCache();
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
@@ -1188,6 +1196,11 @@ export function createApiApp(): express.Express {
         res.status(result.status).json({ error: result.error });
         return;
       }
+      syncChefAvatarInFeedStore({
+        id: result.chef.id,
+        avatar: result.chef.avatar,
+        name: result.chef.name,
+      });
       setSessionCookie(res, result.token, result.remembered);
       res.json({
         token: result.token,
@@ -1326,6 +1339,12 @@ export function createApiApp(): express.Express {
     const targetId = cleanText(req.params.id, 128);
     if (targetId.startsWith('gronda-chef-')) {
       await hydrateGrondaChefDetailOnDemand(targetId).catch(() => null);
+    } else if (
+      targetId.startsWith('sidechef-chef-') ||
+      targetId.startsWith('chefslink-chef-') ||
+      targetId.startsWith('chefpin-chef-')
+    ) {
+      await hydrateExternalChefDetailOnDemand(targetId).catch(() => null);
     }
     const found = findChefById(targetId);
     const counts = getFollowCountsForChefId(targetId);
@@ -1355,12 +1374,11 @@ export function createApiApp(): express.Express {
     res.json({ chef: sanitizedChef, posts });
   });
 
-  // Gronda Real Chef & Live Activity Sync Status & On-Demand Trigger
+  // External Chef & Live Activity Sync Status & On-Demand Trigger (Admin-only)
   app.get('/api/gronda/status', (req, res) => {
-    const viewer = extractBearerChef(req);
     const admin = extractAdminSession(req);
-    if (!viewer && !admin) {
-      res.status(401).json({ error: 'Authentication required.' });
+    if (!admin) {
+      res.status(403).json({ error: 'Admin access required.' });
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -1368,14 +1386,38 @@ export function createApiApp(): express.Express {
   });
 
   app.post('/api/gronda/sync', async (req, res) => {
-    const viewer = extractBearerChef(req);
     const admin = extractAdminSession(req);
-    if (!viewer && !admin) {
-      res.status(401).json({ error: 'Authentication required.' });
+    if (!admin) {
+      res.status(403).json({ error: 'Admin access required.' });
       return;
     }
     const forceFull = Boolean(req.body?.forceFull);
     const synced = await syncGrondaChefsAndFeeds({ forceFull });
+    res.json({
+      ok: true,
+      lastSyncedAt: synced.lastSyncedAt,
+      stats: synced.stats,
+      registeredChefsCount: getRegisteredChefCount(),
+    });
+  });
+
+  app.get('/api/external-creators/status', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getExternalCreatorsSyncStatus());
+  });
+
+  app.post('/api/external-creators/sync', async (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const synced = await syncExternalCreatorsAndFeeds();
     res.json({
       ok: true,
       lastSyncedAt: synced.lastSyncedAt,
@@ -1696,7 +1738,10 @@ export function createApiApp(): express.Express {
           allowPrivateFields: isAdminCaller || isSelf,
           allowOverwriteComplete: isAdminCaller || isSelf,
         });
-        if (merged) mergedCount++;
+        if (merged) {
+          mergedCount++;
+          syncChefAvatarInFeedStore({ id: merged.id, avatar: merged.avatar, name: merged.name });
+        }
       }
     }
     void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
@@ -1720,6 +1765,11 @@ export function createApiApp(): express.Express {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    syncChefAvatarInFeedStore({
+      id: result.chef.id,
+      avatar: result.chef.avatar,
+      name: result.chef.name,
+    });
     setSessionCookie(res, result.token, result.remembered);
     res.json({
       token: result.token,
@@ -2868,13 +2918,21 @@ export function startBackgroundSyncSchedulers() {
     });
   }, SYNC_INTERVAL_MS);
 
-  // Sync real Gronda chef profiles + old & live posts/photos/videos immediately and every 5 minutes
+  // Sync real Gronda chef profiles + old & live posts/photos/videos/stories immediately and every 5 minutes
   syncGrondaChefsAndFeeds().catch((err) => {
     console.error('Initial Gronda chefs & live feed sync failed:', err);
   });
   setInterval(() => {
     syncGrondaChefsAndFeeds().catch(() => {});
   }, 5 * 60 * 1000);
+
+  // Sync SideChef Partners & FoodInfluencers culinary directories + recipes/videos/stories immediately and every 10 minutes
+  syncExternalCreatorsAndFeeds().catch((err) => {
+    console.error('Initial external creators sync failed:', err);
+  });
+  setInterval(() => {
+    syncExternalCreatorsAndFeeds().catch(() => {});
+  }, 10 * 60 * 1000);
 
   // Automatic one-time idempotent profile boost reminder for registered chefs under 30% completion
   setTimeout(() => {
