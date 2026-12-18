@@ -78,6 +78,11 @@ import {
   sendWebPushToRecipients,
 } from './pushService.ts';
 import {
+  getGrondaSyncStatus,
+  initGrondaFromCache,
+  syncGrondaChefsAndFeeds,
+} from './grondaSync.ts';
+import {
   addUserCommunityPost,
   adminBoostMultiplePosts,
   adminBoostPost,
@@ -87,6 +92,7 @@ import {
   getUserUploadedPosts,
   mutateCommunityPost,
   queryAllPostsForAdmin,
+  queryChefProfilePosts,
   queryCommunityFeed,
   resolveFeedMediaFile,
   sendCompressedJson,
@@ -851,6 +857,7 @@ function extractAdminSession(req: express.Request): { email: string; role: 'admi
 }
 
 export function createApiApp(): express.Express {
+  initGrondaFromCache();
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
@@ -1304,6 +1311,72 @@ export function createApiApp(): express.Express {
 
     const cacheKey = `chefs:${page}:${limit}:${q}:${cuisine}:${shardFilter ?? 'all'}`;
     sendCompressedJson(req, res, result, cacheKey);
+  });
+
+  // Full Chef Profile & All Historical + Live Synced Posts/Photos/Videos for a specific chef
+  app.get('/api/chefs/:id/profile', (req, res) => {
+    const viewer = extractBearerChef(req);
+    if (!viewer) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const targetId = cleanText(req.params.id, 128);
+    const found = findChefById(targetId);
+    const followSummary = getFollowSummaryForChef(viewer.id);
+    const counts = followSummary.countsByChefId[targetId];
+    const posts = queryChefProfilePosts(targetId, found?.name);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!found) {
+      res.json({
+        chef: null,
+        posts,
+      });
+      return;
+    }
+    const isSelf = found.id === viewer.id;
+    const sanitizedChef = isSelf
+      ? {
+          ...found,
+          followersCount: counts?.followersCount ?? found.followersCount ?? 0,
+          followingCount: counts?.followingCount ?? found.followingCount ?? 0,
+        }
+      : {
+          ...found,
+          email: '',
+          phone: '',
+          followersCount: counts?.followersCount ?? found.followersCount ?? 0,
+          followingCount: counts?.followingCount ?? found.followingCount ?? 0,
+        };
+    res.json({ chef: sanitizedChef, posts });
+  });
+
+  // Gronda Real Chef & Live Activity Sync Status & On-Demand Trigger
+  app.get('/api/gronda/status', (req, res) => {
+    const viewer = extractBearerChef(req);
+    const admin = extractAdminSession(req);
+    if (!viewer && !admin) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getGrondaSyncStatus());
+  });
+
+  app.post('/api/gronda/sync', async (req, res) => {
+    const viewer = extractBearerChef(req);
+    const admin = extractAdminSession(req);
+    if (!viewer && !admin) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const forceFull = Boolean(req.body?.forceFull);
+    const synced = await syncGrondaChefsAndFeeds({ forceFull });
+    res.json({
+      ok: true,
+      lastSyncedAt: synced.lastSyncedAt,
+      stats: synced.stats,
+      registeredChefsCount: getRegisteredChefCount(),
+    });
   });
 
   // Follow Graph: list followed chef IDs & counts, or toggle follow/unfollow like Instagram
@@ -2789,6 +2862,14 @@ export function startBackgroundSyncSchedulers() {
       console.error('Scheduled 10-minute live jobs sync failed:', err);
     });
   }, SYNC_INTERVAL_MS);
+
+  // Sync real Gronda chef profiles + old & live posts/photos/videos immediately and every 5 minutes
+  syncGrondaChefsAndFeeds().catch((err) => {
+    console.error('Initial Gronda chefs & live feed sync failed:', err);
+  });
+  setInterval(() => {
+    syncGrondaChefsAndFeeds().catch(() => {});
+  }, 5 * 60 * 1000);
 
   // Automatic one-time idempotent profile boost reminder for registered chefs under 30% completion
   setTimeout(() => {

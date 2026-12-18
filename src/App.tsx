@@ -238,6 +238,9 @@ export default function App() {
   const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
   const [createPostSignal, setCreatePostSignal] = useState(0);
+  const [selectedChefDetail, setSelectedChefDetail] = useState<Chef | null>(null);
+  const [selectedChefProfilePosts, setSelectedChefProfilePosts] = useState<CommunityPost[]>([]);
+  const [isSyncingGronda, setIsSyncingGronda] = useState(false);
 
   const [communities, setCommunities] = usePersistedState<CommunityGroup[]>(
     'chefsbook_communities_v7',
@@ -890,6 +893,55 @@ export default function App() {
     },
     [authToken]
   );
+
+  const handleSyncGrondaChefs = useCallback(async () => {
+    if (!authToken || isSyncingGronda) return;
+    setIsSyncingGronda(true);
+    try {
+      const res = await fetch('/api/gronda/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ forceFull: false }),
+      });
+      if (res.ok) {
+        await fetchChefsDirectory({ page: 1, q: chefSearch, cuisine: chefCuisineTab });
+        await fetchCommunityFeedPage(1, feedFilterRef.current, false, {
+          refresh: true,
+          seedOverride: Date.now(),
+          excludeSeen: false,
+        });
+      }
+    } finally {
+      setIsSyncingGronda(false);
+    }
+  }, [authToken, isSyncingGronda, fetchChefsDirectory, chefSearch, chefCuisineTab, fetchCommunityFeedPage]);
+
+  useEffect(() => {
+    if (!selectedChefId || !authToken) {
+      setSelectedChefDetail(null);
+      setSelectedChefProfilePosts([]);
+      return;
+    }
+    let cancelled = false;
+    setSelectedChefDetail(null);
+    setSelectedChefProfilePosts([]);
+    fetch(`/api/chefs/${encodeURIComponent(selectedChefId)}/profile`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { chef?: Chef | null; posts?: CommunityPost[] } | null) => {
+        if (cancelled || !data) return;
+        if (data.chef) setSelectedChefDetail(data.chef);
+        if (Array.isArray(data.posts)) setSelectedChefProfilePosts(data.posts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChefId, authToken]);
 
   const effectiveAdminToken =
     adminToken || (currentChef && isBootstrappedAdminEmail(currentChef.email) ? authToken : null);
@@ -2452,12 +2504,15 @@ export default function App() {
     const feedSlice =
       communityFeedPosts.length > 0 ? communityFeedPosts : INITIAL_FALLBACK_PAGE.posts;
     const byId = new Map<string, CommunityPost>();
-    for (const p of userPosts) byId.set(p.id, p);
+    for (const p of selectedChefProfilePosts) byId.set(p.id, p);
+    for (const p of userPosts) {
+      if (!byId.has(p.id)) byId.set(p.id, p);
+    }
     for (const p of feedSlice) {
       if (!byId.has(p.id)) byId.set(p.id, p);
     }
     return Array.from(byId.values());
-  }, [userPosts, communityFeedPosts]);
+  }, [selectedChefProfilePosts, userPosts, communityFeedPosts]);
 
   if (isAdminRoute) {
     return (
@@ -2542,12 +2597,17 @@ export default function App() {
 
   const currentChefWithPresence: Chef = currentChefWithPresenceMemo || currentChef;
 
-  const selectedChef =
+  const selectedChefBase =
     (activeSection === 'admin' ? adminChefs : chefsWithLivePresence).find(
       (c) => c.id === selectedChefId
     ) ||
     chefsWithLivePresence.find((c) => c.id === selectedChefId) ||
+    (selectedChefDetail && selectedChefDetail.id === selectedChefId ? selectedChefDetail : null) ||
     (selectedChefId === currentChef.id ? currentChefWithPresence : null);
+  const selectedChef =
+    selectedChefBase && selectedChefDetail && selectedChefDetail.id === selectedChefBase.id
+      ? { ...selectedChefDetail, ...selectedChefBase, ...selectedChefDetail }
+      : selectedChefBase;
   const unreadMessagesCount = threads.filter((t) => t.unread).length;
 
   // User-uploaded media/recipes/books stay separate from 500 community feed posts so Instagram/Allrecipes/Chefest extractors stay active when empty
@@ -3486,6 +3546,8 @@ export default function App() {
             showRegisterModal={showRegisterModal}
             onSetShowRegisterModal={setShowRegisterModal}
             onRegisterChef={handleRegisterChefInDb}
+            onRefreshSyncedChefs={handleSyncGrondaChefs}
+            isSyncingChefs={isSyncingGronda}
           />
         )}
 

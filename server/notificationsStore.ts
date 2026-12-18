@@ -638,7 +638,7 @@ export async function notifyIncompleteProfilesUnder30Pct(params?: {
 
     for (const targetChef of allChefs) {
       if (!targetChef || !targetChef.id || targetChef.id === senderChef.id) continue;
-      if (targetChef.id.startsWith('chef-net-')) continue;
+      if (targetChef.id.startsWith('chef-net-') || targetChef.id.startsWith('gronda-chef-')) continue;
 
       const completeness = computeChefProfileCompleteness(targetChef);
       if (completeness.percentage >= minThresholdPct) {

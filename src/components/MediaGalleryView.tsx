@@ -26,6 +26,7 @@ import { Chef, CommunityPost, ExternalFeedMeta } from '../types';
 import { ASSETS } from '../data/seedData';
 import { compressFeedImageForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
+import { SmartVideo } from './SmartVideo';
 
 declare global {
   interface Window {
@@ -1078,7 +1079,14 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                   {/* Embedded Photo / Video — rendered directly inside the page */}
                   <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden group">
                     {post.video ? (
-                      <video src={post.video} controls className="w-full h-full object-cover" />
+                      <SmartVideo
+                        src={post.video}
+                        poster={post.image}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover bg-black"
+                      />
                     ) : (
                       <button
                         type="button"

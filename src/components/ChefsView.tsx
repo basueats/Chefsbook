@@ -18,6 +18,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   UserCheck,
@@ -33,6 +34,7 @@ import {
   PROFILE_MINIMUM_COMPLETION_PCT,
 } from '../utils/profileCompleteness';
 import { ResilientImage } from './ResilientImage';
+import { SmartVideo } from './SmartVideo';
 import { ChefProfileCard } from './ChefProfileCard';
 import { EditChefProfileModal } from './EditChefProfileModal';
 import { CHEF_CUISINE_OPTIONS, SpecialtyTabPicker } from './SpecialtyTabPicker';
@@ -125,6 +127,8 @@ interface ChefsViewProps {
     bio: string;
     avatar: string;
   }) => Promise<{ chef?: Chef; error?: string }>;
+  onRefreshSyncedChefs?: () => Promise<void> | void;
+  isSyncingChefs?: boolean;
 }
 
 const DIRECTORY_CUISINE_TABS = [
@@ -159,20 +163,24 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   showRegisterModal,
   onSetShowRegisterModal,
   onRegisterChef,
+  onRefreshSyncedChefs,
+  isSyncingChefs = false,
 }) => {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [profileTab, setProfileTab] = useState<'posts' | 'reel' | 'credentials'>('posts');
-  const [postMediaFilter, setPostMediaFilter] = useState<'all' | 'media'>('all');
+  const [postMediaFilter, setPostMediaFilter] = useState<'all' | 'media' | 'videos'>('all');
   const [visibleProfilePosts, setVisibleProfilePosts] = useState(24);
   const [profileLightboxId, setProfileLightboxId] = useState<string | null>(null);
+  const [playingPostVideoIds, setPlayingPostVideoIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setVisibleProfilePosts(24);
     setPostMediaFilter('all');
     setProfileLightboxId(null);
+    setPlayingPostVideoIds({});
   }, [selectedChef?.id]);
 
   // Chef Registration Form State
@@ -294,13 +302,22 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
     const chefMediaPosts = chefPosts.filter(
       (p) => Boolean(p.image) || Boolean(p.video) || p.category === 'Photo' || p.category === 'Cooking Video'
     );
-    const filteredProfilePosts = postMediaFilter === 'media' ? chefMediaPosts : chefPosts;
+    const chefVideoPosts = chefPosts.filter(
+      (p) => Boolean(p.video) || p.category === 'Cooking Video'
+    );
+    const filteredProfilePosts =
+      postMediaFilter === 'videos'
+        ? chefVideoPosts
+        : postMediaFilter === 'media'
+        ? chefMediaPosts
+        : chefPosts;
     const shownProfilePosts = filteredProfilePosts.slice(0, visibleProfilePosts);
     const activeLightboxIndex = profileLightboxId
       ? filteredProfilePosts.findIndex((p) => p.id === profileLightboxId)
       : -1;
     const profileLightboxPost =
       activeLightboxIndex >= 0 ? filteredProfilePosts[activeLightboxIndex] : null;
+    const profileCompleteness = computeChefProfileCompleteness(displayedChef);
 
     const highlights = [
       {
@@ -406,6 +423,9 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                     {displayedChef.availability}
                   </span>
                 )}
+                <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md tabular-nums">
+                  {profileCompleteness.percentage}% Profile Complete
+                </span>
               </div>
 
               <div className="space-y-0.5">
@@ -715,6 +735,22 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                   >
                     Photos &amp; Videos ({chefMediaPosts.length})
                   </button>
+                  {chefVideoPosts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPostMediaFilter('videos');
+                        setVisibleProfilePosts(24);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                        postMediaFilter === 'videos'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Videos ({chefVideoPosts.length})
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -725,28 +761,51 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
             ) : (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                  {shownProfilePosts.map((post) => (
+                  {shownProfilePosts.map((post) => {
+                    const isPlayingVideo = Boolean(post.video && (playingPostVideoIds[post.id] || !post.image));
+                    return (
                     <article
                       key={post.id}
                       className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
                     >
-                      {post.image && (
+                      {isPlayingVideo && post.video ? (
+                        <div className="aspect-[4/3] bg-black border-b border-slate-200 overflow-hidden">
+                          <SmartVideo
+                            src={post.video}
+                            poster={post.image}
+                            controls
+                            autoPlay={Boolean(playingPostVideoIds[post.id])}
+                            playsInline
+                            className="w-full h-full object-contain bg-black"
+                          />
+                        </div>
+                      ) : post.image ? (
                         <button
                           type="button"
-                          onClick={() => setProfileLightboxId(post.id)}
-                          aria-label={`Inspect ${post.title}`}
-                          className="aspect-[4/3] bg-slate-100 border-b border-slate-200 overflow-hidden block w-full text-left cursor-pointer group"
+                          onClick={() => {
+                            if (post.video) {
+                              setPlayingPostVideoIds((prev) => ({ ...prev, [post.id]: true }));
+                            } else {
+                              setProfileLightboxId(post.id);
+                            }
+                          }}
+                          aria-label={post.video ? `Play video ${post.title}` : `Inspect ${post.title}`}
+                          className="relative aspect-[4/3] bg-slate-100 border-b border-slate-200 overflow-hidden block w-full text-left cursor-pointer group"
                         >
                           <ResilientImage
                             src={post.image}
                             alt={post.title}
                             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
                           />
+                          {post.video && (
+                            <span className="absolute inset-0 bg-black/25 group-hover:bg-black/35 flex items-center justify-center transition-colors">
+                              <span className="w-12 h-12 rounded-full bg-[#E86F24] text-white flex items-center justify-center shadow-lg">
+                                <Play className="w-5 h-5 fill-white ml-0.5" />
+                              </span>
+                            </span>
+                          )}
                         </button>
-                      )}
-                      {post.video && !post.image && (
-                        <video src={post.video} controls className="w-full max-h-64 bg-black" />
-                      )}
+                      ) : null}
                       <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between text-xs text-slate-500">
@@ -754,28 +813,42 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                             <span>{post.timestamp}</span>
                           </div>
                           <h3
-                            onClick={() => post.image && setProfileLightboxId(post.id)}
+                            onClick={() => (post.image || post.video) && setProfileLightboxId(post.id)}
                             className={`font-editorial text-base font-semibold text-slate-900 line-clamp-2 ${
-                              post.image ? 'cursor-pointer hover:text-[#C85814]' : ''
+                              post.image || post.video ? 'cursor-pointer hover:text-[#C85814]' : ''
                             }`}
                           >
                             {post.title}
                           </h3>
                           <p className="text-xs text-slate-600 line-clamp-2">{post.body}</p>
                         </div>
-                        <div className="pt-2 flex items-center gap-4 text-xs text-slate-500 tabular-nums border-t border-slate-100">
-                          <span className="inline-flex items-center gap-1">
-                            <Heart className="w-3.5 h-3.5 text-[#E86F24]" />
-                            {post.likes}
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            {post.comments.length}
-                          </span>
+                        <div className="pt-2 flex items-center justify-between gap-3 text-xs text-slate-500 tabular-nums border-t border-slate-100">
+                          <div className="flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1">
+                              <Heart className="w-3.5 h-3.5 text-[#E86F24]" />
+                              {post.likes}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              {post.comments.length}
+                            </span>
+                          </div>
+                          {post.externalUrl && (
+                            <a
+                              href={post.externalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-[#C85814] hover:underline"
+                            >
+                              Source
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
                         </div>
                       </div>
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {visibleProfilePosts < filteredProfilePosts.length && (
@@ -841,7 +914,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                   </div>
                 ) : (
                   <div className="rounded-lg overflow-hidden bg-black border border-slate-200">
-                    <video
+                    <SmartVideo
                       src={displayedChef.introVideoUrl}
                       controls
                       playsInline
@@ -972,7 +1045,7 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
           </section>
         )}
 
-        {profileLightboxPost && profileLightboxPost.image && (
+        {profileLightboxPost && (profileLightboxPost.image || profileLightboxPost.video) && (
           <div
             className="fixed inset-0 z-50 bg-slate-950/90 p-4 sm:p-6 flex items-center justify-center"
             onClick={() => setProfileLightboxId(null)}
@@ -1031,14 +1104,36 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                 </div>
               </div>
               <div className="bg-slate-950 flex-1 overflow-auto flex items-center justify-center p-2 sm:p-4">
-                <ResilientImage
-                  src={profileLightboxPost.image}
-                  alt={profileLightboxPost.title}
-                  className="max-h-[70vh] w-auto object-contain rounded-lg"
-                />
+                {profileLightboxPost.video ? (
+                  <SmartVideo
+                    src={profileLightboxPost.video}
+                    poster={profileLightboxPost.image}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="max-h-[70vh] w-full max-w-2xl rounded-lg bg-black"
+                  />
+                ) : (
+                  <ResilientImage
+                    src={profileLightboxPost.image!}
+                    alt={profileLightboxPost.title}
+                    className="max-h-[70vh] w-auto object-contain rounded-lg"
+                  />
+                )}
               </div>
-              <div className="px-4 py-3 border-t border-slate-200 bg-white">
+              <div className="px-4 py-3 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs sm:text-sm text-slate-700">{profileLightboxPost.body}</p>
+                {profileLightboxPost.externalUrl && (
+                  <a
+                    href={profileLightboxPost.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-semibold text-[#C85814] hover:underline inline-flex items-center gap-1 shrink-0"
+                  >
+                    View Original
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
             </div>
           </div>
@@ -1075,14 +1170,27 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onSetShowRegisterModal(true)}
-          className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          Join / Register Chef Profile
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onRefreshSyncedChefs && (
+            <button
+              type="button"
+              onClick={() => void onRefreshSyncedChefs()}
+              disabled={isSyncingChefs}
+              className="px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingChefs ? 'animate-spin' : ''}`} />
+              {isSyncingChefs ? 'Syncing Gronda...' : 'Sync Gronda Feed'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSetShowRegisterModal(true)}
+            className="px-4 py-2.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Join / Register Chef Profile
+          </button>
+        </div>
       </div>
 
       <div className="space-y-4">

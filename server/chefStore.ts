@@ -501,17 +501,20 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
   const blockedRegex = /tarek|tariq|mansour|mansoor|egypt|cairo/i;
   const cleaned: Chef[] = [];
   for (const chef of list) {
+    const isGrondaSynced = typeof chef.id === 'string' && chef.id.startsWith('gronda-chef-');
     const emailDomain = getEmailDomain(chef.email || '');
     const idOrNameBlocked =
-      blockedRegex.test(chef.id || '') ||
-      blockedRegex.test(chef.name || '') ||
-      blockedRegex.test(chef.email || '') ||
-      blockedRegex.test(chef.city || '') ||
-      blockedRegex.test(chef.country || '') ||
+      (!isGrondaSynced &&
+        (blockedRegex.test(chef.id || '') ||
+          blockedRegex.test(chef.name || '') ||
+          blockedRegex.test(chef.email || '') ||
+          blockedRegex.test(chef.city || '') ||
+          blockedRegex.test(chef.country || ''))) ||
       (emailDomain !== '' && BLOCKED_FAKE_EMAIL_DOMAINS.has(emailDomain));
     if (
       FAKE_SEED_CHEF_IDS.has(chef.id) ||
       chef.id.startsWith('chef-net-') ||
+      (isGrondaSynced && chef.name === 'Gronda Chef' && !chef.avatar) ||
       idOrNameBlocked
     ) {
       changed = true;
@@ -519,7 +522,7 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     }
     const nextCuisines = Array.isArray(chef.cuisines)
       ? chef.cuisines.map((c) => {
-          if (/egypt/i.test(c)) {
+          if (!isGrondaSynced && /egypt/i.test(c)) {
             changed = true;
             return 'Levantine & Middle Eastern';
           }
@@ -530,7 +533,7 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
     if (nextAvatar && LEGACY_AVATAR_UPGRADES[nextAvatar]) {
       changed = true;
       nextAvatar = LEGACY_AVATAR_UPGRADES[nextAvatar];
-    } else if (nextAvatar && /tarek/i.test(nextAvatar)) {
+    } else if (!isGrondaSynced && nextAvatar && /tarek/i.test(nextAvatar)) {
       changed = true;
       nextAvatar = DEFAULT_CHEF_AVATAR;
     } else if (nextAvatar) {
@@ -589,7 +592,10 @@ function rebuildChefIndexes() {
   chefsByEmail.clear();
   for (const chef of chefsDb) {
     chefsById.set(chef.id, chef);
-    chefsByEmail.set(chef.email.trim().toLowerCase(), chef);
+    const cleanEmail = (chef.email || '').trim().toLowerCase();
+    if (cleanEmail) {
+      chefsByEmail.set(cleanEmail, chef);
+    }
   }
 }
 rebuildChefIndexes();
@@ -645,7 +651,7 @@ export function queryChefsPaginated(params: {
   includePrivate?: boolean;
 }) {
   const page = Math.max(1, Math.floor(Number(params.page) || 1));
-  const limit = Math.min(100, Math.max(1, Math.floor(Number(params.limit) || 24)));
+  const limit = Math.min(150, Math.max(1, Math.floor(Number(params.limit) || 24)));
   const q = (params.q || '').trim().toLowerCase();
   const cuisine = (params.cuisine || '').trim().toLowerCase();
   const isAllCuisine = !cuisine || cuisine === 'all cuisines';
@@ -856,6 +862,69 @@ export function mergeCloudChefIntoDb(
     saveDb([merged, ...chefsDb]);
   }
   return enrichChefWithFollows(merged);
+}
+
+export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
+  inserted: number;
+  updated: number;
+  totalChefs: number;
+} {
+  if (!Array.isArray(incomingChefs) || incomingChefs.length === 0) {
+    return { inserted: 0, updated: 0, totalChefs: chefsDb.length };
+  }
+
+  const incomingById = new Map<string, Chef>();
+  for (const raw of incomingChefs) {
+    if (!raw || !raw.id || !raw.name) continue;
+    incomingById.set(raw.id, raw);
+    if (
+      typeof raw.followersCount === 'number' &&
+      raw.followersCount > 0 &&
+      followStore.followerBoostByChef[raw.id] === undefined
+    ) {
+      followStore.followerBoostByChef[raw.id] = Math.round(raw.followersCount);
+    }
+  }
+
+  let inserted = 0;
+  let updated = 0;
+  const seenIds = new Set<string>();
+  const nextDb: Chef[] = [];
+
+  // Keep locally registered/logged-in Chefsbook chefs first, updating any matching synced records
+  for (const existing of chefsDb) {
+    seenIds.add(existing.id);
+    const incoming = incomingById.get(existing.id);
+    if (incoming && existing.id.startsWith('gronda-chef-')) {
+      updated += 1;
+      nextDb.push({
+        ...existing,
+        ...incoming,
+        id: existing.id,
+        email: existing.email || incoming.email || '',
+        registeredAt: existing.registeredAt || incoming.registeredAt || new Date().toISOString(),
+        lastLoginAt: existing.lastLoginAt || incoming.lastLoginAt || new Date().toISOString(),
+      });
+    } else {
+      nextDb.push(existing);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  for (const incoming of incomingById.values()) {
+    if (seenIds.has(incoming.id)) continue;
+    seenIds.add(incoming.id);
+    inserted += 1;
+    nextDb.push({
+      ...incoming,
+      registeredAt: incoming.registeredAt || nowIso,
+      lastLoginAt: incoming.lastLoginAt || nowIso,
+    });
+  }
+
+  saveDb(nextDb);
+  persistFollowStore();
+  return { inserted, updated, totalChefs: nextDb.length };
 }
 
 export function toggleChefVerifiedInDb(chefId: string): Chef | null {

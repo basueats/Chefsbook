@@ -51,6 +51,7 @@ import { ASSETS, autoClassifyPost } from '../data/seedData';
 import { compressFeedImageForCloud, extractVideoThumbnailDataUrl } from '../utils/imageUpload';
 import { formatStoryTimeRemaining, isChefOnlineOnWebsite, STORY_TTL_MS } from '../utils/presence';
 import { ResilientImage } from './ResilientImage';
+import { SmartVideo } from './SmartVideo';
 
 function safeExternalUrl(raw: string): string | undefined {
   try {
@@ -1326,7 +1327,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
                       {/* Media Surface (Full-Bleed Edge-to-Edge on Mobile, Rounded on Desktop) */}
                       {post.video ? (
                         <div className="lg:rounded-xl overflow-hidden bg-slate-950 lg:border border-slate-200">
-                          <video src={post.video} controls playsInline className="w-full max-h-[520px] lg:max-h-96" />
+                          <SmartVideo
+                            src={post.video}
+                            poster={post.image}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="w-full max-h-[520px] lg:max-h-96 bg-black"
+                          />
                         </div>
                       ) : post.embedUrl && (!post.embedType || post.embedType === 'video') && safeAllowedEmbedUrl(post.embedUrl) ? (
                         <div className="relative lg:rounded-xl overflow-hidden bg-slate-950 lg:border border-slate-200 aspect-video">

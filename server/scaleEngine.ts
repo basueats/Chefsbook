@@ -6,6 +6,7 @@ import type express from 'express';
 import type { ChefReactionType, CommunityGroup, CommunityPost } from '../src/types.ts';
 import { REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
 import { getExternalFeeds } from './contentSync.ts';
+import { getGrondaPostsForChef, getGrondaSyncedPosts } from './grondaSync.ts';
 import {
   getDataDir,
   IS_SERVERLESS,
@@ -484,18 +485,30 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     sourcePlatform: p.sourcePlatform || ('chefest' as const),
   }));
 
+  const grondaPosts = getGrondaSyncedPosts();
+
   const embeddedStream: CommunityPost[] = [];
   const seenIds = new Set<string>(feedMutations.userPosts.map((p) => p.id));
   const maxLen = Math.max(
     Math.ceil(social.length / 2),
+    Math.ceil(grondaPosts.length / 2),
     videos.length,
     photos.length,
     recipes.length,
     books.length
   );
 
-  for (let i = 0; i < maxLen && embeddedStream.length < 850; i++) {
-    const candidates = [social[i * 2], photos[i], social[i * 2 + 1], videos[i], recipes[i], books[i]];
+  for (let i = 0; i < maxLen && embeddedStream.length < 2200; i++) {
+    const candidates = [
+      social[i * 2],
+      grondaPosts[i * 2],
+      photos[i],
+      grondaPosts[i * 2 + 1],
+      social[i * 2 + 1],
+      videos[i],
+      recipes[i],
+      books[i],
+    ];
     for (const item of candidates) {
       if (!item || seenIds.has(item.id)) continue;
       seenIds.add(item.id);
@@ -1126,6 +1139,45 @@ export function getUserUploadedPosts(): CommunityPost[] {
   return [...feedMutations.userPosts]
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
     .map(applySavedInteractions);
+}
+
+export function queryChefProfilePosts(chefId: string, chefName?: string): CommunityPost[] {
+  const cleanId = chefId.trim();
+  const cleanName = (chefName || '').trim().toLowerCase();
+  const nowMs = Date.now();
+  const byId = new Map<string, CommunityPost>();
+
+  for (const p of feedMutations.userPosts) {
+    if (
+      p.authorId === cleanId ||
+      (cleanName && !p.isExtracted && p.authorName.trim().toLowerCase() === cleanName)
+    ) {
+      byId.set(p.id, { ...p, isUserPost: true });
+    }
+  }
+
+  for (const p of getGrondaPostsForChef(cleanId)) {
+    if (!byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+
+  for (const p of buildLiveRealFeedPosts()) {
+    if (p.authorId === cleanId && !byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+
+  return Array.from(byId.values())
+    .map((p, idx) => {
+      const createdMs = inferPostCreatedAtMs(p, idx, nowMs);
+      return applySavedInteractions({
+        ...p,
+        createdAtMs: createdMs,
+        timestamp: formatLiveRelativeTimestamp(createdMs, nowMs),
+      });
+    })
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
 // ============================================================================
