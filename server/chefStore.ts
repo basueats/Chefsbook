@@ -1437,8 +1437,38 @@ function formatSenderAddress(rawFrom: string, fallbackName = 'Chefsbook'): strin
   return '';
 }
 
+const DEFAULT_RESEND_FROM_EMAIL = 'noreply@chefsbook.co';
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+let lastOtpErrorCode: string | null = null;
+
+function extractEmailDomain(addr: string): string {
+  const angleMatch = addr.match(/<[^<>\s]+@([^<>\s]+)>/);
+  const raw = angleMatch ? angleMatch[1] : addr.includes('@') ? addr.split('@')[1] : '';
+  return raw.trim().toLowerCase().replace(/[>"'\s].*$/, '');
+}
+
+function isCustomDomainSender(addr: string): boolean {
+  const domain = extractEmailDomain(addr);
+  return Boolean(domain && domain.includes('.') && !FREE_WEBMAIL_DOMAINS.has(domain));
+}
+
 function getSmtpConfig() {
-  const resendApiKey = cleanEnvVal(process.env.RESEND_API_KEY);
+  const resendApiKey = cleanEnvVal(process.env.RESEND_API_KEY)
+    .replace(/^Bearer\s+/i, '')
+    .trim();
   const user =
     cleanEnvVal(process.env.SMTP_USER) ||
     cleanEnvVal(process.env.GMAIL_USER) ||
@@ -1462,19 +1492,37 @@ function getSmtpConfig() {
   const rawResendFrom = cleanEnvVal(process.env.RESEND_FROM);
   // If SMTP_FROM is a display-only name like "Chefsbook" (no @), reuse it as the display name!
   const displayName =
-    rawSmtpFrom && !rawSmtpFrom.includes('@') ? rawSmtpFrom : 'Chefsbook';
+    rawSmtpFrom && !rawSmtpFrom.includes('@')
+      ? rawSmtpFrom.replace(/[<>"]/g, '').trim() || 'Chefsbook'
+      : 'Chefsbook';
 
+  const formattedResendFrom = formatSenderAddress(rawResendFrom, displayName);
+  const formattedSmtpFrom = formatSenderAddress(rawSmtpFrom, displayName);
+  const verifiedDefaultResendFrom = `${displayName} <${DEFAULT_RESEND_FROM_EMAIL}>`;
+
+  // Never fall back to @gmail.com / free webmail for Resend, which rejects unverified domains with HTTP 403.
   const resendFrom =
-    formatSenderAddress(rawResendFrom, displayName) ||
-    formatSenderAddress(rawSmtpFrom, displayName) ||
-    (user ? `${displayName} <${user}>` : 'Chefsbook <onboarding@resend.dev>');
+    (formattedResendFrom && isCustomDomainSender(formattedResendFrom) ? formattedResendFrom : '') ||
+    (formattedSmtpFrom && isCustomDomainSender(formattedSmtpFrom) ? formattedSmtpFrom : '') ||
+    (user && isCustomDomainSender(user) ? `${displayName} <${user}>` : '') ||
+    verifiedDefaultResendFrom;
 
   const smtpFrom =
-    formatSenderAddress(rawSmtpFrom, displayName) ||
-    (user ? `${displayName} <${user}>` : formatSenderAddress(rawResendFrom, displayName)) ||
-    'Chefsbook <onboarding@resend.dev>';
+    formattedSmtpFrom ||
+    (user ? `${displayName} <${user}>` : formattedResendFrom) ||
+    verifiedDefaultResendFrom;
 
-  return { resendApiKey, host, port, user, pass, from: smtpFrom, resendFrom, smtpFrom };
+  return {
+    resendApiKey,
+    host,
+    port,
+    user,
+    pass,
+    from: smtpFrom,
+    resendFrom,
+    verifiedDefaultResendFrom,
+    smtpFrom,
+  };
 }
 
 class OtpDeliveryError extends Error {
@@ -1497,7 +1545,9 @@ export function getSmtpDiagnostics() {
   return {
     configured: Boolean(cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass)),
     provider: cfg.resendApiKey ? 'resend' : cfg.host && cfg.user && cfg.pass ? 'smtp' : 'unconfigured',
-    resendFromValid: Boolean(cfg.resendApiKey && cfg.resendFrom.includes('@')),
+    resendKeySet: Boolean(cfg.resendApiKey),
+    resendFromValid: Boolean(cfg.resendApiKey && isCustomDomainSender(cfg.resendFrom)),
+    resendFromDomain: extractEmailDomain(cfg.resendFrom) || null,
     host: cfg.host || null,
     port: cfg.port,
     userSet: Boolean(cfg.user),
@@ -1505,6 +1555,7 @@ export function getSmtpDiagnostics() {
     passLength: cfg.pass.length,
     isGmail,
     looksLikeGmailAppPassword: isGmail ? /^[a-z]{16}$/i.test(cfg.pass) : null,
+    lastErrorCode: lastOtpErrorCode,
   };
 }
 
@@ -1528,7 +1579,16 @@ export async function sendTransactionalOtpEmail(params: {
     throw new OtpDeliveryError(domainCheck.error, 400);
   }
 
-  const { resendApiKey, host, port, user, pass, smtpFrom, resendFrom } = getSmtpConfig();
+  const {
+    resendApiKey,
+    host,
+    port,
+    user,
+    pass,
+    smtpFrom,
+    resendFrom,
+    verifiedDefaultResendFrom,
+  } = getSmtpConfig();
 
   const textBody = `Your one-time verification code to ${actionLabel} is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this code, please ignore this email.`;
   const htmlBody = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
@@ -1540,35 +1600,55 @@ export async function sendTransactionalOtpEmail(params: {
 
   // 1. Send via Resend HTTPS API if RESEND_API_KEY is configured
   if (resendApiKey) {
-    try {
-      const resendRes = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        signal: AbortSignal.timeout(12_000),
-        body: JSON.stringify({
-          from: resendFrom,
-          to: [toEmail],
-          subject: `${subjectPrefix}: ${otp}`,
-          text: textBody,
-          html: htmlBody,
-        }),
-      });
-      if (resendRes.ok) {
-        return { deliveryMode: 'smtp' };
+    const candidates =
+      resendFrom.toLowerCase() === verifiedDefaultResendFrom.toLowerCase()
+        ? [resendFrom]
+        : [resendFrom, verifiedDefaultResendFrom];
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const fromAddr = candidates[i];
+      try {
+        const resendRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          signal: AbortSignal.timeout(12_000),
+          body: JSON.stringify({
+            from: fromAddr,
+            to: [toEmail],
+            subject: `${subjectPrefix}: ${otp}`,
+            text: textBody,
+            html: htmlBody,
+          }),
+        });
+        if (resendRes.ok) {
+          lastOtpErrorCode = null;
+          return { deliveryMode: 'smtp' };
+        }
+        const errText = await resendRes.text().catch(() => '');
+        const lowerErr = errText.toLowerCase();
+        const isSenderIssue =
+          (resendRes.status === 403 || resendRes.status === 422) &&
+          (lowerErr.includes('domain') || lowerErr.includes('from') || lowerErr.includes('verify'));
+        lastOtpErrorCode = isSenderIssue
+          ? `resend_${resendRes.status}_sender`
+          : `resend_${resendRes.status}`;
+        console.error(
+          '[Resend OTP Error]',
+          resendRes.status,
+          `fromDomain=${extractEmailDomain(fromAddr)}`,
+          errText.slice(0, 180)
+        );
+        if (!isSenderIssue) break;
+      } catch (err) {
+        lastOtpErrorCode = 'resend_network';
+        console.error('[Resend OTP Error]', err instanceof Error ? err.message : err);
+        break;
       }
-      const errText = await resendRes.text().catch(() => '');
-      console.error(
-        '[Resend OTP Error]',
-        resendRes.status,
-        'Check RESEND_API_KEY and RESEND_FROM.',
-        errText.slice(0, 180)
-      );
-    } catch (err) {
-      console.error('[Resend OTP Error]', err instanceof Error ? err.message : err);
     }
+
     if (!host || !user || !pass) {
       throw new OtpDeliveryError(
         'Email verification is temporarily unavailable. Please use Continue with Google above or try again shortly.',
@@ -1579,6 +1659,7 @@ export async function sendTransactionalOtpEmail(params: {
 
   // 2. Require valid SMTP configuration when Resend is not set
   if (!host || !user || !pass) {
+    lastOtpErrorCode = 'unconfigured';
     console.error(
       '[SMTP OTP Error] Missing email provider config (SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY).'
     );
@@ -1609,6 +1690,7 @@ export async function sendTransactionalOtpEmail(params: {
       html: htmlBody,
     });
 
+    lastOtpErrorCode = null;
     return { deliveryMode: 'smtp' };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'SMTP delivery failed';
@@ -1616,6 +1698,8 @@ export async function sendTransactionalOtpEmail(params: {
       rawMsg.includes('535') || rawMsg.includes('Username and Password');
     const isGmail = host.toLowerCase().includes('gmail');
     const looksLikeAppPass = /^[a-z]{16}$/i.test(pass);
+    const smtpCode = isBadLogin ? 'smtp_535' : 'smtp_error';
+    lastOtpErrorCode = resendApiKey && lastOtpErrorCode ? `${lastOtpErrorCode}+${smtpCode}` : smtpCode;
     if (isBadLogin && isGmail) {
       console.error(
         `[SMTP OTP Error] Gmail rejected credentials (appPasswordFormat=${looksLikeAppPass}, passLength=${pass.length}). Update SMTP_PASS with a fresh 16-letter Google App Password.`

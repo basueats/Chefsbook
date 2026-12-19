@@ -7272,7 +7272,7 @@
     "emailVerified": false,
     "profileCompleted": true,
     "profileDetailsAdded": true,
-    "bio": "🥇Coach/Evaluator 💡Creator: @chefsbook 🎓 Gastronomy Teacher 🇨🇳Wordskills Shanghai-China/22\n\nCreator at Chefsbook in Salvador, Brazil. Sharing 260 culinary creations (15,926 followers).",
+    "bio": "🥇Coach/Evaluator 💡Creator: @Chefsbook.eu 🎓 Gastronomy Teacher 🇨🇳Wordskills Shanghai-China/22\n\nCreator at Chefsbook in Salvador, Brazil. Sharing 260 culinary creations (15,926 followers).",
     "languages": [
       "English",
       "Spanish"
@@ -173411,9 +173411,14 @@
     "avatar": "https://www.sidechef.com/profile/a7102b0a-b63a-459d-a39e-a8ec9f4b0248.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173422,7 +173427,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Sharing seasonal savorites · Culinary Creator",
+    "headline": "Sharing seasonal savorites · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173430,7 +173435,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/30-pounds-of-apples/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173440,15 +173445,20 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Quick and easy recipes",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/80a0caa2-769c-4fc3-a6f3-f930298613e2.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173457,17 +173467,20 @@
     "languages": [
       "English"
     ],
-    "headline": "Quick and easy recipes · Culinary Creator",
+    "headline": "Quick and easy recipes · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/a-forks-tale/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/dea09656-bd85-4bb1-a8d1-12ce6dee4be4.mp4",
+    "introVideoTitle": "Taco Pie"
   },
   {
     "id": "sidechef-chef-256120",
@@ -173481,10 +173494,14 @@
     "avatar": "https://www.sidechef.com/profile/d539d3d9-dc25-45a6-a62a-d3ad58de58e6.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Plant-Based & Healthy",
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173493,7 +173510,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Healthy indulgences · Culinary Creator",
+    "headline": "Healthy indulgences · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173501,7 +173518,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/a-hint-of-rosemary/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173517,9 +173534,14 @@
     "avatar": "https://www.sidechef.com/profile/22974404-ee17-4dea-9910-72307b3b2e0a.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Mexican",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173528,7 +173550,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Easy to follow Recipes · Culinary Creator",
+    "headline": "Easy to follow Recipes · 6+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173536,7 +173558,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/a-recipe-blog/",
-    "followersCount": 240,
+    "followersCount": 468,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173552,9 +173574,14 @@
     "avatar": "https://www.sidechef.com/profile/6ad7ae2e-d30d-4dd2-953f-1f520f49ddea.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy"
     ],
-    "experienceYears": 2,
+    "experienceYears": 8,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173563,7 +173590,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Great flavors from Austin · Culinary Creator",
+    "headline": "Great flavors from Austin · 24+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173571,7 +173598,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/a-taste-of-koko/",
-    "followersCount": 240,
+    "followersCount": 1332,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173587,9 +173614,14 @@
     "avatar": "https://www.sidechef.com/profile/0a1bb133-6aae-4d17-bcf3-250e82c00848.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173598,7 +173630,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Farm Fresh meals · Culinary Creator",
+    "headline": "Farm Fresh meals · 34+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173606,7 +173638,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/abundant-harvest-organics/",
-    "followersCount": 240,
+    "followersCount": 1812,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173622,6 +173654,8 @@
     "avatar": "https://www.sidechef.com/profile/cb5d23e5-bf75-472d-9c7e-55da525de39a.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -173633,7 +173667,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Tastes so good · Culinary Creator",
+    "headline": "Tastes so good · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173651,15 +173685,20 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Good by experience",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/df1941e7-c526-4ce9-a092-96b6bfde711b.png",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian"
     ],
-    "experienceYears": 2,
+    "experienceYears": 7,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173668,10 +173707,11 @@
     "languages": [
       "English"
     ],
-    "headline": "Good by experience · Culinary Creator",
+    "headline": "Good by experience · 20+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "awards": [
@@ -173679,9 +173719,11 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/aeg/",
-    "followersCount": 240,
+    "followersCount": 1140,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/031e4e6a-8e07-4ca1-9fa9-eade18c01f49.mp4",
+    "introVideoTitle": "Whole Wheat Loaf with Walnuts and Pumpkin Seeds"
   },
   {
     "id": "sidechef-chef-184",
@@ -173695,6 +173737,9 @@
     "avatar": "https://www.sidechef.com/profile/afd9f468-dc7b-4ae9-8e75-610f992bfbb1.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Middle Eastern",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -173706,7 +173751,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Celebrating the art of wine · Culinary Creator",
+    "headline": "Celebrating the art of wine · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173730,9 +173775,14 @@
     "avatar": "https://www.sidechef.com/profile/3472b277-511c-43a2-a066-c131291d5d5b.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Asian",
+      "Plant-Based & Healthy"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173741,7 +173791,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Mostly simple, sometimes fussy recipes · Culinary Creator",
+    "headline": "Mostly simple, sometimes fussy recipes · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173749,7 +173799,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/alexandras-kitchen/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -173765,10 +173815,14 @@
     "avatar": "https://www.sidechef.com/profile/bbde1527-0d1d-4819-a663-be170ce05ef4.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Plant-Based & Healthy",
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian"
     ],
-    "experienceYears": 2,
+    "experienceYears": 7,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -173777,7 +173831,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Sustainable healthy food · Culinary Creator",
+    "headline": "Sustainable healthy food · 19+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -173785,7 +173839,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/alina-z/",
-    "followersCount": 240,
+    "followersCount": 1092,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174608,10 +174662,14 @@
     "avatar": "https://www.sidechef.com/profile/8f5fdc46-0d0e-4e27-ac59-76248a187f76.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Indian",
       "Asian",
-      "International"
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174620,7 +174678,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Korean Classics · Culinary Creator",
+    "headline": "Korean Classics · 9+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174628,7 +174686,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/beyond-kimchee/",
-    "followersCount": 240,
+    "followersCount": 612,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174638,15 +174696,20 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Easy fun recipes",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/c630dafd-eb75-42f7-b561-03613cb0572a.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Italian",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174655,17 +174718,20 @@
     "languages": [
       "English"
     ],
-    "headline": "Easy fun recipes · Culinary Creator",
+    "headline": "Easy fun recipes · 3+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/bfam-cooking/",
-    "followersCount": 240,
+    "followersCount": 324,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/ade53c56-aaa1-4cbc-bd5c-cf8ca6785c08.mp4",
+    "introVideoTitle": "Basic Pasta Dough"
   },
   {
     "id": "sidechef-chef-27024",
@@ -174679,9 +174745,14 @@
     "avatar": "https://www.sidechef.com/profile/f6942155-06b6-42c9-9c5a-a8c3feb90742.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174690,7 +174761,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Great brews your way · Culinary Creator",
+    "headline": "Great brews your way · 7+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174698,7 +174769,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/birdpick-tea/",
-    "followersCount": 240,
+    "followersCount": 516,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174714,9 +174785,14 @@
     "avatar": "https://www.sidechef.com/profile/e8ed4d6d-6f2e-461a-a120-f3665261dc01.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Italian",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort"
     ],
-    "experienceYears": 2,
+    "experienceYears": 5,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174725,7 +174801,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Keep it simple, rooted, delicious, and timeless. · Culinary Creator",
+    "headline": "Keep it simple, rooted, delicious, and timeless. · 10+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174733,7 +174809,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/bits-of-carey/",
-    "followersCount": 240,
+    "followersCount": 660,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174749,9 +174825,14 @@
     "avatar": "https://www.sidechef.com/profile/4051c7e2-15de-4716-8835-96a94ad7406e.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Italian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 6,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174760,7 +174841,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Classic and modern cocktails · Culinary Creator",
+    "headline": "Classic and modern cocktails · 14+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174768,7 +174849,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/bittermeasures/",
-    "followersCount": 240,
+    "followersCount": 852,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174784,6 +174865,8 @@
     "avatar": "https://www.sidechef.com/profile/223ac473-e83e-404e-be2c-bf1cac79022c.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -174795,7 +174878,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Holiday Recipe Go-Tos · Culinary Creator",
+    "headline": "Holiday Recipe Go-Tos · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174819,10 +174902,14 @@
     "avatar": "https://www.sidechef.com/profile/650bbef0-b60f-4054-ad31-384e0f491ab7.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Indian",
+      "Mexican",
       "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 7,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174831,7 +174918,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Healthy blender recipes · Culinary Creator",
+    "headline": "Healthy blender recipes · 19+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174839,7 +174926,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/blender-babes/",
-    "followersCount": 240,
+    "followersCount": 1092,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174855,9 +174942,12 @@
     "avatar": "https://www.sidechef.com/profile/40c3bce6-c685-4364-af4e-179d397c76bc.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174866,7 +174956,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 8+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174874,7 +174964,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/blendtec/",
-    "followersCount": 240,
+    "followersCount": 564,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174890,6 +174980,9 @@
     "avatar": "https://www.sidechef.com/profile/f9f07b02-3eb2-4a25-9b7a-03ad581c115f.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -174901,7 +174994,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Fresh meal delivery kits · Culinary Creator",
+    "headline": "Fresh meal delivery kits · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174925,9 +175018,12 @@
     "avatar": "https://www.sidechef.com/profile/57b78e5d-780b-43c5-b80c-c8fc2b04cd5e.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174936,7 +175032,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Joy with wholesome foods · Culinary Creator",
+    "headline": "Joy with wholesome foods · 5+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -174944,7 +175040,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/bobs-red-mill/",
-    "followersCount": 240,
+    "followersCount": 420,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -174954,15 +175050,17 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Stir creativity",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/6b2e4b08-b40d-4ff1-b173-55f58129b12e.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -174971,17 +175069,20 @@
     "languages": [
       "English"
     ],
-    "headline": "Stir creativity · Culinary Creator",
+    "headline": "Stir creativity · 6+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/bombay-sapphire/",
-    "followersCount": 240,
+    "followersCount": 468,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/62ddf6db-f679-4cc9-997b-82de2733fcb6.mp4",
+    "introVideoTitle": "French 75"
   },
   {
     "id": "sidechef-chef-5094",
@@ -175441,6 +175542,7 @@
     "avatar": "https://www.sidechef.com/profile/e4da8680-8462-4a99-9328-1482e9da5f0e.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
       "International"
     ],
     "experienceYears": 2,
@@ -175452,7 +175554,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175515,6 +175617,8 @@
     "avatar": "https://www.sidechef.com/profile/96ce36b7-27cd-4dca-93b4-5cbabc2211a6.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
     "experienceYears": 2,
@@ -175526,7 +175630,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Meals for Humanity · Culinary Creator",
+    "headline": "Meals for Humanity · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175550,6 +175654,9 @@
     "avatar": "https://www.sidechef.com/profile/66dc9f94-e11c-4adb-a4ea-85773e9bd897.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -175561,7 +175668,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Fresh seasonal recipes · Culinary Creator",
+    "headline": "Fresh seasonal recipes · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175585,9 +175692,14 @@
     "avatar": "https://www.sidechef.com/profile/5b32f42d-c1bf-4e8f-b18a-d9eaf7680642.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Middle Eastern",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -175596,7 +175708,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Authentic Middle-Eastern recipes · Culinary Creator",
+    "headline": "Authentic Middle-Eastern recipes · 4+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175604,7 +175716,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/chef-in-disguise/",
-    "followersCount": 240,
+    "followersCount": 372,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -175620,18 +175732,22 @@
     "avatar": "https://www.sidechef.com/profile/54c830715267dd0e50719d4d.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Italian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
     "profileDetailsAdded": true,
-    "bio": "Chef John — Culinary Recipe Creator. Publishing tested original recipes & culinary guides on Chefsbook.",
+    "bio": "Chef John — Culinary Recipe Creator. Publishing 5 original recipes & culinary guides on Chefsbook.",
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 5+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175639,7 +175755,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/chef-john/",
-    "followersCount": 240,
+    "followersCount": 420,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -175655,9 +175771,13 @@
     "avatar": "https://www.sidechef.com/profile/e26ae22b-ed7e-40a3-ac2b-5fe2e01d46e0.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Italian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -175666,7 +175786,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 3+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175674,7 +175794,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/marc-murphy/",
-    "followersCount": 240,
+    "followersCount": 324,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -175690,9 +175810,14 @@
     "avatar": "https://www.sidechef.com/profile/bba4c798-5f16-4b7f-ba32-e9a45c9b1131.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood"
     ],
-    "experienceYears": 2,
+    "experienceYears": 7,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -175701,7 +175826,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Quick family weeknight meals · Culinary Creator",
+    "headline": "Quick family weeknight meals · 20+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175709,7 +175834,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/chef-savvy/",
-    "followersCount": 240,
+    "followersCount": 1140,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -175725,9 +175850,13 @@
     "avatar": "https://www.sidechef.com/profile/54c74f7c5267dd0e507184e9.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Italian",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -175736,7 +175865,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Delicious international cuisine · Culinary Creator",
+    "headline": "Delicious international cuisine · 3+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175744,7 +175873,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/cheftoddlosacco/",
-    "followersCount": 240,
+    "followersCount": 324,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -175760,9 +175889,14 @@
     "avatar": "https://www.sidechef.com/profile/2ea1a77c-c418-4d1c-904a-e01436f12e80.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -175771,7 +175905,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Incredibly tasty easy and simple · Culinary Creator",
+    "headline": "Incredibly tasty easy and simple · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -175779,7 +175913,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/chefd/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -177434,9 +177568,13 @@
     "avatarLocked": true,
     "cuisines": [
       "Pastry & Baking",
+      "Indian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -177445,7 +177583,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Cooking, baking, and diving · Culinary Creator",
+    "headline": "Cooking, baking, and diving · 6+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177453,7 +177591,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/diary-of-a-mad-hausfrau/",
-    "followersCount": 240,
+    "followersCount": 468,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -177512,6 +177650,9 @@
     "avatar": "https://www.sidechef.com/profile/27e67d55-dd09-4511-b150-54bf9ea24db3.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
     "experienceYears": 2,
@@ -177519,11 +177660,11 @@
     "emailVerified": false,
     "profileCompleted": true,
     "profileDetailsAdded": true,
-    "bio": "difflim — Culinary Recipe Creator. Publishing tested original recipes & culinary guides on Chefsbook.",
+    "bio": "difflim — Culinary Recipe Creator. Publishing 1 original recipes & culinary guides on Chefsbook.",
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177547,6 +177688,9 @@
     "avatar": "https://www.sidechef.com/profile/c40b9855-39ad-4e33-982c-6a76ce1bd059.jpeg",
     "avatarLocked": true,
     "cuisines": [
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -177554,11 +177698,11 @@
     "emailVerified": false,
     "profileCompleted": true,
     "profileDetailsAdded": true,
-    "bio": "Dinah Vera — Culinary Recipe Creator. Publishing tested original recipes & culinary guides on Chefsbook.",
+    "bio": "Dinah Vera — Culinary Recipe Creator. Publishing 1 original recipes & culinary guides on Chefsbook.",
     "languages": [
       "English"
     ],
-    "headline": "Culinary Recipe Creator · Culinary Creator",
+    "headline": "Culinary Recipe Creator · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177583,6 +177727,9 @@
     "avatarLocked": true,
     "cuisines": [
       "Pastry & Baking",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -177594,7 +177741,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Elevate your everyday · Culinary Creator",
+    "headline": "Elevate your everyday · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177618,9 +177765,14 @@
     "avatar": "https://www.sidechef.com/profile/1fb7def8-3e3b-4506-8dc6-f16e857ad2d6.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort"
     ],
-    "experienceYears": 2,
+    "experienceYears": 4,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -177629,7 +177781,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Classic Southern Dinners · Culinary Creator",
+    "headline": "Classic Southern Dinners · 6+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177637,7 +177789,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/dixie-chik-cooks/",
-    "followersCount": 240,
+    "followersCount": 468,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -177653,9 +177805,14 @@
     "avatar": "https://www.sidechef.com/profile/f3796223-8494-4742-a245-b0e040999cf9.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "International"
+      "Pastry & Baking",
+      "Middle Eastern",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -177664,7 +177821,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Recipes for those whole good food · Culinary Creator",
+    "headline": "Recipes for those whole good food · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -177672,7 +177829,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/domesticate-me/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -177690,6 +177847,7 @@
     "cuisines": [
       "Mexican",
       "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
     "experienceYears": 2,
@@ -177701,7 +177859,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Traditional Mexican Dishes · Culinary Creator",
+    "headline": "Traditional Mexican Dishes · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -181030,9 +181188,12 @@
     "avatar": "https://www.sidechef.com/profile/7b8a5813-9879-49ce-bd7a-6fba4efc1159.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Mexican",
+      "Plant-Based & Healthy",
+      "Seafood",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 3,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -181041,7 +181202,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Amazing cocktails · Culinary Creator",
+    "headline": "Amazing cocktails · 4+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -181049,7 +181210,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/johnny-swet/",
-    "followersCount": 240,
+    "followersCount": 372,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -181099,15 +181260,20 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Soups and stews",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/5f8a366b-15e5-4bdd-9421-b90f80a56ea9.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Mexican",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 5,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -181116,17 +181282,20 @@
     "languages": [
       "English"
     ],
-    "headline": "Soups and stews · Culinary Creator",
+    "headline": "Soups and stews · 10+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/jonny-at-sidechef/",
-    "followersCount": 240,
+    "followersCount": 660,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/f51024f8-3718-4444-b892-3b030cc13a0c.mp4",
+    "introVideoTitle": "Classic Gazpacho"
   },
   {
     "id": "sidechef-chef-24492",
@@ -181142,6 +181311,8 @@
     "cuisines": [
       "Pastry & Baking",
       "Middle Eastern",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
     "experienceYears": 2,
@@ -181153,7 +181324,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Great Lebanese food · Culinary Creator",
+    "headline": "Great Lebanese food · 1+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -181209,15 +181380,20 @@
     "email": "",
     "phone": "",
     "currentWorkplace": "Mashed potato enthusiast.",
-    "title": "Recipe Creator & Chef",
+    "title": "Recipe Creator & Video Chef",
     "city": "Global Kitchen",
     "country": "International",
     "avatar": "https://www.sidechef.com/profile/de0b4abb-1948-4be0-8623-088840119268.jpg",
     "avatarLocked": true,
     "cuisines": [
+      "Pastry & Baking",
+      "Asian",
+      "Plant-Based & Healthy",
+      "Seafood",
+      "Grill & Comfort",
       "International"
     ],
-    "experienceYears": 2,
+    "experienceYears": 7,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -181226,17 +181402,20 @@
     "languages": [
       "English"
     ],
-    "headline": "Mashed potato enthusiast. · Culinary Creator",
+    "headline": "Mashed potato enthusiast. · 18+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
+      "Culinary Video Production",
       "Flavor Pairing"
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/joy-nemerson/",
-    "followersCount": 240,
+    "followersCount": 1044,
     "registeredAt": "2026-12-18T21:51:31.610Z",
-    "lastLoginAt": "2026-12-18T21:51:31.610Z"
+    "lastLoginAt": "2026-12-18T21:51:31.610Z",
+    "introVideoUrl": "https://d1chloy9gc82l9.cloudfront.net/video/77a44e4a-f19b-4554-80c9-cc1ad7b25ce5.mp4",
+    "introVideoTitle": "Sheet Pan Pistachio Salmon with Apple Honey Salad"
   },
   {
     "id": "sidechef-chef-164049",
@@ -181250,10 +181429,14 @@
     "avatar": "https://www.sidechef.com/profile/238160a1-fdcd-42fe-a203-2b134028b4ba.png",
     "avatarLocked": true,
     "cuisines": [
-      "Plant-Based & Healthy",
-      "International"
+      "Pastry & Baking",
+      "Indian",
+      "Italian",
+      "Mexican",
+      "Asian",
+      "Plant-Based & Healthy"
     ],
-    "experienceYears": 2,
+    "experienceYears": 11,
     "verified": true,
     "emailVerified": false,
     "profileCompleted": true,
@@ -181262,7 +181445,7 @@
     "languages": [
       "English"
     ],
-    "headline": "Simple healthy living · Culinary Creator",
+    "headline": "Simple healthy living · 36+ Recipes",
     "skills": [
       "Recipe Development",
       "Food Photography",
@@ -181270,7 +181453,7 @@
     ],
     "availability": "Active on Chefsbook Culinary Network",
     "websiteUrl": "https://www.sidechef.com/partners/joyous-health/",
-    "followersCount": 240,
+    "followersCount": 1908,
     "registeredAt": "2026-12-18T21:51:31.610Z",
     "lastLoginAt": "2026-12-18T21:51:31.610Z"
   },
@@ -199337,7 +199520,7 @@
     "city": "Damam",
     "country": "Saudi Arabia",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJcpNXAPHgEjgSPAoYTDMsL7ttQN2ZWb821AN_7I-fb7LHAow=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian"
     ],
@@ -199489,7 +199672,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/dc792b4c-ceb9-402d-968b-4a33992cd246/avatars/f3e6733c-ce9e-4ee4-8417-b23483a582b2.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Italian",
       "Lebanese",
       "Mediterranean"
@@ -199562,7 +199745,7 @@
     "avatar": "",
     "avatarLocked": false,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Italian",
       "Lebanese"
     ],
@@ -200014,7 +200197,7 @@
     "city": "Goa",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJUVv9QpE00tYglMytvcnoElI74Y51id9VhWVtuWDFovTXAlapssA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian",
       "French"
@@ -201489,7 +201672,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/91ab39ad-cb8a-45b5-ba14-9d9f2457370c/avatars/4a923afe-0463-42c3-9b87-69693ff4e3a8.PNG",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Lebanese",
       "Mediterranean",
       "Turkish",
@@ -201925,7 +202108,7 @@
     "city": "Bali",
     "country": "Indonesia",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJP4t0exnw0EXeN_IBqaHDwRxix9ZOQJOtyZUTa7gZWuZoIVp_w=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "Japanese",
@@ -202671,7 +202854,7 @@
     "city": "Jodhpur",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJvP4OgKZzKOyOxRbq-0ePi78AcNPSnCdjDPWDla2kcuz93wOUVVA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian",
       "Indian"
@@ -202747,7 +202930,7 @@
     "city": "Punta Cana",
     "country": "Dominican Republica",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocIzw08LOaxe1QR-NNUN11iEv1DBF70f1X3guN6NMhd7Dg2BxXEB=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "French",
@@ -202974,7 +203157,7 @@
     "city": "Dubai",
     "country": "United Arab Emirates",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKbz32itn2rcMHhXkkGZ4lBiNWj8d8ZOFR7ezU0iNUxWXSvIMlS=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Lebanese",
       "Middle Eastern",
@@ -203046,7 +203229,7 @@
     "city": "Zanzibar",
     "country": "Tanzania",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocI3DGL4t7PHwWCQHiEQH1TxEbDFOIVjxRk28c3XOccUlZZu83JuxA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Moroccan",
       "Vegan / Plant-Based",
@@ -203084,7 +203267,7 @@
     "city": "Hunza",
     "country": "Pakistan",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKRk9JQcUL9pqQXLcBr0FZaLTfyM-Rq1gJvFnG60mNGw3TgAA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Palestinian",
       "Italian",
@@ -203121,7 +203304,7 @@
     "city": "Pune",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJzSF5Kh8mHbGIzMKYqGTIBvEvACeWCHMeph_AnHsAZT8QE0bM=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
       "Asian",
@@ -203161,7 +203344,7 @@
     "city": "Pakistan",
     "country": "Karachi",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJs7tbzyaLKBk4PU4kFWIDOU8yg5zTY6xs1oWytphML9d5xJkLA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Pakistani"
     ],
@@ -203605,7 +203788,7 @@
       "Asian",
       "Healthy / Wellness Cuisine",
       "Chinese (Cantonese/Sichuan)",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "German / Austrian"
     ],
@@ -204342,7 +204525,7 @@
     "city": "Ludlow",
     "country": "Usa",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocIDFhFavTVmXEwCN0Zp_ME94-669GauzrN5fTW3NWpmfjbupw=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Others",
       "Healthy / Wellness Cuisine",
@@ -204567,7 +204750,7 @@
     "avatarLocked": true,
     "cuisines": [
       "Middle Eastern",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Patisserie / Dessert Studios",
       "Jordanian / Bedouin",
@@ -204643,7 +204826,7 @@
     "city": "M.mulak",
     "country": "Maldives",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJYKUywBW-MaQp1-vi940csCZIwkxbjS6N_ANmpCNxeVSK76w=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Japanese"
     ],
@@ -204941,7 +205124,7 @@
     "city": "Pune",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKUQaWe5ZNH66Y_xu1-9ay6AAi9YTUeuQyBziwtMfR_bB7SqQ=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "French",
       "Indian",
@@ -205201,7 +205384,7 @@
     "city": "Riyadh",
     "country": "Saudi Arabia",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLrfJtqjeCTN86H1j6B8vIz4odWYfd0mxa-em5FPB0WhfnHGl3_=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Japanese",
       "Lebanese",
@@ -205537,7 +205720,7 @@
     "city": "Noida",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJm0E216HzeDdUunewbjKjxM0XT_daTsvP9YTiULznfrQy9zw=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian",
       "American BBQ / Smokehouse",
@@ -205650,7 +205833,7 @@
     "city": "Colombo",
     "country": "Sri Lanka",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLnVVoGjRxpLoYn4D1_jlQ_HpQWPkEAxz8qBtc188Y3LGDKbf0=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "French",
@@ -206118,7 +206301,7 @@
     "city": "Sale",
     "country": "Morocco",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocK02IUQml9tx_1Euma72Y8ZygnrcpNKSv6dcC7Uz_u_YQb7M53I=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "French"
     ],
@@ -206417,7 +206600,7 @@
     "city": "Abu Dhabi",
     "country": "United Arab Emirates",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJSoJj4s5g8X_WgjjSAXGlPRVa4kpF7G9nHWrNxIWq4PeZHoA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Others"
     ],
@@ -206452,7 +206635,7 @@
     "city": "Surat",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocI_ndSoaPJ6axz6qe26TNZuf9LVgDhV2Wox8hD9aFquOCKZQZSX=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian"
     ],
@@ -207580,7 +207763,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/18b18100-7452-4059-8062-f42184791bd0/user-avatars/d0ae6058-3bc0-4d66-8741-e93c3e334f7c.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Italian",
       "Mediterranean"
@@ -207697,7 +207880,7 @@
       "Asian",
       "Indian",
       "Lebanese",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Italian",
       "Saudi / Khaleeji"
     ],
@@ -207802,7 +207985,7 @@
     "city": "USA",
     "country": "USA",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocI_CRBl4_Bd3upYzAZNhSeMidNyOF4eMHM-RRAjsGg_5Il8KA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Mexican"
     ],
@@ -208588,7 +208771,7 @@
       "Brazilian",
       "Cajun / Creole",
       "Chinese (Cantonese/Sichuan)",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Indian"
     ],
@@ -208623,7 +208806,7 @@
     "city": "Riyadh",
     "country": "Saudi Arabia",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocIAbuMD3lB3TIP_ErK-Ik8Z7KLThDE5suGPLYX58DqgKX1WOGw=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Japanese"
     ],
@@ -208844,7 +209027,7 @@
     "city": "Gurugram",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLcxjlqUWI9lbkBW8Wg6N9tR9dIeCwHOb5xEq3TCILDNwzuuiBeiQ=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
       "Asian",
@@ -208956,7 +209139,7 @@
     "city": "Athens",
     "country": "Greece",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKsjUb2To9MldW1Iv2WZ7n-657spEkIGtsDDAzWgeukt_gxoQ=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "French",
       "Healthy / Wellness Cuisine",
@@ -209293,7 +209476,7 @@
     "city": "Doha",
     "country": "Qatar",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKycCiB_t0czO-_s1zHYlEEwi_K4Rh3cDFmjTj1_B88wIZbl_Y=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
       "Asian",
@@ -209444,7 +209627,7 @@
     "city": "Jammu",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKzQTnMaMR1uDUEJaNAzOm8tT-Rhq-65c_HwvG7jFrfM4JHqhOT=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "French"
     ],
@@ -209734,7 +209917,7 @@
     "city": "Dubai",
     "country": "United Arab Emirates",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJdSGvLZYPsjFWMeViPBIEmYDpDefalx_v97lMBvecOcPshuOn6=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
       "Filipino",
@@ -210032,7 +210215,7 @@
     "city": "Global",
     "country": "Global",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLSqjzVudgY1efgwyte3JeneSHg9xPDKo6QeYGT8T-E1E9F4AE=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Experimental / Molecular",
       "Patisserie / Dessert Studios",
@@ -210225,7 +210408,7 @@
     "cuisines": [
       "American BBQ / Smokehouse",
       "Asian",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Greek",
       "Italian"
@@ -210344,7 +210527,7 @@
       "American BBQ / Smokehouse",
       "Asian",
       "Chinese (Cantonese/Sichuan)",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Indian",
       "Mexican"
     ],
@@ -210489,7 +210672,7 @@
     "city": "Ibeju lekki",
     "country": "Nigeria",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocI2-LgSFx7kIiCuc8Uk5gMKvKKa6MVhEVMNBX0TlpCF8wFyn6w=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "West African (Nigerian/Ghanaian)"
     ],
@@ -210599,7 +210782,7 @@
     "city": "Ferdous",
     "country": "Ferdous",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJ8Q0Z6H5j1N4uhh8UCYP0Lokzgs5bBCuSqyi6AfCSzuwnigps=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Caribbean (Jamaican focus)"
     ],
@@ -210932,7 +211115,7 @@
     "city": "Islamabad",
     "country": "Pakistan",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLo-p4c-Hf7O34c42Auz1OY8Cfa_L2_Rfn7OUriyryUtLne0A=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Chinese (Cantonese/Sichuan)",
       "Asian",
@@ -211043,7 +211226,7 @@
     "city": "Oman",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKpXCF4LLpk4idQoNbqyJuaPOGzkBEuPchr1kbbVfpiU7kDGWc=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian",
       "French"
@@ -211343,7 +211526,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/5c295a81-500d-49b8-ad3d-3131bc6a4bd1/avatars/65853e9b-37ce-46d6-bb20-6d5fb3be1b23.png",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Mediterranean",
       "Middle Eastern",
       "Signature"
@@ -211562,7 +211745,7 @@
       "Asian",
       "Brazilian",
       "Argentine",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Chinese (Cantonese/Sichuan)",
       "French"
     ],
@@ -211635,7 +211818,7 @@
     "avatarLocked": true,
     "cuisines": [
       "Italian",
-      "Levantine & Middle Eastern"
+      "Egyptian"
     ],
     "experienceYears": 9,
     "verified": true,
@@ -211710,7 +211893,7 @@
     "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Ethiopian",
       "Healthy / Wellness Cuisine",
       "Others",
@@ -212123,7 +212306,7 @@
     "cuisines": [
       "American BBQ / Smokehouse",
       "Asian",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Indian",
       "Jordanian / Bedouin"
@@ -212159,7 +212342,7 @@
     "city": "Istanbul",
     "country": "Turkey",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJn-U6oQwVd7co8D9G01CMABpW-MYXUl1BWvivfYC0Ui_34ow=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Turkish"
     ],
@@ -213060,7 +213243,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/5227f3e7-11a5-440c-89bb-ed7d7d7bacb7/avatars/839dbd66-00f0-466d-85ef-c50313cf336f.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern"
+      "Egyptian"
     ],
     "experienceYears": 13,
     "verified": true,
@@ -213945,7 +214128,7 @@
     "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Healthy / Wellness Cuisine",
       "Indonesian",
@@ -214167,7 +214350,7 @@
     "avatarLocked": false,
     "cuisines": [
       "French",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Japanese",
       "German / Austrian",
       "Saudi / Khaleeji",
@@ -214696,7 +214879,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/94121b72-9e16-488d-babe-810e20efbcc4/avatars/5a8699ae-9489-465e-9665-b5b143d33564.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Mediterranean",
       "French",
       "German / Austrian",
@@ -214913,7 +215096,7 @@
     "city": "Raipur",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocIicrKobAn1V5CvOF-fQH6cAWeQ-wPMwXlYRK0IgbwxENeGYukd=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Mediterranean",
       "Mexican"
@@ -214987,7 +215170,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/27b2437b-17f1-4633-9d21-0ae5632ace17/user-avatars/89f5a686-ff22-4d4c-a170-b3b5d67aa7a7.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Brazilian"
     ],
@@ -215094,7 +215277,7 @@
     "city": "Chitwan",
     "country": "Nepal",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJEAK792skXH55bz5dvtRT_0pXzbacnmrLHf_tXUTuA7p6lVXF5Yw=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Indian"
     ],
@@ -215719,7 +215902,7 @@
     "city": "Agalawatta",
     "country": "Sri Lanka",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocK6BqIBmV35JwgTY7T0lXVnlJ2BcAyq_aRKFWeTPdalEzSmLlxQ=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "Italian",
@@ -216095,7 +216278,7 @@
     "city": "Kathmandu",
     "country": "Nepal",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKIQHBICWr8tnDz-kVPPFzWWHsWI1wZ_ZEDdwIOiR5sjYTxPq6R=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Indian"
     ],
@@ -216285,7 +216468,7 @@
     "city": "Dubai",
     "country": "Uni Arab Emirates",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocI8PJjoeRHUxjh2tapQKKKkwxu3vhZKMLuk5vUI7bpBVW8GXTxiWw=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "French"
     ],
@@ -216472,7 +216655,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/3235166f-2125-4329-b73b-f1c86c03e7b0/user-avatars/d61158b6-6fca-4d2b-a017-22e398abdb32.jpeg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Mediterranean",
       "Italian",
@@ -216737,7 +216920,7 @@
     "city": "Nyamira",
     "country": "Kenya",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLTrncYJM1hXVh9CslRdC9ZfnotBiRRv0m1uJUiitw4JcG0nYk=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "American BBQ / Smokehouse"
     ],
@@ -216888,7 +217071,7 @@
     "cuisines": [
       "Vegan / Plant-Based",
       "Middle Eastern",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Vegetarian"
     ],
     "experienceYears": 3,
@@ -217411,7 +217594,7 @@
     "city": "Pune",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocIm963Ieab1DdYioAvhf_YbOfaHtFVZnWBR0sUEYrXhXFjGhd9Q=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian",
       "Mexican",
@@ -217450,7 +217633,7 @@
     "city": "Riyad Al Kharj",
     "country": "Saudi Arabia",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocKtbWdyeJX1nmqQhV6L0YxWJbNCO4BchSP3cRH0sQpGxl08dwzB2g=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Italian"
     ],
@@ -218237,7 +218420,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/bf87fd3c-c015-48a6-8cef-df427d3608b9/user-avatars/7c5cfb46-1485-478d-8ea3-cd7af94d1c56.jpg",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "Greek",
       "Indonesian",
       "Vegan / Plant-Based",
@@ -218353,7 +218536,7 @@
     "cuisines": [
       "Italian",
       "Saudi / Khaleeji",
-      "Levantine & Middle Eastern"
+      "Egyptian"
     ],
     "experienceYears": 2,
     "verified": true,
@@ -218542,7 +218725,7 @@
     "cuisines": [
       "Asian",
       "Chinese (Cantonese/Sichuan)",
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Greek",
       "Italian"
@@ -218618,7 +218801,7 @@
     "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/e5560d37-34ea-440e-ba5b-e1292dbc196a/user-avatars/835377b7-f771-4a8e-b444-eb802550cbdb.png",
     "avatarLocked": true,
     "cuisines": [
-      "Levantine & Middle Eastern",
+      "Egyptian",
       "French",
       "Healthy / Wellness Cuisine",
       "Italian",
@@ -218733,7 +218916,7 @@
     "city": "Bageshwar",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJa-QQ21VMREHf_mSDIW49Vkm7mFuAOufWuzo4hGKjVo9eEfL2d=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "Indian",
@@ -219152,7 +219335,7 @@
     "city": "बाहुनडाँगी",
     "country": "Nepal",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJ1XS9n-W4jWN0Xd3pVbj3iLhbNJWEB3aobTONgr6hLtrJ5yA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian"
     ],
@@ -219377,7 +219560,7 @@
     "city": "Khayelitsha",
     "country": "South Africa",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJyWnI_PgDWUF-MxnlLEJsiXFldRgfkZZ8nYPCauoiQMHutmA=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Brazilian",
       "Healthy / Wellness Cuisine"
@@ -219565,7 +219748,7 @@
     "city": "JAIPUR",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJbwzjKDKmKuSwgkDu6zpPQHGbjpfmANguPj4B5meyjzXEaX0E=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Asian",
       "Indian",
@@ -219901,7 +220084,7 @@
     "city": "Madurai",
     "country": "India",
     "avatar": "https://lh3.googleusercontent.com/a/ACg8ocK7jBKRhPXp9rnWomogN0eixxzUC-foNnB_XdkqKGALoZHlHAn3=s1024-c",
-    "avatarLocked": false,
+    "avatarLocked": true,
     "cuisines": [
       "Indian"
     ],
@@ -309027,5 +309210,2158 @@
     "followersCount": 256,
     "registeredAt": "2026-12-18T23:11:57.348Z",
     "lastLoginAt": "2026-12-18T23:11:57.348Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-c7a13e7e-b00f-4c10-8d80-9bd7df296d0e",
+    "name": "Maher Elsayed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/c7a13e7e-b00f-4c10-8d80-9bd7df296d0e/user-avatars/680efc1d-a527-49ca-8c34-bf226bc4a399.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian"
+    ],
+    "experienceYears": 15,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef at Ajwan Hospitality group",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/c7a13e7e-b00f-4c10-8d80-9bd7df296d0e",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-b450b154-c8b6-40bd-956e-bc6e0db6167f",
+    "name": "Mohamed Tarek",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Dubai Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Dubai",
+    "country": "United Arab Emirates",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/b450b154-c8b6-40bd-956e-bc6e0db6167f/avatars/b08054bf-0d7b-44df-8f05-9a49c51ef417.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "French",
+      "Italian",
+      "Mediterranean",
+      "Middle Eastern"
+    ],
+    "experienceYears": 12,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Highly accomplished Chef de Cuisine with 12+years of experience in the luxury hospitality industry. I am passionate about leading culinary teams, creating exceptional dining experiences, and maintaining the highest standards of quality and innovation. I take pride in my ability to mentor and inspire my team, achieve financial and operational goals, and deliver consistent excellence in every aspect of the kitchen. My vision is to elevate hospitality by combining creativity, precision, and genuine guest care",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Dubai, United Arab Emirates",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/b450b154-c8b6-40bd-956e-bc6e0db6167f",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-de18f989-8524-4ff5-be72-820cf309578d",
+    "name": "ali mohamed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Egypt Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Egypt",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 5,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "ali mohamed — Private & executive chef based in Egypt, Egypt.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Egypt, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/de18f989-8524-4ff5-be72-820cf309578d",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-25690dbe-e360-4264-b22f-f4244e97087f",
+    "name": "Mostafa Mongy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/25690dbe-e360-4264-b22f-f4244e97087f/avatars/88f8d7fa-3a4a-4554-bd0c-9982e3c6839e.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "American BBQ / Smokehouse",
+      "Egyptian",
+      "French",
+      "Italian",
+      "Japanese",
+      "Mediterranean"
+    ],
+    "experienceYears": 11,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I’m a passionate chef with over 10 years of experience in fine dining, hotels, and modern culinary techniques. My foundation is in French and Italian cuisine, and over time I developed a fusion style that blends tradition with creativity. Whether leading a team or crafting a new dish, I bring precision, curiosity, and a deep love for food to every plate",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/25690dbe-e360-4264-b22f-f4244e97087f",
+    "followersCount": 494,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-3fca5aa3-e4b0-4df1-bc9f-e0e74089a733",
+    "name": "Ahmed Fouad",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/3fca5aa3-e4b0-4df1-bc9f-e0e74089a733/avatars/f8361cfe-0fc0-4263-886b-c455885dc90a.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "American BBQ / Smokehouse",
+      "Asian",
+      "French",
+      "Italian",
+      "Mexican"
+    ],
+    "experienceYears": 20,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I’m a chef with over 20 years of experience, originally from Cairo and now based in Dubai. I’ve led kitchens as Executive Chef at Escā.cueva and Head Chef at Escā_terrenal, and started my journey at Al Habtoor Grand Resort. I’m passionate about bold flavors, clean presentations, and creating unforgettable dining experiences.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/3fca5aa3-e4b0-4df1-bc9f-e0e74089a733",
+    "followersCount": 422,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-9f067a82-b36f-49b8-b312-51aec52fdfda",
+    "name": "MAJD FAKHREDDINE",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/9f067a82-b36f-49b8-b312-51aec52fdfda/user-avatars/dd03bf4e-ecc2-4b8d-a2a1-c1d1b0f4403c.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "French",
+      "Italian",
+      "Japanese",
+      "Mediterranean"
+    ],
+    "experienceYears": 20,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "An artisan chef who honors tradition through time-tested techniques, elevated by contemporary presentation finesse.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/9f067a82-b36f-49b8-b312-51aec52fdfda",
+    "followersCount": 566,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-1ca1c9dd-1e65-4b15-a04a-2c2be535b908",
+    "name": "Badr Soliman",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "مصر",
+    "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLQpV_z656bS-FDp21I1O9_Q3t_lD7QHcycgtcAFEze0ZqgrIk=s1024-c",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "Asian",
+      "American BBQ / Smokehouse",
+      "Chinese (Cantonese/Sichuan)",
+      "Filipino",
+      "French"
+    ],
+    "experienceYears": 17,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef with 13+ years of experience in hospitality, kitchen management, and high-volume catering. Skilled in menu development, food cost control, food safety, team leadership, and large-scale food production, including 2,500+ meals daily. Experienced in restaurant operations, quality control, and delivering consistent culinary standards.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, مصر",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/1ca1c9dd-1e65-4b15-a04a-2c2be535b908",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-3a6e5dba-4de0-4dc0-8243-02138c7f4097",
+    "name": "mostafa saeed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "October 6 Giza Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "October 6 Giza",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/3a6e5dba-4de0-4dc0-8243-02138c7f4097/user-avatars/4959ee00-08db-4780-8807-2c4f31f68093.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Pastry & Baking",
+      "International"
+    ],
+    "experienceYears": 15,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "PROFESSIONAL SUMMARY Passionate and innovative Oriental Pastry Chef with 15 years of elevating traditional desserts to a truly exceptional level. Renowned for crafting indulgent baklava, kunafa, and a diverse range of signature sweets that captivate both taste and presentation. Known for transforming classic recipes into unforgettable experiences, leading high-performance teams, and boosting production quality and efficiency with creativity, precision, and flawless execution.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · October 6 Giza, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/3a6e5dba-4de0-4dc0-8243-02138c7f4097",
+    "followersCount": 590,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-9ce97914-7df6-47e1-97e9-430e05266379",
+    "name": "Khaled Kamal",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/9ce97914-7df6-47e1-97e9-430e05266379/avatars/c69093c1-a004-4266-b3b6-11c4cda466a5.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Argentine",
+      "Brazilian",
+      "Brazilian Churrasco / Rodízio"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "foodies and chefs, foodies and chefs",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/9ce97914-7df6-47e1-97e9-430e05266379",
+    "followersCount": 470,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-8a5080d0-f2de-4db9-9362-4a619ba5fa77",
+    "name": "Youssef Mohamed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/8a5080d0-f2de-4db9-9362-4a619ba5fa77/avatars/9af4d8c9-04b9-4429-a9ef-fc20a9a38e93.JPG",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian",
+      "Japanese"
+    ],
+    "experienceYears": 6,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "A rising star in the culinary world, known for his refined mastery of Japanese and Italian cuisine. With a sharp eye for detail and a deep respect for flavor, Chef Yousef brings a unique fusion of tradition and innovation to every plate he creates. Currently making his mark at the world-renowned Nobu in Egypt, Chef Yousef blends precision, creativity, and passion to deliver unforgettable dining experiences. His journey through the delicate balance of Japanese minimalism and the bold richness of Italian flavors has earned him a growing reputation among food connoisseurs. Whether he's perfecting sushi or crafting handmade pasta, Chef Yousef’s commitment to excellence and authenticity shines through. He’s not just a chef — he’s an artist with a global vision, inviting diners to taste the harmony of two worlds on a single plate.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/8a5080d0-f2de-4db9-9362-4a619ba5fa77",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-13ee3970-d71f-4967-add6-9622929b3c57",
+    "name": "Khaled Youssef",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/c1879980-9a64-4392-ac03-8dd9ec5f1218/avatars/eac3e9e9-aecb-4429-9901-2efd63945d4f.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian"
+    ],
+    "experienceYears": 11,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I love trying out different cuisines",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/13ee3970-d71f-4967-add6-9622929b3c57",
+    "followersCount": 494,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-98558d0e-28ba-47cd-b13a-525e21cf7508",
+    "name": "Mahmoud Elbasiony",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Alexandria Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Alexandria",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/98558d0e-28ba-47cd-b13a-525e21cf7508/user-avatars/f6a16dba-0316-40a3-b370-d4f804e44fc2.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian",
+      "Egyptian",
+      "French",
+      "Others"
+    ],
+    "experienceYears": 15,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "B.Sc. in Hotels Studies from Alexandria University, merging handson experience with comprehensive training in culinary arts, food safety, and restaurant management. Proficient in crafting enticing pastries, developing diverse menus, and ensuring consistently high-quality standards in culinary creations. Demonstrates adeptness in leading teams, resulting in streamlined operations and minimized kitchen wastage. The educational journey has equipped me with a strong foundation in hospitality intricacies, fostering a keen eye for detail and a passion for culinary innovation. Eager to channel this expertise into elevating guest experiences, driving creativity, and maintaining top-tier standards in the vibrant realm of hospitality",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Alexandria, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/98558d0e-28ba-47cd-b13a-525e21cf7508",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-1f1d39b2-2e95-49ec-af8b-f63b260ad2c8",
+    "name": "Hisham Ahmed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/1f1d39b2-2e95-49ec-af8b-f63b260ad2c8/avatars/68a640f1-8997-43ae-95b7-de418b374a76.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Mediterranean",
+      "Middle Eastern"
+    ],
+    "experienceYears": 15,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Experienced sous chef with 15+ years leading high-pressure kitchens in luxury hotels and airline catering. Skilled in managing diverse teams, maintaining HACCP and safety standards, and delivering high-quality international and Arabic cuisine. Expertise in à la carte dining, large-scale catering, menu development, staff training, and kitchen management. Dedicated to culinary innovation, excellent presentation, and creating a top-tier guest experience.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/1f1d39b2-2e95-49ec-af8b-f63b260ad2c8",
+    "followersCount": 446,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-6cf7f801-723c-4f6b-bb46-ec2bf5475980",
+    "name": "Mohamed Refaat",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/6cf7f801-723c-4f6b-bb46-ec2bf5475980/avatars/e9286964-648f-4ba7-9fd2-4fbd9c74d546.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Indian",
+      "Middle Eastern",
+      "Italian",
+      "Asian",
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Dedicated and passionate culinary professional with over 12 years of experience in diverse kitchens, currently working as Executive Sous Chef at Burak Restaurant. Previously held the position of Head Chef at one of Bosphorus Restaurants branches. Skilled in managing kitchen operations, menu planning, and leading culinary teams. Extensive expertise across multiple cuisines including Turkish, Lebanese, Italian, Oriental, Indian, and Asian. Certified in HACCP, GMP, and ISO 22000:2018, ensuring the highest standards of food safety and quality. Holder of a B2 English Language Certificate from the American University in Cairo. Proven ability to deliver high-quality dishes, maintain consistency, and uphold international food safety standards while fostering teamwork and efficiency in the kitchen.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/6cf7f801-723c-4f6b-bb46-ec2bf5475980",
+    "followersCount": 446,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-0cae4446-5431-4bff-bd6f-a5d41379d636",
+    "name": "Ahmad Emam",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/0cae4446-5431-4bff-bd6f-a5d41379d636/avatars/97852eba-c443-4cd1-bacc-3dae7d712677.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Chinese (Cantonese/Sichuan)",
+      "Egyptian",
+      "French",
+      "Greek",
+      "Italian",
+      "Mediterranean"
+    ],
+    "experienceYears": 18,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "CEO & Founder @cookingingempire.eg • Recipe Creator ✨ Menu Developer • Chef Consultant & F&B Strategist • Culinary Trainer & Business Coach",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/0cae4446-5431-4bff-bd6f-a5d41379d636",
+    "followersCount": 833,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-ab631729-ff9a-4721-bdbb-4f7697b48582",
+    "name": "Mahmoud Ashor",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJUQgL3efc8ASYrkJ04vmH1rbei1l74A71sP4tCkFenjlGPFw=s1024-c",
+    "avatarLocked": true,
+    "cuisines": [
+      "Spanish",
+      "Egyptian",
+      "Greek"
+    ],
+    "experienceYears": 10,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Possesses extensive experience in cold kitchen operations within five-star international hotel chains, as well as significant expertise in Spanish and Mexican cuisine gained at a Michelin-starred restaurant under the direction of Chef Sergi Arola.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/ab631729-ff9a-4721-bdbb-4f7697b48582",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-be0400f4-261d-46cb-ab40-058a09318873",
+    "name": "Aly Aboelmkarem",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/be0400f4-261d-46cb-ab40-058a09318873/avatars/e2dbf95e-21fe-4974-ac0e-d0ea361d7bdc.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "American BBQ / Smokehouse",
+      "Egyptian",
+      "French",
+      "Italian",
+      "Mexican"
+    ],
+    "experienceYears": 10,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Hello, I’m Chef Ali Abou El Makarem, Executive Chef at Nestlé Egypt. I have over 15 years of experience in the culinary field, specializing in fine dining, casual dining, and fast food concepts. I’m also the founder of several restaurant brands focused on quali I’m passionate about Middle Eastern cuisine—especially Egyptian and Lebanese—as well as Italian and American food. My goal is always to create dishes that combine tradition with innovation, and deliver an unforgettable culinary",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/be0400f4-261d-46cb-ab40-058a09318873",
+    "followersCount": 662,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-d15a3cdd-e809-41db-96d3-8aaf6fb187b3",
+    "name": "Ahmed Abdelbasset",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/d15a3cdd-e809-41db-96d3-8aaf6fb187b3/user-avatars/1c5c610a-dff3-4b8d-a16c-cd2f6335c93f.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "French"
+    ],
+    "experienceYears": 26,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I’m a pastry consultant specialized in viennoiserie and croissants. I create and develop high-quality pastry recipes and concepts for cafés and bakeries. Passionate about perfect lamination, flavor balance, and innovation in pastry.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/d15a3cdd-e809-41db-96d3-8aaf6fb187b3",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-5dde1603-acfc-4134-8666-f8390c9c443d",
+    "name": "Mahmoud Mohamed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/5dde1603-acfc-4134-8666-f8390c9c443d/user-avatars/f412f4ce-c0e0-4794-8fcc-f28f56e60a9a.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "French",
+      "Italian",
+      "Middle Eastern"
+    ],
+    "experienceYears": 15,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I am a chef and I enjoy my cooking field",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/5dde1603-acfc-4134-8666-f8390c9c443d",
+    "followersCount": 614,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-21f6adfa-feef-4158-8709-a4337cf97ecc",
+    "name": "Assem Elshazly",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Tanta Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Tanta",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/21f6adfa-feef-4158-8709-a4337cf97ecc/user-avatars/007b9419-153a-4fa4-a577-374b3f345427.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 20,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Ex.chef Twin burg hotel",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Tanta, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/21f6adfa-feef-4158-8709-a4337cf97ecc",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-00f10561-bcd7-4b41-83c3-c2394d2388bb",
+    "name": "Ziad Waled",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/00f10561-bcd7-4b41-83c3-c2394d2388bb/avatars/b3a2609d-343f-46eb-8c8b-4ea129e3f1f9.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "Japanese"
+    ],
+    "experienceYears": 6,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "founder & CEO of Sushi Empire, a master of the art of sushi — known for blending precision, creativity, and tradition into every bite. With years of hands-on experience and a passion for authentic Japanese cuisine, he has built a reputation for crafting exceptional sushi that’s as visually stunning as it is flavorful. Introducing a new wave of modern sushi experiences, combining premium ingredients with refined techniques to create unforgettable dining moments. Whether it’s an elegant omakase, a private sushi night, or a curated catering event, he brings the full spirit of Japanese hospitality to the table. IG Ziad Waled: @ziadwaled_22 IG Sushi Empire: @sushi_empire24",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/00f10561-bcd7-4b41-83c3-c2394d2388bb",
+    "followersCount": 662,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-eb5e0a29-eabd-477a-b092-2de4f83a503d",
+    "name": "ahmed abdelfatah",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Tanta Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Tanta",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/eb5e0a29-eabd-477a-b092-2de4f83a503d/avatars/d0f8da45-9eb2-4fce-b50a-91c147d7c5de.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Chinese (Cantonese/Sichuan)",
+      "Egyptian",
+      "French",
+      "Indian",
+      "Italian",
+      "Mediterranean"
+    ],
+    "experienceYears": 29,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I possess strong knowledge and educational experience relevant to the position, and I have worked in renowned international hotels.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Tanta, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/eb5e0a29-eabd-477a-b092-2de4f83a503d",
+    "followersCount": 470,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-2b9ff121-844f-4b94-9a0f-acf4f97b32b9",
+    "name": "Hussein Elshazly",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Sharm Elshikh Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Sharm Elshikh",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/2b9ff121-844f-4b94-9a0f-acf4f97b32b9/user-avatars/a18d5f34-5279-4cfd-9948-2fdaf7acf9ce.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "Japanese"
+    ],
+    "experienceYears": 17,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "With over 17 years of experience in luxury hospitality, I am a passionate and results-driven culinary professional specializing in Teppanyaki and sushi. My expertise in Japanese and Asian cuisines, particularly Teppanyaki and sushi, has led me to build a reputation for delivering memorable dining experiences that seamlessly blend tradition, innovation, and precision. Throughout my career, I have led high-performing culinary teams, executed smooth kitchen operations, and contributed to successful restaurant openings and rebranding projects. I thrive in fast-paced environments where consistency, speed, and excellence are paramount. From managing inventory and optimizing food costs to mentoring junior chefs and designing seasonal menus, I adopt a hands-on leadership style that fosters collaboration, accountability, and continuous improvement. My core strengths include: - Japanese and Asian Cuisine Mastery: I possess a deep understanding of",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Sharm Elshikh, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/2b9ff121-844f-4b94-9a0f-acf4f97b32b9",
+    "followersCount": 398,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-165b990e-91c9-4695-b3bf-f3c36e55950c",
+    "name": "Bishara Elghazawi",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "Asian",
+      "Chinese (Cantonese/Sichuan)",
+      "French",
+      "Italian",
+      "Japanese",
+      "Lebanese"
+    ],
+    "experienceYears": 11,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Chef Bishara ElGhazawi is a highly experienced Executive Chef with a strong background in international cuisine and Japanese culinary arts, specializing in sushi and modern Asian flavors. With years of experience leading professional kitchen teams in the hospitality industry, he brings restaurant-quality dining directly into private homes, events, and exclusive gatherings. Chef Bishara is known for creating refined menus that combine authentic techniques with creative presentation. His expertise ranges from traditional sushi, sashimi, and Japanese specialties to Mediterranean, European, and contemporary international dishes. Each menu is carefully designed to suit the client’s taste, occasion, and dietary preferences, ensuring a personalized and memorable dining experience. With extensive experience managing large kitchen brigades and high-end service environments, Chef Bishara delivers exceptional standards of quality, hygiene, and pro",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/165b990e-91c9-4695-b3bf-f3c36e55950c",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-ee2e92af-64d3-4657-81ec-05f85e86e54a",
+    "name": "habib al shallah",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/menu-images/ee2e92af-64d3-4657-81ec-05f85e86e54a/dishes/2a3e0588-ebad-40f6-8928-48ee0095cb91.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "Mediterranean",
+      "Middle Eastern"
+    ],
+    "experienceYears": 15,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "In my current role as Executive Sous Chef at Hilton Ramses in Cairo, I lead a team of 90+ staff, overseeing high-volume kitchen operations while maintaining impeccable standards of food quality and presentation. At Jaz Hotels Group, as Regional Middle Eastern Chef, I designed innovative menus that increased guest satisfaction by 15% through regionally inspired dishes with modern flair. My tenure as Arabic Chef de Cuisine at Nile Ritz Carlton and Intercontinental Palm Royal Resort further honed my ability to blend traditional techniques with contemporary trends, delivering memorable dining experiences for diverse clientele.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/ee2e92af-64d3-4657-81ec-05f85e86e54a",
+    "followersCount": 398,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-da03f158-48b3-4c5b-812e-04558bc7e685",
+    "name": "Mostafeno Abou El Wafa",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Aswan Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Aswan",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "Pastry & Baking",
+      "International"
+    ],
+    "experienceYears": 16,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Research, development, and innovation in the world of bakery goods",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Aswan, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/da03f158-48b3-4c5b-812e-04558bc7e685",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-f70492c2-dc26-41c8-a2f9-1bd23f8fe3b4",
+    "name": "ESLAM Elshaboury",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "Egyptian",
+      "French"
+    ],
+    "experienceYears": 17,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I started my career in 2005 and worked my way up in the positions until I was able to reach the position of pastry chef. I also believe that the different places I worked in gave me more experience. I started in the Salè Sucrè chain of stores and also moved to resorts such as Saqqara Country Club Resort, which greatly benefited me by joining prestigious hotels . I also moved to stores such as Fresh Food Market and worked under the management of a French chef, which greatly developed my ability to move to the Saudi market and work in various bakery stores specializing in French sweets",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/f70492c2-dc26-41c8-a2f9-1bd23f8fe3b4",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-917da4e1-8056-4e6c-955d-efe183facb2a",
+    "name": "Kareem Ashmawy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/917da4e1-8056-4e6c-955d-efe183facb2a/avatars/1353d6b2-5b17-48a6-98ce-4a24b39e7a77.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "French",
+      "Greek",
+      "Italian",
+      "Mediterranean",
+      "Middle Eastern"
+    ],
+    "experienceYears": 13,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Experienced Chef De Cuisine with a demonstrated history of working in the hospitality industry. Skilled in Menu Costing, Culinary Skills, Recipe Testing, Mediterranean Cuisine, and Menu Engineering. Strong operations professional with a High School Diploma focused in Hotel, Motel, and Restaurant Management from ILLI Hotel Management & Tourism.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/917da4e1-8056-4e6c-955d-efe183facb2a",
+    "followersCount": 398,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-2582daf8-f9a0-4158-aab7-03e049b6cfe3",
+    "name": "Shamel Shafik",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/2582daf8-f9a0-4158-aab7-03e049b6cfe3/avatars/1604b801-5227-4a46-a8db-5108cfd03541.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "Italian",
+      "Mediterranean",
+      "Asian",
+      "American BBQ / Smokehouse",
+      "Lebanese"
+    ],
+    "experienceYears": 8,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I am a passionate, self-taught chef currently working at the prestigious Four Seasons Hotel Nile Plaza. With a Bachelor’s degree in Hospitality Management from Geneva Business School, I blend culinary creativity with strong organizational skills to deliver exceptional dining experiences. I thrive in the kitchen, where I combine precision and imagination to bring each dish to life. But what truly drives me is connecting with people whether through the food I prepare or the conversations I share with guests. I believe that every plate tells a story, and I strive to make each one memorable. From my early training at the Majestic Hotel and The Cookery & Co., to my current role at Four Seasons, I’ve stayed motivated by a love for learning and a desire to innovate. I take pride in being organized, hands-on, and always ready to take on something new.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/2582daf8-f9a0-4158-aab7-03e049b6cfe3",
+    "followersCount": 494,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-b4ca40a6-7027-4e9f-871d-d88743cbf037",
+    "name": "waled mahmod",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Egypt Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Egypt",
+    "country": "Cairo",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "French"
+    ],
+    "experienceYears": 26,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Iam an Executive Pastry Chef passionate about international pastry, chocolate, and the art of chocolate and caramel sculpting.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Egypt, Cairo",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/b4ca40a6-7027-4e9f-871d-d88743cbf037",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-0644418d-fe36-4661-b081-a5682cbd1a24",
+    "name": "Mohamed Khaled",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/0644418d-fe36-4661-b081-a5682cbd1a24/avatars/76929b22-cd10-447d-b70d-e9439ba83c28.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "French",
+      "Greek",
+      "Italian",
+      "Mediterranean",
+      "Middle Eastern"
+    ],
+    "experienceYears": 13,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "\"Hello! I’m Chef Mohamed Khaled — a culinary artist and visionary entrepreneur blending heritage with modern flair in every dish I create. My passion for cooking was born in the heart of Egypt’s traditional kitchens, where I draw inspiration from our rich culture and transform it using contemporary fine dining techniques. Every menu I design is more than a meal — it’s a carefully curated experience that tells a story through flavor, elegance, and creativity. From luxurious French plates to soulful Italian dishes, and bold international fusions with ancient Egyptian roots, I’m here to redefine what fine dining means in the region. My mission goes beyond the plate — I aim to build a culinary brand that bridges tradition and innovation, setting new standards in the industry and inspiring the next generation of chefs. Whether through pop-ups, signature restaurants, or unique gastronomic concepts, I believe food is a language — and I’m here ",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/0644418d-fe36-4661-b081-a5682cbd1a24",
+    "followersCount": 614,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-26554970-9ecf-44ad-8b06-f079cdb9123b",
+    "name": "Mohamed Fathy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/26554970-9ecf-44ad-8b06-f079cdb9123b/user-avatars/4efe000d-3eee-477e-95ac-33409de1da9a.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 5,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef with over 20 years of experience in the luxury hospitality sector, currently leading culinary operations at SUNRISE Resorts and Cruises. Throughout my career, I have consistently delivered exceptional dining experiences, blending creativity with precision in menu development, kitchen management, and team leadership. My expertise spans international cuisines, high-volume resort kitchens, and cruise line operations, ensuring top-quality food service while maintaining efficiency and high standards. I am passionate about mentoring culinary teams, innovating dishes, and upholding the reputation of world-class hospitality.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/26554970-9ecf-44ad-8b06-f079cdb9123b",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-df8064b2-09b8-4163-bae1-44bc98861236",
+    "name": "Ibrahim Moustafa",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/df8064b2-09b8-4163-bae1-44bc98861236/user-avatars/ecec1231-7ef6-4d50-b8a7-260b91b07c78.webp",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "Egyptian",
+      "Italian",
+      "French",
+      "Healthy / Wellness Cuisine",
+      "Lebanese"
+    ],
+    "experienceYears": 15,
+    "verified": false,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef @ M'oishi Egypt",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/df8064b2-09b8-4163-bae1-44bc98861236",
+    "followersCount": 374,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-7379950b-3753-4610-849f-523e8ab1c7bd",
+    "name": "CHEF Montaser Masoud",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/7379950b-3753-4610-849f-523e8ab1c7bd/user-avatars/8776d5b5-7afb-463e-9363-cc6df344bc08.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian"
+    ],
+    "experienceYears": 40,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I am pleased to join you as the Director of the Training, Development, and Innovation Center. I am a certified trainer in \"Education for Sustainability,\" accredited by the World Association of Chefs' Societies (Worldchefs) and the \"Feed the Planet\" initiative. Furthermore, I am a professionally certified trainer, accredited by the Nasser Higher Military Academy and Ain Shams University. — Dr. Chef Montaser Mohamed Masoud International Hospitality and Culinary Expert & Consultant | Chairman of the Culinary Innovation Training & Development Center Dr. Chef Montaser Masoud’s career in the international hospitality and culinary sector spans over 40 years—beginning in 1982—and is marked by significant leadership achievements and the development of technical and instructional skills across the Middle East and globally. He holds a professional doctorate in Hospitality and Culinary Arts, along with specialized certifications in Food Service Man",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/7379950b-3753-4610-849f-523e8ab1c7bd",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-15ef9a0f-fa5c-4a94-a353-0f50f336390d",
+    "name": "Asmaa Helmy Nosir",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Mansoura Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Mansoura",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "Egyptian"
+    ],
+    "experienceYears": 3,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "...................................",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Mansoura, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/15ef9a0f-fa5c-4a94-a353-0f50f336390d",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-e68df69c-3146-4a6c-9074-06fc6dbb2dca",
+    "name": "Ahmed Sedhom",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/e68df69c-3146-4a6c-9074-06fc6dbb2dca/user-avatars/0a862605-8b6d-4fad-b2cf-71a1bf173280.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "French",
+      "Egyptian",
+      "Italian",
+      "Lebanese",
+      "Patisserie / Dessert Studios",
+      "Signature"
+    ],
+    "experienceYears": 29,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Worldchefs Pastry Arts Continental Judge . Team Board Member Egyptian Chefs Association . Pastry And Bakery Team Developer.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/e68df69c-3146-4a6c-9074-06fc6dbb2dca",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-8bc594ec-2f40-4894-89b7-712bf69810be",
+    "name": "Waleed Elnahrawy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Alexandria Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Alexandria",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/8bc594ec-2f40-4894-89b7-712bf69810be/user-avatars/66eee840-416a-43e9-9137-5546f6611e94.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "French",
+      "Italian"
+    ],
+    "experienceYears": 8,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Passionate and skilled Pastry Chef with over 8 years of experience in diverse culinary environments including luxury hotels, banquet facilities, and high-volume bakeries. Expert flavor profiling, ingredient selection, and advanced baking techniques. Holds a bachelor's degree in culinary arts and demonstrates strong competencies in food safety, quality assurance, and team leadership. Seeking leverage expertise in a challenging senior pastry role.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Alexandria, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/8bc594ec-2f40-4894-89b7-712bf69810be",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-afe0999b-9333-4d18-b8c4-d0ffa14c5bd0",
+    "name": "Abdelrahman El fayek",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/afe0999b-9333-4d18-b8c4-d0ffa14c5bd0/user-avatars/5451cbbb-b1e8-4ee0-a4d0-d37764c0c7af.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Asian",
+      "Egyptian",
+      "Indian",
+      "French",
+      "Italian",
+      "Others"
+    ],
+    "experienceYears": 14,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "\"I am a dedicated Culinary Professional and Chef de Partie with over 13 years of hands-on experience in luxury hospitality and high-end dining. I specialize in kitchen leadership, fine dining execution, menu planning, food costing, HACCP standards, and staff training. Throughout my career in premier hotels and catering, I have focused on delivering exceptional culinary experiences while maintaining the highest operational and food safety standards. I am passionate about continuous growth, sharing practical culinary techniques, and collaborating on innovative food concepts, private dining experiences, and kitchen development.\"",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/afe0999b-9333-4d18-b8c4-d0ffa14c5bd0",
+    "followersCount": 407,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-77793c30-23f5-4250-8c9e-e912bab8baca",
+    "name": "amr Essam",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Alexandria Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Alexandria",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/77793c30-23f5-4250-8c9e-e912bab8baca/avatars/1296e9ae-b40a-4f7c-b65a-3c5d475588c6.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "French",
+      "American BBQ / Smokehouse",
+      "Egyptian",
+      "Greek",
+      "Italian",
+      "Mediterranean"
+    ],
+    "experienceYears": 19,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "As an Executive Chef with extensive experience in the hospitality industry, I have dedicated my career to delivering exceptional culinary experiences and building high-performing kitchen teams. Cooking is more than a profession for me—it is my passion and my way of life. Throughout my career, I have developed strong expertise in menu engineering, recipe development, food costing, kitchen management, and operational excellence. I have successfully planned and executed more than 100 weddings, banquets, and large-scale events, consistently delivering outstanding quality while maintaining cost control and operational efficiency. I have been privileged to participate in the successful opening of several restaurants and internationally recognized hotel brands, where I established kitchen operations, implemented quality standards, and trained culinary teams to achieve excellence. My leadership philosophy is simple: lead by example. I believe t",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Alexandria, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/77793c30-23f5-4250-8c9e-e912bab8baca",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-5458bc33-35a0-4399-8580-661b25263506",
+    "name": "Islam Alrashedy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Mansoura Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Mansoura",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/5458bc33-35a0-4399-8580-661b25263506/avatars/4bf53c1a-c43d-409a-8cfe-437868adaa47.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian"
+    ],
+    "experienceYears": 25,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "My name is Islam Alrashedy. I am a Bakery Operations Manager with over 20 years of experience across Egypt and Saudi Arabia. I started my career as a Commis Chef and worked my way up through hotels, bakeries, and central kitchens. I have strong expertise in frozen bakery systems, R&D, and production scale‑up. Most recently, I led central kitchen operations for multi‑brand businesses, managing teams of up to 45 people. I have successfully converted over 80% of production to frozen systems and standardized recipes to ensure consistent quality across all branches. I am now looking for a new challenge where I can build and run a large‑scale central kitchen, and help a growing brand expand across Saudi Arabia.\"",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Mansoura, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/5458bc33-35a0-4399-8580-661b25263506",
+    "followersCount": 407,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-eda1134f-1d85-4d64-99d2-c969fc3e474e",
+    "name": "Mohamed Elabd",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Muscat, Egypt Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Muscat, Egypt",
+    "country": "Oman",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/eda1134f-1d85-4d64-99d2-c969fc3e474e/user-avatars/bbb191d6-7845-48be-9687-ba30e3c9c6da.jpeg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Middle Eastern",
+      "Egyptian",
+      "Japanese",
+      "Mediterranean"
+    ],
+    "experienceYears": 10,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Chef Mohamed Elabd Passionate and dedicated Chef De Partie with experience in luxury hospitality and high-volume kitchen operations. Skilled in breakfast, cold kitchen, and international cuisine, with a strong focus on food quality, consistency, hygiene, and teamwork. Committed to delivering exceptional dining experiences while maintaining the highest culinary standards. Always eager to learn, grow professionally, and contribute to the success of a dynamic kitchen team.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Muscat, Egypt, Oman",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/eda1134f-1d85-4d64-99d2-c969fc3e474e",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-b67291dc-1123-481a-a5f1-3f1f810436db",
+    "name": "Mohamed Eldeeb",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/b67291dc-1123-481a-a5f1-3f1f810436db/user-avatars/f2af0fbe-96a4-4afe-ad5b-f91bd07269d5.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "Italian",
+      "Mexican"
+    ],
+    "experienceYears": 20,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I am a chef who combines the authenticity of Arabic cuisine with the simplicity and deliciousness of Italian dishes, and the precision of international continental culinary techniques. I have extensive experience in preparing innovative menus and arranging dishes to high hotel standards that satisfy all tastes.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/b67291dc-1123-481a-a5f1-3f1f810436db",
+    "followersCount": 407,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-212e2949-0ef7-455e-860c-69ffdeedea78",
+    "name": "Ashraf Ashraf",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "",
+    "avatarLocked": false,
+    "cuisines": [
+      "Egyptian"
+    ],
+    "experienceYears": 8,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Experienced private chef and culinary professional focused on Mediterranean and Egyptian cuisine, high-volume service, and memorable guest experiences.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/212e2949-0ef7-455e-860c-69ffdeedea78",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-05f1b64e-02db-47b9-b84c-0b4c8898c716",
+    "name": "AMR Elgizawy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Jeddaha Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Jeddaha",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/05f1b64e-02db-47b9-b84c-0b4c8898c716/user-avatars/f4b2a7be-f7eb-4d78-8a56-4d66160f51aa.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian",
+      "Egyptian",
+      "Asian",
+      "French",
+      "Mediterranean"
+    ],
+    "experienceYears": 26,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Currently im working as Executive chef and my passion its to make always creative food and outstanding menus. I find my self in developing kitchen team and always prefers to working as one team .my experience fir more 26 years and I build my CV to working in chain hotels to be have more experience and more stander then I can add and develop the kitchen",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Jeddaha, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/05f1b64e-02db-47b9-b84c-0b4c8898c716",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-0ff98268-8a15-4b3c-962b-160f9bb0ab01",
+    "name": "hamada fahmy",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Hurghada Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Hurghada",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/0ff98268-8a15-4b3c-962b-160f9bb0ab01/avatars/f49946a0-bd23-4bc5-8c3e-85f49a1b874a.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "American BBQ / Smokehouse",
+      "Argentine",
+      "Asian",
+      "Brazilian",
+      "Caribbean (Jamaican focus)",
+      "Chinese (Cantonese/Sichuan)"
+    ],
+    "experienceYears": 22,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "I have more than a a 20 years of proven experience in professional culinary start from ranging from Royal families hotels to Butiq Hotels Chain hotels and Restaurants in Egypt Saudi Arabia and Qatar with very good knowledge of international cuisines.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Hurghada, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/0ff98268-8a15-4b3c-962b-160f9bb0ab01",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-5bcc140a-77e5-4e9e-889a-77e56c3ed44a",
+    "name": "rageshmon ravi",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "India",
+    "avatar": "https://lh3.googleusercontent.com/a/ACg8ocJV7QDEmsFK81hC3S8KR94d-zXX2btw7J0BQiyETClKcOah5LMB=s1024-c",
+    "avatarLocked": true,
+    "cuisines": [
+      "Patisserie / Dessert Studios"
+    ],
+    "experienceYears": 16,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Passionate Pastry Sous Chef with 16 years of experience in luxury hospitality. Currently at The Nile Ritz-Carlton, Cairo, specializing in modern desserts, artisan pastries, and creative presentation.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, India",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/5bcc140a-77e5-4e9e-889a-77e56c3ed44a",
+    "followersCount": 407,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-c13d83dd-e380-4692-ba4f-c6004b545912",
+    "name": "Ahmed Fouad",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Makkah",
+    "avatar": "https://lh3.googleusercontent.com/a/ACg8ocLyyNcDTGPHdk8appglZfRA611WZcDQNagONP6jAZDBlBqGM3Px=s1024-c",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "Indian",
+      "Italian",
+      "Middle Eastern",
+      "Asian",
+      "Chinese (Cantonese/Sichuan)"
+    ],
+    "experienceYears": 30,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "\"I am an Executive Chef with over 30 years of experience in ultra-luxury hospitality, including a distinguished 16-year tenure with Four Seasons Hotels and Resorts. My career has taken me across the globe, from Europe to Asia and the Middle East, allowing me to master diverse culinary cultures and high-standard operations. Having led pre-opening projects for iconic brands like Raffles and Banyan Tree, and managed complex culinary operations in high-pressure environments like Makkah during Ramadan and Red Sea royal projects, I bring a unique blend of global expertise, operational discipline, and the ability to deliver excellence under the most demanding conditions.\"Currently, I oversee culinary operations for two luxury properties in the Red Sea, including private royal services, where precision and exclusivity are the daily standards.\"",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Makkah",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/c13d83dd-e380-4692-ba4f-c6004b545912",
+    "followersCount": 431,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-bf3ca60d-c77c-475c-9a33-eea4c38e60fc",
+    "name": "Mohamed Khaled",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/bf3ca60d-c77c-475c-9a33-eea4c38e60fc/user-avatars/81526b91-d9c5-4007-9bdb-0a9fb31131cf.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Egyptian",
+      "French",
+      "Greek",
+      "Italian",
+      "Lebanese",
+      "Mediterranean"
+    ],
+    "experienceYears": 13,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Chef Mohamed Khaled Egyptian Chef | Culinary Consultant | Hospitality Professional | Contemporary Food Concept Developer My journey in the culinary world has never been a conventional one. It has been a path built on perseverance, continuous learning, and an unwavering commitment to growth. For more than 13 years, I have immersed myself in different culinary disciplines, constantly refining my craft and expanding my understanding of food as both an art and a cultural expression. Throughout my career, I have worked across a variety of culinary traditions, including French, Italian, Greek, Mediterranean, and Egyptian cuisine. Each experience has shaped my perspective, strengthened my technical foundation, and deepened my appreciation for the stories that food can tell. Yet despite my exposure to international cuisines, one question has always driven me: Why isn't Egyptian cuisine recognized globally at the level it truly deserves? Egyptia",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/bf3ca60d-c77c-475c-9a33-eea4c38e60fc",
+    "followersCount": 383,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodiesnchefs-chef-cd68816c-69cb-4f8e-9724-5de241437c90",
+    "name": "Sameh Hassan",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Private Culinary Kitchen",
+    "title": "Private & Event Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://hknqtbusagmyfsdeksah.supabase.co/storage/v1/object/public/chef_photos/cd68816c-69cb-4f8e-9724-5de241437c90/user-avatars/30292316-33d1-4ee4-b6ac-92c93312a287.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian",
+      "Mediterranean",
+      "Signature",
+      "American BBQ / Smokehouse"
+    ],
+    "experienceYears": 13,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Culinary Leader | Fine Dining & High-Volume Operations Results-driven Culinary Leader with 12+ years of luxury 5-star experience across Egypt, KSA, and the UAE. Expert in Fine Dining, Italian, Mediterranean, and International cuisines, combining artistic flair with strong commercial acumen. Key Highlights: Operations: Successfully leads teams professionals, delivering 1,700+ daily covers with top-tier consistency and HACCP standards. Core Expertise: Menu engineering, recipe standardization, food cost control, and operational workflow design. Impact: Maximizes venue profitability and culinary excellence without compromising guest experience.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Private & Event Chef · Cairo, Egypt",
+    "skills": [
+      "Private Dining",
+      "Menu Curation",
+      "Plating & Food Design"
+    ],
+    "availability": "Available for Culinary Bookings & Collaborations",
+    "websiteUrl": "https://www.foodiesnchefs.com/chefs/cd68816c-69cb-4f8e-9724-5de241437c90",
+    "followersCount": 431,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "foodinf-chef-summay-tariq",
+    "name": "Summay Tariq",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Dubai / UAE Culinary Scene",
+    "title": "Home Chef & Recipe Creator",
+    "city": "Dubai / UAE",
+    "country": "United Arab Emirates",
+    "avatar": "https://static.wixstatic.com/media/77178c_bc8c0b0c44194feb83a4506f3f6db765~mv2.png/v1/fill/w_497,h_687,al_c/22222.png",
+    "avatarLocked": true,
+    "cuisines": [
+      "Middle Eastern",
+      "International"
+    ],
+    "experienceYears": 5,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Summay Tariq is a home chef & recipe creator based in Dubai / UAE, United Arab Emirates. Audience reach: 14.3K followers. Content languages: Hindi.",
+    "languages": [
+      "Hindi"
+    ],
+    "headline": "Home Chef & Recipe Creator in Dubai / UAE, United Arab Emirates · 14.3K Followers",
+    "skills": [
+      "Culinary Content Creation",
+      "Plating & Food Styling",
+      "Regional Cuisine"
+    ],
+    "awards": [
+      "Verified Culinary Roster #1093"
+    ],
+    "availability": "Active on Chefsbook Culinary Network",
+    "websiteUrl": "https://www.instagram.com/beuncommon_",
+    "followersCount": 14300,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefpin-chef-6a928ef41e4ce21299c3fbf1",
+    "name": "Imran s mansoori",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Ahmedabad Hospitality & Culinary Pool",
+    "title": "Restaurant Manager",
+    "city": "Ahmedabad",
+    "country": "India",
+    "avatar": "https://chefpin-public-media.syd1.cdn.digitaloceanspaces.com/profiles/legacy/554d7c004752bec6d9118134d8578628b0d91b437531161125c4abcbef51d234.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Punjabi"
+    ],
+    "experienceYears": 10,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Imran s mansoori is a Restaurant Manager based in Ahmedabad, India with 10+ years of culinary experience specializing in Punjabi.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Restaurant Manager · Ahmedabad, India",
+    "skills": [
+      "Punjabi"
+    ],
+    "availability": "Open for culinary roles & kitchen leadership",
+    "websiteUrl": "https://chefpin.com/chef/profile/6a928ef41e4ce21299c3fbf1",
+    "followersCount": 370,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefpin-chef-6a70d2f77f87b4491d99a163",
+    "name": "Tahjeem mansoori",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "New Delhi Hospitality & Culinary Pool",
+    "title": "Commis Chef",
+    "city": "New Delhi",
+    "country": "India",
+    "avatar": "https://chefpin-public-media.syd1.cdn.digitaloceanspaces.com/profiles/legacy/aa74f631f1577c9fab46111e188ebb92723afbcd78e11238a85a88513d8c11e3.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Indo-Chinese",
+      "Continental"
+    ],
+    "experienceYears": 4,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Tahjeem mansoori is a Commis Chef based in New Delhi, India with 4+ years of culinary experience specializing in Indo-Chinese, Continental.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Commis Chef · New Delhi, India",
+    "skills": [
+      "Indo-Chinese",
+      "Continental"
+    ],
+    "availability": "Open for culinary roles & kitchen leadership",
+    "websiteUrl": "https://chefpin.com/chef/profile/6a70d2f77f87b4491d99a163",
+    "followersCount": 256,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefpin-chef-6a60f09605207869ea58f7b8",
+    "name": "Mohd Tariq",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "New Delhi Hospitality & Culinary Pool",
+    "title": "Commis Chef",
+    "city": "New Delhi",
+    "country": "India",
+    "avatar": "https://chefpin-public-media.syd1.cdn.digitaloceanspaces.com/profiles/legacy/a9090aca7fc2b0f36395cf9927c17bdf4a65522f307dda21205e43ca79702e76.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Indian"
+    ],
+    "experienceYears": 4,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Mohd Tariq is a Commis Chef based in New Delhi, India with 4+ years of culinary experience specializing in Indian.",
+    "languages": [
+      "English"
+    ],
+    "headline": "Commis Chef · New Delhi, India",
+    "skills": [
+      "Indian"
+    ],
+    "availability": "Open for culinary roles & kitchen leadership",
+    "websiteUrl": "https://chefpin.com/chef/profile/6a60f09605207869ea58f7b8",
+    "followersCount": 256,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefsmastery-chef-9784",
+    "name": "Amer Abdelraouf Khairy Mohamed",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Executive Culinary Leadership",
+    "title": "Culinary Leader & Executive Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://chefsmastery.com/wp-content/uploads/2026/10/Amer-Abdelraouf-Khairy-Mohamed-e1791846428188.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Sous Chef & Professional Culinary Specialist Amer Abdelraouf Khairy Mohamed is a dedicated and experienced professional culinary specialist with a strong background in kitchen operations, high-volume resort dining, and hotel culinary management . Based in Luxor, Egypt, he brings extensive expertise in hot kitchen management, food safety standards, and team leadership . Professional Background & Culinary Experience Throughout his career, Amer has successfully advanced through various high-demand kitchen roles across prominent hotels, resorts, and cruise lines: Sous Chef: Travco Company (September 11, 2019 – Present). Demi Chef de Partie: Jolie Ville Luxor Hotel (December 21, 2012 – September ",
+    "languages": [
+      "English"
+    ],
+    "headline": "Culinary Leader · Cairo, Egypt",
+    "skills": [
+      "International"
+    ],
+    "availability": "Available for Executive Consulting & Culinary Mentorship",
+    "websiteUrl": "https://chefsmastery.com/chef-profile/amer-abdelraouf-khairy-mohamed/",
+    "followersCount": 744,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefsmastery-chef-9732",
+    "name": "Sanad Ahmed Houzen",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Executive Culinary Leadership",
+    "title": "Culinary Leader & Executive Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://chefsmastery.com/wp-content/uploads/2026/04/site_image.webp",
+    "avatarLocked": true,
+    "cuisines": [
+      "Italian",
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef & Culinary Operations Leader Executive Summary Sanad Ahmed Houzen is a results-driven Executive Chef and Culinary Operations Leader with over 20 years of progressive experience managing luxury culinary operations across hotels, resorts, Nile cruises, floating hotels, and large-scale hospitality environments . He specializes in executive kitchen management, pre-opening projects, menu engineering, food cost optimization, HACCP implementation, and culinary team leadership . His cuisine expertise spans Italian, Mediterranean, International, Fusion, and Contemporary styles . Key Leadership Experience Executive Chef at Arena Beach Resort & Spa (Pre-Opening, Hurghada, Egypt): Leading",
+    "languages": [
+      "English"
+    ],
+    "headline": "Culinary Leader · Cairo, Egypt",
+    "skills": [
+      "Italian",
+      "International"
+    ],
+    "availability": "Available for Executive Consulting & Culinary Mentorship",
+    "websiteUrl": "https://chefsmastery.com/chef-profile/sanad-ahmed-houzen-2/",
+    "followersCount": 744,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefsmastery-chef-9667",
+    "name": "Mohamed Sheba Elhamed Awad",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Executive Culinary Leadership",
+    "title": "Culinary Leader & Executive Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://chefsmastery.com/wp-content/uploads/2026/09/Mohamed-Sheba-Elhamed-Awad-e1790710488670.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Pastry & Baking",
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Pastry Chef / Director of Pastry Moharam Bek, Alexandria, Egypt | 01142059090 / 01006396005 | Pastrychefmoh7@gmail.com Professional Summary An accomplished Director of Pastry and Executive Pastry Chef with over 25 years of hands-on experience leading culinary operations in luxury hotel kitchens and industrial-scale production environments. Proven expertise in multi-unit management, high-end wedding and VIP event planning, budget execution, and rigorous quality control. Adept at mentoring multicultural teams, standardizing large-scale production, and integrating innovative confectionery techniques to elevate the guest experience. Core Competencies & Skills Culinary Mastery: French, ",
+    "languages": [
+      "English"
+    ],
+    "headline": "Culinary Leader · Cairo, Egypt",
+    "skills": [
+      "Pastry & Baking",
+      "International"
+    ],
+    "availability": "Available for Executive Consulting & Culinary Mentorship",
+    "websiteUrl": "https://chefsmastery.com/chef-profile/mohamed-sheba-elhamed-awad/",
+    "followersCount": 744,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefsmastery-chef-9583",
+    "name": "Tarek Abou El Makarem",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Global Kitchen Executive Culinary Leadership",
+    "title": "Culinary Leader & Executive Chef",
+    "city": "Global Kitchen",
+    "country": "International",
+    "avatar": "https://chefsmastery.com/wp-content/uploads/2026/06/Chef-Tarek-Abou-El-Makarem-e1780940026847.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Chef Chef Tarek Abou El Makarem is a highly accomplished Executive Chef with over two decades of leadership experience driving culinary excellence across premier hotels and resorts . With a foundational educational background dating back to 1982 , Chef Tarek has built a distinguished career centered around sophisticated menu design , strict food safety compliance , and optimized kitchen operations . Throughout his expansive career, Chef Tarek has successfully steered culinary teams and managed multi-faceted F&B operations for large-scale properties . His notable tenures include serving as Executive Chef at properties such as Fanar De Luna Hotel & Resort , Naama Blue Sharm Hotel , a",
+    "languages": [
+      "English"
+    ],
+    "headline": "Culinary Leader · Global Kitchen, International",
+    "skills": [
+      "International"
+    ],
+    "availability": "Available for Executive Consulting & Culinary Mentorship",
+    "websiteUrl": "https://chefsmastery.com/chef-profile/tarek-abou-el-makarem/",
+    "followersCount": 744,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
+  },
+  {
+    "id": "chefsmastery-chef-9580",
+    "name": "Sami Mouner Youssef Awad-allah",
+    "email": "",
+    "phone": "",
+    "currentWorkplace": "Cairo Executive Culinary Leadership",
+    "title": "Culinary Leader & Executive Chef",
+    "city": "Cairo",
+    "country": "Egypt",
+    "avatar": "https://chefsmastery.com/wp-content/uploads/2026/06/Sami-Mouner-Youssef-Awad-allah-e1780922497841.jpg",
+    "avatarLocked": true,
+    "cuisines": [
+      "Pastry & Baking",
+      "Middle Eastern",
+      "International"
+    ],
+    "experienceYears": 12,
+    "verified": true,
+    "emailVerified": false,
+    "profileCompleted": true,
+    "profileDetailsAdded": true,
+    "bio": "Executive Bakery Chef Sami Mouner Youssef Awad-allah is an accomplished and highly skilled Executive Bakery Chef with 28 years of extensive experience leading high-volume culinary operations across premier hotels and resorts in Egypt and Kuwait. Known for his advanced cooking acumen and deep expertise in pastry production, he possesses a proven track record of boosting culinary sales—including implementing highly popular new recipes that achieved a 20% increase in dessert sales during his tenure. Throughout his distinguished career, Sami has demonstrated master-level leadership in managing kitchen production, overseeing staff training, enforcing strict food safety and sanitation standards, a",
+    "languages": [
+      "English"
+    ],
+    "headline": "Culinary Leader · Cairo, Egypt",
+    "skills": [
+      "Pastry & Baking",
+      "Middle Eastern",
+      "International"
+    ],
+    "availability": "Available for Executive Consulting & Culinary Mentorship",
+    "websiteUrl": "https://chefsmastery.com/chef-profile/sami-mouner-youssef-awad-allah/",
+    "followersCount": 744,
+    "registeredAt": "2026-12-19T20:38:10.139Z",
+    "lastLoginAt": "2026-12-19T20:38:10.139Z"
   }
 ]
