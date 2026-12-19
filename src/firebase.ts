@@ -412,10 +412,32 @@ function safeMinString(
 
 let pendingChefProfileSave: Promise<void> = Promise.resolve();
 
-function withFirestoreTimeout<T>(promise: Promise<T>, ms = 6000): Promise<T> {
+class FirestoreTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Firestore request timed out after ${ms}ms`);
+    this.name = 'FirestoreTimeoutError';
+  }
+}
+
+function isTransientFirestoreError(err: unknown): boolean {
+  if (err instanceof FirestoreTimeoutError) return true;
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code).toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('timed out') ||
+    msg.includes('client is offline')
+  );
+}
+
+function withFirestoreTimeout<T>(promise: Promise<T>, ms = 15_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => {
-      reject(new Error(`Firestore request timed out after ${ms}ms`));
+      reject(new FirestoreTimeoutError(ms));
     }, ms);
     promise.then(
       (value) => {
@@ -438,6 +460,10 @@ export function saveChefProfileToFirestore(
   const run = async (): Promise<void> => {
     const user = auth.currentUser;
     if (!user || !user.emailVerified) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (networkPaused) {
+      await resumeFirestoreNetwork();
+    }
 
     const uid = user.uid;
     const publicRef = doc(db, 'chefsPublic', uid);
@@ -587,6 +613,10 @@ export function saveChefProfileToFirestore(
         );
       }
     } catch (err) {
+      if (isTransientFirestoreError(err)) {
+        console.warn(`[Firestore Sync] Deferred chefsPublic/${uid} write while reconnecting.`);
+        return;
+      }
       handleFirestoreError(err, OperationType.WRITE, `chefsPublic/${uid}`);
     }
 
@@ -618,6 +648,10 @@ export function saveChefProfileToFirestore(
         );
       }
     } catch (err) {
+      if (isTransientFirestoreError(err)) {
+        console.warn(`[Firestore Sync] Deferred chefsPrivate/${uid} write while reconnecting.`);
+        return;
+      }
       handleFirestoreError(err, OperationType.WRITE, `chefsPrivate/${uid}`);
     }
   };
