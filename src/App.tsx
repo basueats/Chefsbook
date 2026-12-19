@@ -1130,11 +1130,94 @@ export default function App() {
       }
     };
     const handleOnlineSync = () => syncAll();
-    const handlePopState = () => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as
+        | {
+            chefsbookNav?: boolean;
+            section?: NavSection;
+            selectedChefId?: string | null;
+            chatChefId?: string | null;
+            isAdminRoute?: boolean;
+          }
+        | null;
       const p = window.location.pathname.toLowerCase();
-      setIsAdminRoute(p === '/admin' || p.startsWith('/admin/'));
-      void refreshFeedFresh(false);
+      const qs = new URLSearchParams(window.location.search);
+
+      if (state && state.chefsbookNav) {
+        const nextAdmin = Boolean(state.isAdminRoute);
+        setIsAdminRoute(nextAdmin);
+        if (!nextAdmin && state.section) {
+          setActiveSection(state.section);
+        }
+        setSelectedChefId(state.selectedChefId ?? null);
+        setChatChefId(state.chatChefId ?? null);
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        if (state.section === 'feed' && !nextAdmin) {
+          void refreshFeedFresh(false);
+        }
+        return;
+      }
+
+      const nextAdmin = p === '/admin' || p.startsWith('/admin/');
+      setIsAdminRoute(nextAdmin);
+      if (!nextAdmin) {
+        const rawSec = qs.get('section');
+        const targetId = qs.get('targetId') || null;
+        const allowed: NavSection[] = [
+          'feed',
+          'reels',
+          'media',
+          'recipes',
+          'books',
+          'jobs',
+          'chefs',
+          'messages',
+          'admin',
+        ];
+        const nextSec: NavSection =
+          rawSec && (allowed as string[]).includes(rawSec) ? (rawSec as NavSection) : 'feed';
+        setActiveSection(nextSec);
+        setSelectedChefId(nextSec === 'chefs' ? targetId : null);
+        setChatChefId(nextSec === 'messages' ? targetId : null);
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        if (nextSec === 'feed') {
+          void refreshFeedFresh(false);
+        }
+      }
     };
+
+    // Seed initial history entry so pressing Back after navigating returns inside the app cleanly
+    if (typeof window !== 'undefined' && !window.history.state?.chefsbookNav) {
+      const p = window.location.pathname.toLowerCase();
+      const qs = new URLSearchParams(window.location.search);
+      const rawSec = qs.get('section');
+      const targetId = qs.get('targetId') || null;
+      const allowed: NavSection[] = [
+        'feed',
+        'reels',
+        'media',
+        'recipes',
+        'books',
+        'jobs',
+        'chefs',
+        'messages',
+        'admin',
+      ];
+      const initSec: NavSection =
+        rawSec && (allowed as string[]).includes(rawSec) ? (rawSec as NavSection) : 'feed';
+      const initAdmin = p === '/admin' || p.startsWith('/admin/');
+      window.history.replaceState(
+        {
+          chefsbookNav: true,
+          section: initAdmin ? 'admin' : initSec,
+          selectedChefId: initSec === 'chefs' ? targetId : null,
+          chatChefId: initSec === 'messages' ? targetId : null,
+          isAdminRoute: initAdmin,
+        },
+        '',
+        window.location.pathname + window.location.search
+      );
+    }
 
     document.addEventListener('visibilitychange', handleResumeSync);
     window.addEventListener('focus', handleResumeSync);
@@ -2443,17 +2526,76 @@ export default function App() {
     [setUserPosts]
   );
 
-  const navigateAdminRoute = useCallback((open: boolean) => {
-    const targetPath = open ? '/admin' : '/';
-    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
-      window.history.pushState({}, '', targetPath);
-    }
-    setIsAdminRoute(open);
-    if (!open) {
-      setActiveSection('feed');
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const pushNavHistory = useCallback(
+    (next: {
+      section: NavSection;
+      selectedChefId?: string | null;
+      chatChefId?: string | null;
+      isAdminRoute?: boolean;
+    }) => {
+      if (typeof window === 'undefined') return;
+      const admin = Boolean(next.isAdminRoute);
+      const chefId = next.selectedChefId ?? null;
+      const msgId = next.chatChefId ?? null;
+      let targetUrl = '/';
+      if (admin) {
+        targetUrl = '/admin';
+      } else if (next.section === 'chefs' && chefId) {
+        targetUrl = `/?section=chefs&targetId=${encodeURIComponent(chefId)}`;
+      } else if (next.section === 'messages' && msgId) {
+        targetUrl = `/?section=messages&targetId=${encodeURIComponent(msgId)}`;
+      } else if (next.section !== 'feed') {
+        targetUrl = `/?section=${encodeURIComponent(next.section)}`;
+      }
+
+      const prevState = window.history.state as
+        | {
+            chefsbookNav?: boolean;
+            section?: NavSection;
+            selectedChefId?: string | null;
+            chatChefId?: string | null;
+            isAdminRoute?: boolean;
+          }
+        | null;
+      const isSame =
+        prevState?.chefsbookNav &&
+        prevState.section === next.section &&
+        (prevState.selectedChefId ?? null) === chefId &&
+        (prevState.chatChefId ?? null) === msgId &&
+        Boolean(prevState.isAdminRoute) === admin;
+      if (isSame) return;
+
+      window.history.pushState(
+        {
+          chefsbookNav: true,
+          section: next.section,
+          selectedChefId: chefId,
+          chatChefId: msgId,
+          isAdminRoute: admin,
+        },
+        '',
+        targetUrl
+      );
+    },
+    []
+  );
+
+  const navigateAdminRoute = useCallback(
+    (open: boolean) => {
+      pushNavHistory({
+        section: open ? 'admin' : 'feed',
+        selectedChefId: null,
+        chatChefId: null,
+        isAdminRoute: open,
+      });
+      setIsAdminRoute(open);
+      if (!open) {
+        setActiveSection('feed');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [pushNavHistory]
+  );
 
   const mutateExternalFeeds = useCallback(
     (transform: (list: CommunityPost[]) => CommunityPost[]) => {
@@ -2693,15 +2835,23 @@ export default function App() {
     communityFeedPosts.length > 0 ? communityFeedPosts : INITIAL_FALLBACK_PAGE.posts;
 
   const handleNavigate = (section: NavSection) => {
-    setSelectedChefId(null);
     if (section === 'admin') {
+      setSelectedChefId(null);
       navigateAdminRoute(true);
       return;
     }
+    pushNavHistory({
+      section,
+      selectedChefId: null,
+      chatChefId: section === 'messages' ? chatChefId : null,
+      isAdminRoute: false,
+    });
+    setSelectedChefId(null);
     if (isAdminRoute) {
-      navigateAdminRoute(false);
+      setIsAdminRoute(false);
     }
     setActiveSection(section);
+    window.scrollTo({ top: 0, behavior: 'auto' });
     if (section === 'feed') {
       void refreshFeedFresh(true);
     }
@@ -2728,12 +2878,24 @@ export default function App() {
 
   const handleSelectChefProfile = (chef: Chef | null) => {
     if (!chef) {
+      pushNavHistory({
+        section: 'chefs',
+        selectedChefId: null,
+        chatChefId: null,
+        isAdminRoute: false,
+      });
       setSelectedChefId(null);
       return;
     }
     if (!chefs.some((c) => c.id === chef.id)) {
       setChefs((prev) => [chef, ...prev]);
     }
+    pushNavHistory({
+      section: 'chefs',
+      selectedChefId: chef.id,
+      chatChefId: null,
+      isAdminRoute: false,
+    });
     setSelectedChefId(chef.id);
     setActiveSection('chefs');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2743,6 +2905,12 @@ export default function App() {
     if (!chefs.some((c) => c.id === chef.id)) {
       setChefs((prev) => [chef, ...prev]);
     }
+    pushNavHistory({
+      section: 'messages',
+      selectedChefId: null,
+      chatChefId: chef.id,
+      isAdminRoute: false,
+    });
     setChatChefId(chef.id);
     setSelectedChefId(null);
     setActiveSection('messages');

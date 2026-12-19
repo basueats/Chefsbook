@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import net from 'net';
@@ -905,10 +906,26 @@ export function createApiApp(): express.Express {
     if (now - cachedVersionCheckMs < 3000) return cachedVersionToken;
     cachedVersionCheckMs = now;
     try {
+      const deployId = (
+        process.env.VERCEL_DEPLOYMENT_ID ||
+        process.env.VERCEL_GIT_COMMIT_SHA ||
+        process.env.RENDER_GIT_COMMIT ||
+        ''
+      ).trim();
       const distIndex = path.resolve(process.cwd(), 'dist', 'index.html');
       if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndex)) {
-        const stat = fs.statSync(distIndex);
-        cachedVersionToken = `prod-${Math.floor(stat.mtimeMs)}-${stat.size}`;
+        const htmlHash = crypto
+          .createHash('sha256')
+          .update(fs.readFileSync(distIndex))
+          .digest('hex')
+          .slice(0, 12);
+        cachedVersionToken = deployId
+          ? `prod-${deployId.slice(0, 12)}-${htmlHash}`
+          : `prod-${htmlHash}`;
+        return cachedVersionToken;
+      }
+      if (deployId) {
+        cachedVersionToken = `prod-${deployId.slice(0, 12)}`;
         return cachedVersionToken;
       }
       const keyFiles = [
