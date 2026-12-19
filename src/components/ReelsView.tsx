@@ -171,7 +171,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       if (vid && vid.readyState < 2) {
         setVideoErrorIds((prev) => ({ ...prev, [activeReelId]: true }));
       }
-    }, 7_000);
+    }, 4_500);
     return () => window.clearTimeout(stallTimer);
   }, [bufferingId, activeReelId, isPaused]);
 
@@ -531,8 +531,17 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
               className="w-full h-full snap-start snap-always flex items-center justify-center px-0 sm:px-4 sm:py-3"
             >
               <div className="relative w-full h-full sm:max-w-[430px] sm:max-h-[820px] sm:rounded-2xl overflow-hidden bg-black sm:border sm:border-white/10 shadow-2xl select-none">
+                {/* Instant poster background so active/next reels show immediately without black flash */}
+                {(reel.image || reel.authorAvatar) && (
+                  <ResilientImage
+                    src={reel.image || reel.authorAvatar}
+                    alt={reel.title}
+                    eager={isActive || isNext}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
                 {/* Video Layer — single active decoder + gentle metadata preload only after active reel is ready */}
-                {reel.video && shouldMountVideo ? (
+                {reel.video && shouldMountVideo && (
                   <video
                     ref={(el) => {
                       videoRefs.current[reel.id] = el;
@@ -583,13 +592,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                     onEnded={() => handleVideoEnded(reel, idx)}
                     onClick={() => handleTogglePlayOrUnmute(reel.id)}
                     onDoubleClick={() => handleDoubleTapLike(reel)}
-                    className="w-full h-full object-cover cursor-pointer"
-                  />
-                ) : (
-                  <ResilientImage
-                    src={reel.image || reel.authorAvatar}
-                    alt={reel.title}
-                    className="w-full h-full object-cover"
+                    className="relative w-full h-full object-cover cursor-pointer"
                   />
                 )}
 

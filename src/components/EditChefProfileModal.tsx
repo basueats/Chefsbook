@@ -343,6 +343,7 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
     try {
       const res = await fetch('/api/chefs/me/profile', {
         method: 'PATCH',
+        signal: AbortSignal.timeout(12_000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,

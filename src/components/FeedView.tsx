@@ -1089,10 +1089,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                 {(
                   [
+                    { id: 'new', label: 'New', icon: Clock },
+                    { id: 'top', label: 'Trending', icon: Flame },
                     { id: 'algorithm', label: 'For You', icon: Sparkles },
                     { id: 'friends', label: 'Friends', icon: Users },
-                    { id: 'new', label: 'Newest', icon: Clock },
-                    { id: 'top', label: 'Trending', icon: Flame },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;

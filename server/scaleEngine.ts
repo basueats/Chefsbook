@@ -495,7 +495,15 @@ export function computeAlgorithmScore(
 // Build 700+ 100% REAL embedded posts (ZERO fake chefs, ZERO AI generated posts, ZERO repeated images):
 // Combines real Chefsbook member posts, live social posts (Mastodon, Reddit, Culinary Wire, LinkedIn, IG, FB),
 // real cooking videos, real original photographs, real Allrecipes dishes, and real Chefest culinary books.
+let cachedLivePosts: CommunityPost[] | null = null;
+let cachedLivePostsExpiresAt = 0;
+const LIVE_POSTS_CACHE_TTL_MS = 10_000;
+
 function buildLiveRealFeedPosts(): CommunityPost[] {
+  const now = Date.now();
+  if (cachedLivePosts && cachedLivePostsExpiresAt > now) {
+    return cachedLivePosts;
+  }
   const ext = getExternalFeeds();
   const social = (ext.social || []).map((p) => ({
     ...p,
@@ -565,7 +573,10 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
   }
 
   const userFirst = feedMutations.userPosts.map((p) => ({ ...p, isUserPost: true }));
-  return [...userFirst, ...embeddedStream].map(applySavedInteractions);
+  const merged = [...userFirst, ...embeddedStream].map(applySavedInteractions);
+  cachedLivePosts = merged;
+  cachedLivePostsExpiresAt = now + LIVE_POSTS_CACHE_TTL_MS;
+  return merged;
 }
 
 // Tiny deterministic per-session hash noise in [0, 1) for tie-breaking within the SAME recency band
@@ -1256,6 +1267,8 @@ const READ_CACHE_TTL_MS = 4000;
 
 export function invalidateReadCache() {
   readMicroCache.clear();
+  cachedLivePosts = null;
+  cachedLivePostsExpiresAt = 0;
 }
 
 export function sendCompressedJson(

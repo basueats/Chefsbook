@@ -17,7 +17,7 @@ const SUPRITAM_BASE = {
   authorRole: 'Sous chef',
   authorWorkplace: 'Sheraton grand',
   authorExperienceYears: 15,
-  authorAvatar: '/api/chefs/avatar/avatar-chef-g-58xwPruTgcSGbpLOcNnpMahC-495cb60bbaaa.jpg',
+  authorAvatar: '',
   city: 'Dubai, United Arab Emirates',
   category: 'Photo' as const,
   sourceLabel: 'Supritam Basu Gallery',

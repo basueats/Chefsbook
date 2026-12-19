@@ -217,7 +217,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
   const [sourceMode, setSourceMode] = useState<'recent' | 'chefs' | 'instagram'>('recent');
   const [topicFilter, setTopicFilter] = useState<string>('All');
   const [search, setSearch] = useState('');
-  const [visibleCount, setVisibleCount] = useState(24);
+  const [visibleCount, setVisibleCount] = useState(12);
   const [selectedIgHandle, setSelectedIgHandle] = useState<string>('all');
   const [embedReloadKey, setEmbedReloadKey] = useState(0);
 
@@ -579,7 +579,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
                 {/* Quick Video Queue Selector */}
                 {featuredVideos.length > 1 && (
                   <div className="flex items-center gap-2 overflow-x-auto pt-2 border-t border-slate-100">
-                    {featuredVideos.slice(0, 6).map((vid, idx) => (
+                    {featuredVideos.slice(0, 4).map((vid, idx) => (
                       <button
                         key={vid.id}
                         type="button"
@@ -911,7 +911,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             type="button"
             onClick={() => {
               setSourceMode('recent');
-              setVisibleCount(24);
+              setVisibleCount(12);
             }}
             className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'recent' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
@@ -923,7 +923,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
             type="button"
             onClick={() => {
               setSourceMode('chefs');
-              setVisibleCount(24);
+              setVisibleCount(12);
             }}
             className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
               sourceMode === 'chefs' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
@@ -950,7 +950,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
-                setVisibleCount(24);
+                setVisibleCount(12);
               }}
               placeholder="Search dish, plating style, chef, or tag..."
               className="w-full pl-10 pr-4 py-2 text-sm border border-slate-300 rounded-lg bg-white"
@@ -994,7 +994,7 @@ export const MediaGalleryView: React.FC<MediaGalleryViewProps> = ({
               type="button"
               onClick={() => {
                 setTopicFilter(tab);
-                setVisibleCount(24);
+                setVisibleCount(12);
               }}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap cursor-pointer transition-colors ${
                 topicFilter === tab

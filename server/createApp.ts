@@ -2652,7 +2652,7 @@ export function createApiApp(): express.Express {
   });
 
   // External Content Feeds: Live 14-Source Social Feeds (LinkedIn/IG/FB/Reddit), Instagram Chef Reels, 250+ Chef Videos, 150+ Photos, 150 Allrecipes Recipes, 146 Chefest Books
-  app.get('/api/feeds/external', async (_req, res) => {
+  app.get('/api/feeds/external', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     const current = getExternalFeeds();
@@ -2665,8 +2665,11 @@ export function createApiApp(): express.Express {
     const reelsLastMs = current.meta?.reels?.lastSyncedAt
       ? Date.parse(current.meta.reels.lastSyncedAt)
       : 0;
-    if ((current.reels?.length || 0) < 6 || !Number.isFinite(reelsLastMs) || Date.now() - reelsLastMs > 5 * 60 * 1000) {
-      pending.push(syncReelsFeed());
+    if ((current.reels?.length || 0) < 6) {
+      pending.push(syncReelsFeed({ quickBatch: true }));
+    } else if (!Number.isFinite(reelsLastMs) || Date.now() - reelsLastMs > 5 * 60 * 1000) {
+      // Refresh reels in the background so feed/app boot never stalls waiting on external CDNs
+      void syncReelsFeed().catch(() => {});
     }
     if (pending.length > 0) {
       await Promise.allSettled(pending);
@@ -2676,12 +2679,12 @@ export function createApiApp(): express.Express {
     const randomizedReels =
       latestReels.length > 1
         ? getFreshReelsStream({
-            limit: Math.min(40, latestReels.length),
+            limit: Math.min(28, latestReels.length),
             seed: (Math.floor(Math.random() * 1_900_000_000) + 1) ^ (Date.now() & 0x7fffffff),
             forceBackgroundRefresh: false,
           }).reels
         : latestReels;
-    res.json({
+    sendCompressedJson(req, res, {
       ...latest,
       reels: randomizedReels,
     });

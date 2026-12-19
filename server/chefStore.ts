@@ -218,13 +218,13 @@ function pickBestAvatar(
   }
   for (const c of candidates) {
     const clean = typeof c === 'string' ? c.trim() : '';
-    if (clean && !/wikimedia\.org/i.test(clean)) {
+    if (clean && !isMissingLocalChefAvatar(clean) && !/wikimedia\.org/i.test(clean)) {
       return { avatar: clean, avatarLocked: false };
     }
   }
   for (const c of candidates) {
     const clean = typeof c === 'string' ? c.trim() : '';
-    if (clean) {
+    if (clean && !isMissingLocalChefAvatar(clean)) {
       return { avatar: clean, avatarLocked: false };
     }
   }
@@ -1175,8 +1175,8 @@ export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): strin
     compact
   );
   if (!match) return dataUrl;
-  // Keep compact portraits inline in JSON & Firestore so they NEVER disappear across container restarts or preview/prod switches
-  if (compact.length <= 255_000) {
+  // Keep portraits up to 500KB inline in JSON & Firestore so they NEVER disappear across container restarts or preview/prod switches
+  if (compact.length <= 500_000) {
     return compact;
   }
   const rawSubtype = match[1].toLowerCase();

@@ -412,6 +412,24 @@ function safeMinString(
 
 let pendingChefProfileSave: Promise<void> = Promise.resolve();
 
+function withFirestoreTimeout<T>(promise: Promise<T>, ms = 6000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`Firestore request timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 // Permanently persist the signed-in Google chef's profile in Cloud Firestore so backend restarts/redeploys NEVER wipe chef profiles.
 export function saveChefProfileToFirestore(
   chef: Chef,
@@ -476,7 +494,7 @@ export function saveChefProfileToFirestore(
         : '';
 
     try {
-      const existingPub = await getDoc(publicRef);
+      const existingPub = await withFirestoreTimeout(getDoc(publicRef));
       if (existingPub.exists()) {
         const existingData = existingPub.data() as Record<string, unknown>;
         const existingAvatar = typeof existingData.avatar === 'string' ? existingData.avatar : '';
@@ -508,88 +526,96 @@ export function saveChefProfileToFirestore(
           (Boolean(chef.avatarLocked) && !candidateAvatar.startsWith('/api/chefs/avatar/')) ||
           existingLocked;
 
-        await updateDoc(publicRef, {
-          isPublic: true,
-          name: safeName,
-          title: safeTitle,
-          currentWorkplace: safeWorkplace,
-          city: safeCity,
-          country: safeCountry,
-          avatar: candidateAvatar,
-          avatarLocked: safeLocked,
-          cuisines: safeCuisines,
-          experienceYears: safeExp,
-          bio: safeBio,
-          languages: safeLanguages,
-          headline: safeHeadline,
-          certifications: safeCertifications,
-          learning: safeLearning,
-          skills: safeSkills,
-          awards: safeAwards,
-          availability: safeAvailability,
-          websiteUrl: safeWebsiteUrl,
-          introVideoUrl: safeIntroVideoUrl,
-          introVideoDurationSec: safeIntroVideoDurationSec,
-          introVideoTitle: safeIntroVideoTitle,
-          updatedAt: serverTimestamp(),
-        });
+        await withFirestoreTimeout(
+          updateDoc(publicRef, {
+            isPublic: true,
+            name: safeName,
+            title: safeTitle,
+            currentWorkplace: safeWorkplace,
+            city: safeCity,
+            country: safeCountry,
+            avatar: candidateAvatar,
+            avatarLocked: safeLocked,
+            cuisines: safeCuisines,
+            experienceYears: safeExp,
+            bio: safeBio,
+            languages: safeLanguages,
+            headline: safeHeadline,
+            certifications: safeCertifications,
+            learning: safeLearning,
+            skills: safeSkills,
+            awards: safeAwards,
+            availability: safeAvailability,
+            websiteUrl: safeWebsiteUrl,
+            introVideoUrl: safeIntroVideoUrl,
+            introVideoDurationSec: safeIntroVideoDurationSec,
+            introVideoTitle: safeIntroVideoTitle,
+            updatedAt: serverTimestamp(),
+          })
+        );
       } else {
         const safeLocked = Boolean(chef.avatarLocked) || isCustomUploadedUrl(candidateAvatar);
-        await setDoc(publicRef, {
-          uid,
-          isPublic: true,
-          name: safeName,
-          title: safeTitle,
-          currentWorkplace: safeWorkplace,
-          city: safeCity,
-          country: safeCountry,
-          avatar: candidateAvatar,
-          avatarLocked: safeLocked,
-          cuisines: safeCuisines,
-          experienceYears: safeExp,
-          verified: false,
-          bio: safeBio,
-          languages: safeLanguages,
-          headline: safeHeadline,
-          certifications: safeCertifications,
-          learning: safeLearning,
-          skills: safeSkills,
-          awards: safeAwards,
-          availability: safeAvailability,
-          websiteUrl: safeWebsiteUrl,
-          introVideoUrl: safeIntroVideoUrl,
-          introVideoDurationSec: safeIntroVideoDurationSec,
-          introVideoTitle: safeIntroVideoTitle,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await withFirestoreTimeout(
+          setDoc(publicRef, {
+            uid,
+            isPublic: true,
+            name: safeName,
+            title: safeTitle,
+            currentWorkplace: safeWorkplace,
+            city: safeCity,
+            country: safeCountry,
+            avatar: candidateAvatar,
+            avatarLocked: safeLocked,
+            cuisines: safeCuisines,
+            experienceYears: safeExp,
+            verified: false,
+            bio: safeBio,
+            languages: safeLanguages,
+            headline: safeHeadline,
+            certifications: safeCertifications,
+            learning: safeLearning,
+            skills: safeSkills,
+            awards: safeAwards,
+            availability: safeAvailability,
+            websiteUrl: safeWebsiteUrl,
+            introVideoUrl: safeIntroVideoUrl,
+            introVideoDurationSec: safeIntroVideoDurationSec,
+            introVideoTitle: safeIntroVideoTitle,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `chefsPublic/${uid}`);
     }
 
     try {
-      const existingPriv = await getDoc(privateRef);
+      const existingPriv = await withFirestoreTimeout(getDoc(privateRef));
       const safePhone = typeof chef.phone === 'string' ? chef.phone.trim().slice(0, 30) : '';
       if (existingPriv.exists()) {
-        await updateDoc(privateRef, {
-          phone: safePhone,
-          rememberDays: 30,
-          updatedAt: serverTimestamp(),
-          lastLoginAt: serverTimestamp(),
-        });
+        await withFirestoreTimeout(
+          updateDoc(privateRef, {
+            phone: safePhone,
+            rememberDays: 30,
+            updatedAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp(),
+          })
+        );
       } else if (user.email) {
-        await setDoc(privateRef, {
-          uid,
-          email: user.email.trim().toLowerCase().slice(0, 160),
-          phone: safePhone,
-          authProvider: 'google',
-          emailVerified: true,
-          rememberDays: 30,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          lastLoginAt: serverTimestamp(),
-        });
+        await withFirestoreTimeout(
+          setDoc(privateRef, {
+            uid,
+            email: user.email.trim().toLowerCase().slice(0, 160),
+            phone: safePhone,
+            authProvider: 'google',
+            emailVerified: true,
+            rememberDays: 30,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp(),
+          })
+        );
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `chefsPrivate/${uid}`);

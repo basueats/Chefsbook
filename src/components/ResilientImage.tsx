@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { UtensilsCrossed } from 'lucide-react';
 import { upgradeImageUrlToHd } from '../utils/hdImageUrl';
-import { enhanceImageUrlToHd } from '../utils/imageUpload';
 
 interface ResilientImageProps {
   src: string;
   alt: string;
   className?: string;
   fallbackLabel?: string;
+  eager?: boolean;
 }
 
 function getInitials(label: string): string {
@@ -26,42 +26,20 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
   alt,
   className = '',
   fallbackLabel,
+  eager = false,
 }) => {
   const cleanSrc = typeof src === 'string' ? src.trim() : '';
   const hdUrlSrc = useMemo(() => upgradeImageUrlToHd(cleanSrc), [cleanSrc]);
 
   const [failed, setFailed] = useState(false);
   const [fallbackToOriginal, setFallbackToOriginal] = useState(false);
-  const [enhancedSrc, setEnhancedSrc] = useState<string | null>(null);
 
   useEffect(() => {
     setFailed(false);
     setFallbackToOriginal(false);
-    setEnhancedSrc(null);
   }, [cleanSrc, hdUrlSrc]);
 
-  const activeBaseSrc = fallbackToOriginal ? cleanSrc : hdUrlSrc;
-  const displaySrc = enhancedSrc || activeBaseSrc;
-
-  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
-    const img = e.currentTarget;
-    if (enhancedSrc) return;
-    const nw = img.naturalWidth || 0;
-    const nh = img.naturalHeight || 0;
-    const maxEdge = Math.max(nw, nh);
-
-    if (maxEdge > 0 && maxEdge < 720 && activeBaseSrc && !/\.svg(?:\?|$)/i.test(activeBaseSrc)) {
-      const isPortrait = /\b(rounded-full|object-top)\b/.test(className);
-      void enhanceImageUrlToHd(activeBaseSrc, {
-        minLongEdge: 960,
-        isPortrait,
-      }).then((hdDataUrl) => {
-        if (hdDataUrl && hdDataUrl !== activeBaseSrc && hdDataUrl.startsWith('data:image/')) {
-          setEnhancedSrc(hdDataUrl);
-        }
-      });
-    }
-  };
+  const displaySrc = fallbackToOriginal ? cleanSrc : hdUrlSrc;
 
   const handleError = () => {
     if (!fallbackToOriginal && hdUrlSrc !== cleanSrc && cleanSrc) {
@@ -105,8 +83,9 @@ export const ResilientImage: React.FC<ResilientImageProps> = ({
     <img
       src={displaySrc}
       alt={alt}
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
       referrerPolicy="no-referrer"
-      onLoad={handleLoad}
       onError={handleError}
       className={className}
     />

@@ -265,7 +265,21 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
       (Boolean(currentChef.email) &&
         Boolean(selectedChef.email) &&
         selectedChef.email.toLowerCase() === currentChef.email.toLowerCase());
-    const displayedChef = isOwnProfile ? { ...selectedChef, ...currentChef } : selectedChef;
+    const pickLiveAvatar = (primary?: string, secondary?: string) => {
+      const isBad = (s?: string) => !s || s.startsWith('/api/chefs/avatar/');
+      if (!isBad(primary) && primary!.startsWith('data:image/')) return primary!;
+      if (!isBad(secondary) && secondary!.startsWith('data:image/')) return secondary!;
+      if (!isBad(primary)) return primary!;
+      if (!isBad(secondary)) return secondary!;
+      return '';
+    };
+    const displayedChef = isOwnProfile
+      ? {
+          ...selectedChef,
+          ...currentChef,
+          avatar: pickLiveAvatar(currentChef.avatar, selectedChef.avatar),
+        }
+      : selectedChef;
     const isFollowingThisChef = followingIds.includes(displayedChef.id);
     const chefPosts = posts.filter(
       (p) =>

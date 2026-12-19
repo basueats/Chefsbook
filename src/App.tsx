@@ -104,7 +104,7 @@ const INITIAL_FALLBACK_PAGE = queryFallbackCommunityFeed({
   limit: 25,
   category: 'All',
   communityId: 'all',
-  sort: 'algorithm',
+  sort: 'new',
   q: '',
 });
 
@@ -149,8 +149,20 @@ export default function App() {
   authTokenRef.current = authToken;
   const [currentChef, setCurrentChef] = useState<Chef | null>(null);
   const [restoringSession, setRestoringSession] = useState<boolean>(true);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminEmail, setAdminEmail] = useState<string | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem('chefsbook_admin_token');
+    } catch {
+      return null;
+    }
+  });
+  const [adminEmail, setAdminEmail] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem('chefsbook_admin_email');
+    } catch {
+      return null;
+    }
+  });
   const [followingIds, setFollowingIds] = useState<string[]>([]);
   const followingIdsRef = useRef<string[]>([]);
   followingIdsRef.current = followingIds;
@@ -344,7 +356,7 @@ export default function App() {
   const [feedFilter, setFeedFilter] = useState<FeedFilterState>({
     category: 'All',
     communityId: 'all',
-    sort: 'algorithm',
+    sort: 'new',
     q: '',
   });
   const feedFilterRef = useRef<FeedFilterState>(feedFilter);
@@ -850,12 +862,14 @@ export default function App() {
       feedSessionSeedRef.current = now;
       setIsRefreshingFeed(true);
       try {
-        await fetchExternalFeedsCache();
-        await fetchCommunityFeedPage(1, feedFilterRef.current, false, {
-          refresh: true,
-          seedOverride: now,
-          excludeSeen: true,
-        });
+        await Promise.allSettled([
+          fetchCommunityFeedPage(1, feedFilterRef.current, false, {
+            refresh: true,
+            seedOverride: now,
+            excludeSeen: true,
+          }),
+          fetchExternalFeedsCache(),
+        ]);
       } finally {
         setIsRefreshingFeed(false);
       }
@@ -882,13 +896,22 @@ export default function App() {
         const data = (await res.json()) as ChefsPageResponse;
         if (Array.isArray(data.chefs)) {
           const activeSelf = currentChefRef.current;
+          const selfHasValidAvatar = Boolean(
+            activeSelf?.avatar && !activeSelf.avatar.startsWith('/api/chefs/avatar/')
+          );
           const patchedChefs =
-            activeSelf && activeSelf.avatar && activeSelf.avatar.startsWith('data:image/')
-              ? data.chefs.map((c) =>
-                  c.id === activeSelf.id
-                    ? { ...c, avatar: activeSelf.avatar, avatarLocked: true }
-                    : c
-                )
+            activeSelf && selfHasValidAvatar
+              ? data.chefs.map((c) => {
+                  if (c.id !== activeSelf.id) return c;
+                  const cHasInline = Boolean(c.avatar && c.avatar.startsWith('data:image/'));
+                  const selfHasInline = activeSelf.avatar.startsWith('data:image/');
+                  const keepSelfAvatar =
+                    selfHasInline ||
+                    (!cHasInline && (!c.avatar || c.avatar.startsWith('/api/chefs/avatar/')));
+                  return keepSelfAvatar
+                    ? { ...c, avatar: activeSelf.avatar, avatarLocked: Boolean(activeSelf.avatarLocked || selfHasInline) }
+                    : c;
+                })
               : data.chefs;
           setChefs(patchedChefs);
           setTotalChefsCount(data.total);
@@ -909,15 +932,48 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    setSelectedChefDetail(null);
-    setSelectedChefProfilePosts([]);
+    setSelectedChefDetail((prev) => (prev && prev.id === selectedChefId ? prev : null));
+    setSelectedChefProfilePosts((prev) =>
+      prev.length > 0 && prev[0].authorId === selectedChefId ? prev : []
+    );
     fetch(`/api/chefs/${encodeURIComponent(selectedChefId)}/profile`, {
       headers: { Authorization: `Bearer ${authToken}` },
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { chef?: Chef | null; posts?: CommunityPost[] } | null) => {
         if (cancelled || !data) return;
-        if (data.chef) setSelectedChefDetail(data.chef);
+        if (data.chef) {
+          const incomingChef = data.chef;
+          setSelectedChefDetail((prev) => {
+            const self = currentChefRef.current;
+            const prevSame = prev && prev.id === incomingChef.id ? prev : null;
+            const isSelf = self && self.id === incomingChef.id;
+            const incomingBad =
+              !incomingChef.avatar || incomingChef.avatar.startsWith('/api/chefs/avatar/');
+            const incomingInline = Boolean(
+              incomingChef.avatar && incomingChef.avatar.startsWith('data:image/')
+            );
+            const fallbackCandidate =
+              (isSelf && self?.avatar && !self.avatar.startsWith('/api/chefs/avatar/')
+                ? self.avatar
+                : '') ||
+              (prevSame?.avatar && !prevSame.avatar.startsWith('/api/chefs/avatar/')
+                ? prevSame.avatar
+                : '');
+            const useFallback =
+              Boolean(fallbackCandidate) &&
+              (incomingBad || (!incomingInline && fallbackCandidate.startsWith('data:image/')));
+            return useFallback
+              ? {
+                  ...incomingChef,
+                  avatar: fallbackCandidate,
+                  avatarLocked: Boolean(
+                    incomingChef.avatarLocked || fallbackCandidate.startsWith('data:image/')
+                  ),
+                }
+              : incomingChef;
+          });
+        }
         if (Array.isArray(data.posts)) setSelectedChefProfilePosts(data.posts);
       })
       .catch(() => {});
@@ -968,6 +1024,12 @@ export default function App() {
           setAdminToken(null);
           setAdminEmail(null);
           setAdminChefs([]);
+          try {
+            window.sessionStorage.removeItem('chefsbook_admin_token');
+            window.sessionStorage.removeItem('chefsbook_admin_email');
+          } catch {
+            // ignore storage errors
+          }
         }
       } finally {
         setAdminLoading(false);
@@ -1063,7 +1125,7 @@ export default function App() {
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastFeedRefreshRef.current > 45_000) {
+      if (Date.now() - lastFeedRefreshRef.current > 15_000) {
         void refreshFeedFresh(false);
       }
     };
@@ -1207,7 +1269,7 @@ export default function App() {
         const excludeList = Array.from(excludeSet);
         const qs = new URLSearchParams({
           seed: String(freshSeed),
-          limit: '30',
+          limit: opts?.appendOnly ? '24' : '16',
           t: `${Date.now()}-${Math.floor(Math.random() * 100000)}`,
         });
         if (excludeList.length > 0) {
@@ -2330,6 +2392,12 @@ export default function App() {
   const handleAdminAuthenticated = (payload: { token: string; adminEmail: string }) => {
     setAdminToken(payload.token);
     setAdminEmail(payload.adminEmail);
+    try {
+      window.sessionStorage.setItem('chefsbook_admin_token', payload.token);
+      window.sessionStorage.setItem('chefsbook_admin_email', payload.adminEmail);
+    } catch {
+      // ignore storage errors
+    }
     fetchAdminDatabase({ tokenOverride: payload.token, page: 1, q: '', scope: 'registered' });
   };
 
@@ -2337,6 +2405,12 @@ export default function App() {
     setAdminToken(null);
     setAdminEmail(null);
     setAdminChefs([]);
+    try {
+      window.sessionStorage.removeItem('chefsbook_admin_token');
+      window.sessionStorage.removeItem('chefsbook_admin_email');
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const handleViewPost = useCallback(
@@ -3544,7 +3618,7 @@ export default function App() {
                 setTotalChefsCount(payload.totalChefsCapacity);
               }
               if (payload.chef.profileCompleted !== false) {
-                await saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
+                void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
                   () => {}
                 );
               }
@@ -3709,7 +3783,7 @@ export default function App() {
             } catch {
               // ignore storage errors
             }
-            await saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
+            void saveChefProfileToFirestore(payload.chef, payload.uploadedAvatarDataUrl).catch(
               () => {}
             );
           }}
