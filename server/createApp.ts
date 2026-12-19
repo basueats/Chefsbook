@@ -1112,7 +1112,12 @@ export function createApiApp(): express.Express {
     const admin = extractAdminSession(req);
     if (!admin) {
       const diag = getSmtpDiagnostics();
-      res.json({ configured: diag.configured });
+      res.json({
+        configured: diag.configured,
+        provider: diag.provider,
+        resendFromValid: diag.resendFromValid,
+        lastErrorCode: diag.lastErrorCode,
+      });
       return;
     }
     res.json(getSmtpDiagnostics());
