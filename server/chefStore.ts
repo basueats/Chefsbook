@@ -1424,6 +1424,19 @@ function inferSmtpHostFromEmail(user: string): string {
   return '';
 }
 
+function formatSenderAddress(rawFrom: string, fallbackName = 'Chefsbook'): string {
+  const clean = rawFrom.trim();
+  if (!clean) return '';
+  // Already in "Name <email@domain>" format
+  if (/<[^<>\s]+@[^<>\s]+\.[^<>\s]+>/.test(clean)) return clean;
+  // Bare email address like "noreply@chefsbook.co"
+  if (/^[^\s<>]+@[^\s<>]+\.[^\s<>]+$/.test(clean)) {
+    const safeName = fallbackName.replace(/[<>"]/g, '').trim() || 'Chefsbook';
+    return `${safeName} <${clean}>`;
+  }
+  return '';
+}
+
 function getSmtpConfig() {
   const resendApiKey = cleanEnvVal(process.env.RESEND_API_KEY);
   const user =
@@ -1442,13 +1455,35 @@ function getSmtpConfig() {
     cleanEnvVal(process.env.MAIL_PASS);
   const pass =
     host.toLowerCase().includes('gmail') && rawPass
-      ? rawPass.replace(/\s+/g, '')
+      ? rawPass.replace(/[\s-]+/g, '')
       : rawPass;
-  const from =
-    cleanEnvVal(process.env.SMTP_FROM) ||
-    cleanEnvVal(process.env.RESEND_FROM) ||
-    (user ? `Chefsbook <${user}>` : 'Chefsbook <onboarding@resend.dev>');
-  return { resendApiKey, host, port, user, pass, from };
+
+  const rawSmtpFrom = cleanEnvVal(process.env.SMTP_FROM);
+  const rawResendFrom = cleanEnvVal(process.env.RESEND_FROM);
+  // If SMTP_FROM is a display-only name like "Chefsbook" (no @), reuse it as the display name!
+  const displayName =
+    rawSmtpFrom && !rawSmtpFrom.includes('@') ? rawSmtpFrom : 'Chefsbook';
+
+  const resendFrom =
+    formatSenderAddress(rawResendFrom, displayName) ||
+    formatSenderAddress(rawSmtpFrom, displayName) ||
+    (user ? `${displayName} <${user}>` : 'Chefsbook <onboarding@resend.dev>');
+
+  const smtpFrom =
+    formatSenderAddress(rawSmtpFrom, displayName) ||
+    (user ? `${displayName} <${user}>` : formatSenderAddress(rawResendFrom, displayName)) ||
+    'Chefsbook <onboarding@resend.dev>';
+
+  return { resendApiKey, host, port, user, pass, from: smtpFrom, resendFrom, smtpFrom };
+}
+
+class OtpDeliveryError extends Error {
+  status: number;
+  constructor(publicMessage: string, status = 502) {
+    super(publicMessage);
+    this.name = 'OtpDeliveryError';
+    this.status = status;
+  }
 }
 
 function hasSmtpConfigured(): boolean {
@@ -1462,6 +1497,7 @@ export function getSmtpDiagnostics() {
   return {
     configured: Boolean(cfg.resendApiKey || (cfg.host && cfg.user && cfg.pass)),
     provider: cfg.resendApiKey ? 'resend' : cfg.host && cfg.user && cfg.pass ? 'smtp' : 'unconfigured',
+    resendFromValid: Boolean(cfg.resendApiKey && cfg.resendFrom.includes('@')),
     host: cfg.host || null,
     port: cfg.port,
     userSet: Boolean(cfg.user),
@@ -1489,10 +1525,10 @@ export async function sendTransactionalOtpEmail(params: {
 
   const domainCheck = await verifyDeliverableEmailDomain(toEmail);
   if (!domainCheck.ok) {
-    throw new Error(domainCheck.error);
+    throw new OtpDeliveryError(domainCheck.error, 400);
   }
 
-  const { resendApiKey, host, port, user, pass, from } = getSmtpConfig();
+  const { resendApiKey, host, port, user, pass, smtpFrom, resendFrom } = getSmtpConfig();
 
   const textBody = `Your one-time verification code to ${actionLabel} is: ${otp}\n\nThis code expires in 10 minutes. If you did not request this code, please ignore this email.`;
   const htmlBody = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
@@ -1504,41 +1540,51 @@ export async function sendTransactionalOtpEmail(params: {
 
   // 1. Send via Resend HTTPS API if RESEND_API_KEY is configured
   if (resendApiKey) {
-    const resendRes = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [toEmail],
-        subject: `${subjectPrefix}: ${otp}`,
-        text: textBody,
-        html: htmlBody,
-      }),
-    });
-    if (resendRes.ok) {
-      return { deliveryMode: 'smtp' };
+    try {
+      const resendRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(12_000),
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [toEmail],
+          subject: `${subjectPrefix}: ${otp}`,
+          text: textBody,
+          html: htmlBody,
+        }),
+      });
+      if (resendRes.ok) {
+        return { deliveryMode: 'smtp' };
+      }
+      const errText = await resendRes.text().catch(() => '');
+      console.error(
+        '[Resend OTP Error]',
+        resendRes.status,
+        'Check RESEND_API_KEY and RESEND_FROM.',
+        errText.slice(0, 180)
+      );
+    } catch (err) {
+      console.error('[Resend OTP Error]', err instanceof Error ? err.message : err);
     }
-    const errText = await resendRes.text().catch(() => '');
-    console.error('[Resend OTP Error]', resendRes.status, errText.slice(0, 180));
     if (!host || !user || !pass) {
-      throw new Error(
-        `Email delivery failed via Resend (HTTP ${resendRes.status}). Check RESEND_API_KEY and RESEND_FROM in your Vercel Project Environment Variables.`
+      throw new OtpDeliveryError(
+        'Email verification is temporarily unavailable. Please use Continue with Google above or try again shortly.',
+        503
       );
     }
   }
 
   // 2. Require valid SMTP configuration when Resend is not set
   if (!host || !user || !pass) {
-    if (user && pass && !host) {
-      throw new Error(
-        'SMTP_HOST is required for non-Gmail addresses. Add SMTP_HOST (plus SMTP_USER and SMTP_PASS) in Vercel → Project → Settings → Environment Variables, then redeploy.'
-      );
-    }
-    throw new Error(
-      'Email OTP requires SMTP_USER and SMTP_PASS (or RESEND_API_KEY) in Vercel → Project → Settings → Environment Variables. Add them and redeploy so codes are sent to your inbox.'
+    console.error(
+      '[SMTP OTP Error] Missing email provider config (SMTP_HOST/SMTP_USER/SMTP_PASS or RESEND_API_KEY).'
+    );
+    throw new OtpDeliveryError(
+      'Email verification is temporarily unavailable. Please use Continue with Google above or try again shortly.',
+      503
     );
   }
 
@@ -1548,11 +1594,15 @@ export async function sendTransactionalOtpEmail(params: {
       host,
       port,
       secure: port === 465,
+      requireTLS: port === 587,
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
       auth: { user, pass },
     });
 
     await transporter.sendMail({
-      from,
+      from: smtpFrom,
       to: toEmail,
       subject: `${subjectPrefix}: ${otp}`,
       text: textBody,
@@ -1562,19 +1612,21 @@ export async function sendTransactionalOtpEmail(params: {
     return { deliveryMode: 'smtp' };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'SMTP delivery failed';
-    console.error('[SMTP OTP Error]', rawMsg);
     const isBadLogin =
       rawMsg.includes('535') || rawMsg.includes('Username and Password');
     const isGmail = host.toLowerCase().includes('gmail');
     const looksLikeAppPass = /^[a-z]{16}$/i.test(pass);
     if (isBadLogin && isGmail) {
-      throw new Error(
-        !looksLikeAppPass
-          ? `Gmail rejected SMTP_PASS (${pass.length} characters). Create a 16-letter Google App Password at myaccount.google.com/apppasswords and save it as SMTP_PASS in Vercel Environment Variables.`
-          : `Gmail rejected the App Password for ${user}. Generate a fresh 16-letter App Password on that exact Gmail account and update SMTP_PASS in Vercel Environment Variables.`
+      console.error(
+        `[SMTP OTP Error] Gmail rejected credentials (appPasswordFormat=${looksLikeAppPass}, passLength=${pass.length}). Update SMTP_PASS with a fresh 16-letter Google App Password.`
       );
+    } else {
+      console.error('[SMTP OTP Error]', rawMsg);
     }
-    throw new Error(`Could not send verification email (${rawMsg.slice(0, 140)}).`);
+    throw new OtpDeliveryError(
+      'Email verification is temporarily unavailable. Please use Continue with Google above or try again shortly.',
+      isBadLogin ? 503 : 502
+    );
   }
 }
 
@@ -1764,11 +1816,19 @@ export async function issueEmailOtp(params: {
     };
   } catch (err) {
     pendingOtps.delete(key);
+    if (err instanceof OtpDeliveryError) {
+      return {
+        ok: false,
+        status: err.status,
+        error: err.message,
+      };
+    }
     const errMsg = err instanceof Error ? err.message : 'Failed to send verification email.';
+    console.error('[OTP Issue Error]', errMsg);
     return {
       ok: false,
-      status: errMsg.includes('Environment Variables') ? 503 : 502,
-      error: errMsg,
+      status: 502,
+      error: 'Email verification is temporarily unavailable. Please use Continue with Google above or try again shortly.',
     };
   }
 }

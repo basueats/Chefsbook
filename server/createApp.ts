@@ -1090,8 +1090,14 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Auth: Non-secret SMTP status check
-  app.get('/api/auth/smtp-status', (_req, res) => {
+  // Auth: Non-secret SMTP status check (detailed diagnostics restricted to admins)
+  app.get('/api/auth/smtp-status', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      const diag = getSmtpDiagnostics();
+      res.json({ configured: diag.configured });
+      return;
+    }
     res.json(getSmtpDiagnostics());
   });
 
