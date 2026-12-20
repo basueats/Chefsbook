@@ -1353,7 +1353,8 @@ export function subscribeDirectMessagesFromFirestore(params: {
 
       if (seq !== emitSeq) return;
 
-      if (isForMe && !isMine && !m.readByRecipient) {
+      const notifCutoffMs = Date.now() - 3 * 24 * 60 * 60 * 1000;
+      if (isForMe && !isMine && !m.readByRecipient && m.createdAtMs > notifCutoffMs) {
         incomingUnreadMsgs.push({
           ...m,
           text: isEncrypted ? 'End-to-end encrypted message — tap to open' : resolvedText,
@@ -1528,6 +1529,8 @@ export async function publishFeedBroadcastToFirestore(post: CommunityPost): Prom
   }
 }
 
+const NOTIFICATION_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+
 export function subscribeFeedBroadcastsFromFirestore(params: {
   onNewBroadcasts: (items: ChefNotification[]) => void;
 }): () => void {
@@ -1543,12 +1546,22 @@ export function subscribeFeedBroadcastsFromFirestore(params: {
   const unsub = onSnapshot(
     q,
     (snap) => {
+      const nowMs = Date.now();
+      const cutoffMs = nowMs - NOTIFICATION_MAX_AGE_MS;
       const items: ChefNotification[] = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data();
         const authorUid = String(d.authorUid || '');
         if (!authorUid || authorUid === uid) return;
-        const createdAtMs = typeof d.createdAtMs === 'number' ? d.createdAtMs : Date.now();
+        const tsFallback =
+          d.createdAt && typeof (d.createdAt as { toMillis?: () => number }).toMillis === 'function'
+            ? (d.createdAt as { toMillis: () => number }).toMillis()
+            : 0;
+        const createdAtMs =
+          typeof d.createdAtMs === 'number' && Number.isFinite(d.createdAtMs)
+            ? d.createdAtMs
+            : tsFallback;
+        if (!createdAtMs || createdAtMs <= cutoffMs) return;
         const authorName = String(d.authorName || 'Chef');
         const category = String(d.category || 'post').toLowerCase();
         items.push({
@@ -1567,9 +1580,8 @@ export function subscribeFeedBroadcastsFromFirestore(params: {
           targetId: String(d.postId || docSnap.id),
         });
       });
-      if (items.length > 0) {
-        params.onNewBroadcasts(items);
-      }
+      items.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      params.onNewBroadcasts(items);
     },
     (err) => {
       try {

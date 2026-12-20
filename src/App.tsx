@@ -344,6 +344,8 @@ export default function App() {
   );
   const [feedPage, setFeedPage] = useState<number>(1);
   const [feedTotalAll, setFeedTotalAll] = useState<number>(INITIAL_FALLBACK_PAGE.totalAllPosts);
+  const feedTotalAllRef = useRef<number>(feedTotalAll);
+  feedTotalAllRef.current = feedTotalAll;
   const [feedTotalFiltered, setFeedTotalFiltered] = useState<number>(INITIAL_FALLBACK_PAGE.total);
   const [feedHasMore, setFeedHasMore] = useState<boolean>(INITIAL_FALLBACK_PAGE.hasMore);
   const [feedLoading, setFeedLoading] = useState<boolean>(false);
@@ -703,21 +705,19 @@ export default function App() {
     }
   }, []);
 
-  const appendSeenParamsToQuery = useCallback((params: URLSearchParams) => {
+  const getSeenFeedLists = useCallback((): { seenOnceIds: string[]; seenTwiceIds: string[] } => {
     const entries = Object.entries(seenFeedCountsRef.current);
-    if (entries.length === 0) return;
+    if (entries.length === 0) return { seenOnceIds: [], seenTwiceIds: [] };
     const seenOnce: string[] = [];
     const seenTwice: string[] = [];
     for (const [id, count] of entries) {
       if (count >= 2) seenTwice.push(id);
       else if (count >= 1) seenOnce.push(id);
     }
-    if (seenOnce.length > 0) {
-      params.set('seenOnce', seenOnce.slice(-160).join(','));
-    }
-    if (seenTwice.length > 0) {
-      params.set('seenTwice', seenTwice.slice(-160).join(','));
-    }
+    return {
+      seenOnceIds: seenOnce.slice(-160),
+      seenTwiceIds: seenTwice.slice(-160),
+    };
   }, []);
 
   const fetchCommunityFeedPage = useCallback(
@@ -771,6 +771,7 @@ export default function App() {
             const qLower = filterState.q.trim().toLowerCase();
             const returnedIds = new Set(hydrated.map((p) => p.id));
             const justPublished = userPostsRef.current.filter((up) => {
+              if (up.id.startsWith('sb-gallery-')) return false;
               if (returnedIds.has(up.id)) return false;
               if (filterState.communityId !== 'all' && up.communityId !== filterState.communityId) {
                 return false;
@@ -804,34 +805,83 @@ export default function App() {
       };
 
       try {
-        const params = new URLSearchParams({
-          page: String(pageNum),
-          limit: '25',
-          category: filterState.category,
-          communityId: filterState.communityId,
-          sort: filterState.sort,
-          q: filterState.q,
-          seed: String(opts?.seedOverride ?? feedSessionSeedRef.current),
-          t: String(Date.now()),
-        });
-        if (opts?.excludeSeen ?? !append) {
-          appendSeenParamsToQuery(params);
-        }
-        if (opts?.refresh) {
-          params.set('refresh', '1');
-        }
+        const seedValue = opts?.seedOverride ?? feedSessionSeedRef.current;
+        const includeSeen = opts?.excludeSeen ?? !append;
+        const seenLists = includeSeen
+          ? getSeenFeedLists()
+          : { seenOnceIds: [] as string[], seenTwiceIds: [] as string[] };
         const headers: Record<string, string> = {};
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch(`/api/feed/posts?${params.toString()}`, {
-          headers,
-          cache: 'no-store',
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as FeedPostsPageResponse;
+
+        const fetchViaPostQuery = async () => {
+          const res = await fetch('/api/feed/query', {
+            method: 'POST',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              page: pageNum,
+              limit: 25,
+              category: filterState.category,
+              communityId: filterState.communityId,
+              sort: filterState.sort,
+              q: filterState.q,
+              seed: seedValue,
+              refresh: Boolean(opts?.refresh),
+              seenOnceIds: seenLists.seenOnceIds,
+              seenTwiceIds: seenLists.seenTwiceIds,
+            }),
+            cache: 'no-store',
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const payload = (await res.json()) as FeedPostsPageResponse;
+          if (!Array.isArray(payload.posts)) throw new Error('Invalid feed payload');
+          return payload;
+        };
+
+        const fetchViaCompactGet = async () => {
+          const params = new URLSearchParams({
+            page: String(pageNum),
+            limit: '25',
+            category: filterState.category,
+            communityId: filterState.communityId,
+            sort: filterState.sort,
+            q: filterState.q,
+            seed: String(seedValue),
+            t: String(Date.now()),
+          });
+          if (opts?.refresh) {
+            params.set('refresh', '1');
+          }
+          const res = await fetch(`/api/feed/posts?${params.toString()}`, {
+            headers,
+            cache: 'no-store',
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const payload = (await res.json()) as FeedPostsPageResponse;
+          if (!Array.isArray(payload.posts)) throw new Error('Invalid feed payload');
+          return payload;
+        };
+
+        let data: FeedPostsPageResponse;
+        try {
+          data = await fetchViaPostQuery();
+        } catch {
+          if (seq !== feedRequestSeqRef.current) return;
+          try {
+            data = await fetchViaCompactGet();
+          } catch (getErr) {
+            if (append || pageNum !== 1) throw getErr;
+            await new Promise((r) => setTimeout(r, 900));
+            if (seq !== feedRequestSeqRef.current) return;
+            data = await fetchViaCompactGet();
+          }
+        }
+
         if (seq !== feedRequestSeqRef.current) return;
-        if (!Array.isArray(data.posts)) throw new Error('Invalid feed payload');
         applyFeedPageResult(data);
       } catch {
         if (seq !== feedRequestSeqRef.current) return;
@@ -845,13 +895,20 @@ export default function App() {
           userPosts: userPostsRef.current,
         });
         applyFeedPageResult(fallback);
+        if (!append && pageNum === 1) {
+          window.setTimeout(() => {
+            if (seq === feedRequestSeqRef.current && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+              void fetchCommunityFeedPage(1, feedFilterRef.current, false, { excludeSeen: true });
+            }
+          }, 4000);
+        }
       } finally {
         if (seq === feedRequestSeqRef.current) {
           setFeedLoading(false);
         }
       }
     },
-    [appendSeenParamsToQuery, recordSeenFeedIds]
+    [getSeenFeedLists, recordSeenFeedIds]
   );
 
   const fetchSharedStoriesRef = useRef<
@@ -1099,25 +1156,37 @@ export default function App() {
     // Checks for genuinely newer posts without interrupting reading, and surfaces a "New Posts" banner when fresh posts arrive.
     const feedLiveInterval = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || activeSectionRef.current !== 'feed') return;
-      const probeQs = new URLSearchParams({
-        page: '1',
-        limit: '12',
-        category: feedFilterRef.current.category,
-        communityId: feedFilterRef.current.communityId,
-        sort: feedFilterRef.current.sort,
-        q: feedFilterRef.current.q,
-        seed: String(Date.now()),
-        refresh: '1',
-      });
-      appendSeenParamsToQuery(probeQs);
-      const headers: Record<string, string> = {};
+      const seenLists = getSeenFeedLists();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
       if (authTokenRef.current) {
         headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-      void fetch(`/api/feed/posts?${probeQs.toString()}`, { headers, cache: 'no-store' })
+      void fetch('/api/feed/query', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          page: 1,
+          limit: 12,
+          category: feedFilterRef.current.category,
+          communityId: feedFilterRef.current.communityId,
+          sort: feedFilterRef.current.sort,
+          q: feedFilterRef.current.q,
+          seed: Date.now(),
+          refresh: true,
+          seenOnceIds: seenLists.seenOnceIds,
+          seenTwiceIds: seenLists.seenTwiceIds,
+        }),
+        cache: 'no-store',
+      })
         .then((r) => (r.ok ? (r.json() as Promise<FeedPostsPageResponse>) : null))
         .then((probe) => {
           if (!probe || !Array.isArray(probe.posts)) return;
+          if (probe.totalAllPosts >= 500 && communityFeedPostsRef.current.length <= 25 && feedTotalAllRef.current < 500) {
+            void fetchCommunityFeedPage(1, feedFilterRef.current, false, { excludeSeen: true });
+            return;
+          }
           const currentIds = new Set(communityFeedPostsRef.current.slice(0, 15).map((p) => p.id));
           const freshCount = probe.posts.filter((p) => !currentIds.has(p.id)).length;
           if (freshCount > 0) {

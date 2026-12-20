@@ -95,6 +95,51 @@ function canonicalNotifDedupeKey(n: ChefNotification): string {
   return n.id;
 }
 
+const NOTIFICATION_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+const LIVE_TOAST_MAX_AGE_MS = 10 * 60 * 1000;
+const READ_NOTIF_STORAGE_PREFIX = 'chefsbook_read_notifs_v1:';
+
+function isWithinNotificationWindow(createdAtMs: number | undefined, nowMs = Date.now()): boolean {
+  return typeof createdAtMs === 'number' && Number.isFinite(createdAtMs) && createdAtMs > nowMs - NOTIFICATION_MAX_AGE_MS;
+}
+
+function loadReadNotifKeys(chefId: string): Record<string, number> {
+  if (!chefId || typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${READ_NOTIF_STORAGE_PREFIX}${chefId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cutoffMs = Date.now() - NOTIFICATION_MAX_AGE_MS;
+    const pruned: Record<string, number> = {};
+    for (const [k, ts] of Object.entries(parsed)) {
+      if (typeof ts === 'number' && ts > cutoffMs) {
+        pruned[k] = ts;
+      }
+    }
+    return pruned;
+  } catch {
+    return {};
+  }
+}
+
+function saveReadNotifKeys(chefId: string, map: Record<string, number>) {
+  if (!chefId || typeof window === 'undefined') return;
+  try {
+    const cutoffMs = Date.now() - NOTIFICATION_MAX_AGE_MS;
+    const entries = Object.entries(map)
+      .filter(([, ts]) => typeof ts === 'number' && ts > cutoffMs)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 300);
+    window.localStorage.setItem(
+      `${READ_NOTIF_STORAGE_PREFIX}${chefId}`,
+      JSON.stringify(Object.fromEntries(entries))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 
 export function useAutoNotifications({
@@ -107,6 +152,9 @@ export function useAutoNotifications({
   const [serverNotifications, setServerNotifications] = useState<ChefNotification[]>([]);
   const [cloudNotifications, setCloudNotifications] = useState<ChefNotification[]>([]);
   const [activeToasts, setActiveToasts] = useState<ChefNotification[]>([]);
+  const [readKeyMap, setReadKeyMap] = useState<Record<string, number>>(() =>
+    currentChef?.id ? loadReadNotifKeys(currentChef.id) : {}
+  );
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() =>
       typeof window !== 'undefined' && 'Notification' in window
@@ -116,8 +164,11 @@ export function useAutoNotifications({
   const [pushSubscribed, setPushSubscribed] = useState(false);
 
   const knownKeysRef = useRef<Set<string>>(new Set());
+  const readKeyMapRef = useRef<Record<string, number>>(readKeyMap);
+  readKeyMapRef.current = readKeyMap;
   const serverInitializedRef = useRef(false);
-  const cloudInitializedRef = useRef(false);
+  const dmInitializedRef = useRef(false);
+  const broadcastInitializedRef = useRef(false);
   const permissionRequestedRef = useRef(false);
   const pollingInFlightRef = useRef(false);
   const onServerThreadsRef = useRef(onServerThreads);
@@ -281,22 +332,33 @@ export function useAutoNotifications({
 
   const triggerAlertsForFresh = useCallback(
     (freshItems: ChefNotification[]) => {
-      if (freshItems.length === 0) return;
-      const hasHighPriority = freshItems.some(
+      const nowMs = Date.now();
+      const readMap = readKeyMapRef.current;
+      const eligible = freshItems.filter((item) => {
+        if (item.read) return false;
+        const key = canonicalNotifDedupeKey(item);
+        if (readMap[key]) return false;
+        return (
+          typeof item.createdAtMs === 'number' &&
+          item.createdAtMs > nowMs - LIVE_TOAST_MAX_AGE_MS
+        );
+      });
+      if (eligible.length === 0) return;
+      const hasHighPriority = eligible.some(
         (item) => item.priority === 'high' || item.type === 'message'
       );
       playAlertChime(hasHighPriority);
-      for (const item of freshItems.slice(0, 3)) {
+      for (const item of eligible.slice(0, 3)) {
         showNativeNotification(item);
       }
       setActiveToasts((prev) => {
         const seenKeys = new Set(prev.map(canonicalNotifDedupeKey));
-        const uniqueIncoming = freshItems
+        const uniqueIncoming = eligible
           .filter((i) => !seenKeys.has(canonicalNotifDedupeKey(i)))
           .slice(0, 3);
         return [...uniqueIncoming, ...prev].slice(0, 4);
       });
-      const freshIds = new Set(freshItems.map((i) => i.id));
+      const freshIds = new Set(eligible.map((i) => i.id));
       window.setTimeout(() => {
         setActiveToasts((prev) => prev.filter((t) => !freshIds.has(t.id)));
       }, hasHighPriority ? 9000 : 6500);
@@ -435,13 +497,8 @@ export function useAutoNotifications({
     let cancelled = false;
     let unsubMessages: (() => void) | null = null;
     let unsubBroadcasts: (() => void) | null = null;
-    let initTimer: number | null = null;
 
     const detachListeners = () => {
-      if (initTimer !== null) {
-        window.clearTimeout(initTimer);
-        initTimer = null;
-      }
       unsubMessages?.();
       unsubMessages = null;
       unsubBroadcasts?.();
@@ -458,26 +515,39 @@ export function useAutoNotifications({
           if (fsThreads.length > 0 && onServerThreadsRef.current) {
             onServerThreadsRef.current(fsThreads);
           }
+          const nowMs = Date.now();
           if (incomingUnread.length > 0) {
-            const msgNotifs: ChefNotification[] = incomingUnread.map((m) => ({
-              id: `fs-dm-${m.id}`,
-              messageId: m.id,
-              priority: 'high',
-              recipientId: currentChefId,
-              type: 'message',
-              actorId: m.senderChefId,
-              actorName: m.senderName,
-              actorAvatar: m.senderAvatar || '',
-              title: `New message from ${m.senderName}`,
-              body: m.text || (m.image ? 'Sent a kitchen photo' : 'End-to-end encrypted message'),
-              createdAt: new Date(m.createdAtMs).toISOString(),
-              createdAtMs: m.createdAtMs,
-              read: false,
-              targetSection: 'messages',
-              targetId: m.senderChefId,
-            }));
+            const msgNotifs: ChefNotification[] = incomingUnread
+              .filter((m) => isWithinNotificationWindow(m.createdAtMs, nowMs))
+              .map((m) => {
+                const draft: ChefNotification = {
+                  id: `fs-dm-${m.id}`,
+                  messageId: m.id,
+                  priority: 'high',
+                  recipientId: currentChefId,
+                  type: 'message',
+                  actorId: m.senderChefId,
+                  actorName: m.senderName,
+                  actorAvatar: m.senderAvatar || '',
+                  title: `New message from ${m.senderName}`,
+                  body: m.text || (m.image ? 'Sent a kitchen photo' : 'End-to-end encrypted message'),
+                  createdAt: new Date(m.createdAtMs).toISOString(),
+                  createdAtMs: m.createdAtMs,
+                  read: false,
+                  targetSection: 'messages',
+                  targetId: m.senderChefId,
+                };
+                return readKeyMapRef.current[canonicalNotifDedupeKey(draft)]
+                  ? { ...draft, read: true }
+                  : draft;
+              });
+
             setCloudNotifications((prev) => {
-              const byKey = new Map(prev.map((n) => [canonicalNotifDedupeKey(n), n]));
+              const byKey = new Map(
+                prev
+                  .filter((n) => isWithinNotificationWindow(n.createdAtMs, nowMs))
+                  .map((n) => [canonicalNotifDedupeKey(n), n])
+              );
               for (const item of msgNotifs) {
                 const key = canonicalNotifDedupeKey(item);
                 if (!byKey.has(key)) byKey.set(key, item);
@@ -486,20 +556,37 @@ export function useAutoNotifications({
                 .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
                 .slice(0, 60);
             });
-            const fresh = msgNotifs.filter((n) => !knownKeysRef.current.has(canonicalNotifDedupeKey(n)));
+            const fresh = msgNotifs.filter((n) => {
+              if (n.read) return false;
+              const key = canonicalNotifDedupeKey(n);
+              if (knownKeysRef.current.has(key)) return false;
+              return dmInitializedRef.current || nowMs - n.createdAtMs < 120_000;
+            });
             msgNotifs.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
-            if (cloudInitializedRef.current && fresh.length > 0) {
+            if (fresh.length > 0) {
               triggerAlertsForFresh(fresh);
             }
           }
+          dmInitializedRef.current = true;
         },
       });
 
       unsubBroadcasts = subscribeFeedBroadcastsFromFirestore({
         onNewBroadcasts: (broadcasts) => {
+          const nowMs = Date.now();
+          const freshWindowBroadcasts = broadcasts
+            .filter((n) => isWithinNotificationWindow(n.createdAtMs, nowMs))
+            .map((n) =>
+              readKeyMapRef.current[canonicalNotifDedupeKey(n)] ? { ...n, read: true } : n
+            );
+
           setCloudNotifications((prev) => {
-            const byKey = new Map(prev.map((n) => [canonicalNotifDedupeKey(n), n]));
-            for (const item of broadcasts) {
+            const byKey = new Map(
+              prev
+                .filter((n) => isWithinNotificationWindow(n.createdAtMs, nowMs))
+                .map((n) => [canonicalNotifDedupeKey(n), n])
+            );
+            for (const item of freshWindowBroadcasts) {
               const key = canonicalNotifDedupeKey(item);
               if (!byKey.has(key)) byKey.set(key, item);
             }
@@ -508,22 +595,21 @@ export function useAutoNotifications({
               .slice(0, 60);
           });
 
-          const fresh = broadcasts.filter((n) => {
+          const fresh = freshWindowBroadcasts.filter((n) => {
+            if (n.read) return false;
             const key = canonicalNotifDedupeKey(n);
             if (knownKeysRef.current.has(key)) return false;
-            return cloudInitializedRef.current || Date.now() - n.createdAtMs < 120_000;
+            return broadcastInitializedRef.current
+              ? nowMs - n.createdAtMs < LIVE_TOAST_MAX_AGE_MS
+              : nowMs - n.createdAtMs < 120_000;
           });
-          broadcasts.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
+          freshWindowBroadcasts.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
           if (fresh.length > 0) {
             triggerAlertsForFresh(fresh);
           }
-          cloudInitializedRef.current = true;
+          broadcastInitializedRef.current = true;
         },
       });
-
-      initTimer = window.setTimeout(() => {
-        cloudInitializedRef.current = true;
-      }, 1500);
     };
 
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
@@ -557,17 +643,23 @@ export function useAutoNotifications({
       ]);
 
       if (notifRes.ok) {
+        const nowMs = Date.now();
         const data = (await notifRes.json()) as {
           notifications?: ChefNotification[];
         };
-        const list = Array.isArray(data.notifications) ? data.notifications : [];
+        const rawList = Array.isArray(data.notifications) ? data.notifications : [];
+        const list = rawList
+          .filter((n) => isWithinNotificationWindow(n.createdAtMs, nowMs))
+          .map((n) =>
+            readKeyMapRef.current[canonicalNotifDedupeKey(n)] ? { ...n, read: true } : n
+          );
         setServerNotifications(list);
 
         if (!serverInitializedRef.current) {
           list.forEach((n) => knownKeysRef.current.add(canonicalNotifDedupeKey(n)));
           serverInitializedRef.current = true;
           const justArrived = list.filter(
-            (n) => !n.read && Date.now() - (n.createdAtMs || 0) < 30_000
+            (n) => !n.read && nowMs - (n.createdAtMs || 0) < 30_000
           );
           if (justArrived.length > 0) {
             triggerAlertsForFresh(justArrived);
@@ -601,11 +693,13 @@ export function useAutoNotifications({
   useEffect(() => {
     knownKeysRef.current = new Set();
     serverInitializedRef.current = false;
-    cloudInitializedRef.current = false;
+    dmInitializedRef.current = false;
+    broadcastInitializedRef.current = false;
     setServerNotifications([]);
     setCloudNotifications([]);
     setActiveToasts([]);
     setPushSubscribed(false);
+    setReadKeyMap(currentChef?.id ? loadReadNotifKeys(currentChef.id) : {});
   }, [currentChef?.id]);
 
   // High-priority live polling: 1s while inside Messages, 2s everywhere else, plus instant poll on resume
@@ -630,17 +724,23 @@ export function useAutoNotifications({
     };
   }, [authToken, currentChef, activeSection, pollNow]);
 
-  // Merge server + cloud notifications deduplicated by canonical message/notification key
+  // Merge server + cloud notifications deduplicated by canonical message/notification key (3 days max)
+  const nowMergeMs = Date.now();
   const notificationsMap = new Map<string, ChefNotification>();
   for (const n of serverNotifications) {
-    notificationsMap.set(canonicalNotifDedupeKey(n), n);
+    if (!isWithinNotificationWindow(n.createdAtMs, nowMergeMs)) continue;
+    const key = canonicalNotifDedupeKey(n);
+    const isRead = Boolean(n.read || readKeyMap[key]);
+    notificationsMap.set(key, isRead && !n.read ? { ...n, read: true } : n);
   }
   for (const n of cloudNotifications) {
+    if (!isWithinNotificationWindow(n.createdAtMs, nowMergeMs)) continue;
     const key = canonicalNotifDedupeKey(n);
+    const isRead = Boolean(n.read || readKeyMap[key]);
     const existing = notificationsMap.get(key);
     if (!existing) {
-      notificationsMap.set(key, n);
-    } else if (existing.read || n.read) {
+      notificationsMap.set(key, isRead && !n.read ? { ...n, read: true } : n);
+    } else if (existing.read || isRead) {
       notificationsMap.set(key, { ...existing, read: true });
     }
   }
@@ -655,13 +755,42 @@ export function useAutoNotifications({
     document.title = unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle;
   }, [unreadCount]);
 
-  const dismissToast = useCallback((id: string) => {
-    setActiveToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+  const markKeysReadLocally = useCallback(
+    (keys: string[]) => {
+      if (!currentChefId || keys.length === 0) return;
+      const ts = Date.now();
+      setReadKeyMap((prev) => {
+        const next = { ...prev };
+        for (const k of keys) next[k] = ts;
+        saveReadNotifKeys(currentChefId, next);
+        return next;
+      });
+    },
+    [currentChefId]
+  );
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      const target = activeToasts.find((t) => t.id === id);
+      if (target) {
+        markKeysReadLocally([canonicalNotifDedupeKey(target)]);
+      }
+      setActiveToasts((prev) => prev.filter((t) => t.id !== id));
+    },
+    [activeToasts, markKeysReadLocally]
+  );
 
   const markRead = useCallback(
     async (ids?: string[]) => {
       const idSet = ids && ids.length > 0 ? new Set(ids) : null;
+      const keysToPersist: string[] = [];
+      for (const n of [...serverNotifications, ...cloudNotifications]) {
+        if (!idSet || idSet.has(n.id)) {
+          keysToPersist.push(canonicalNotifDedupeKey(n));
+        }
+      }
+      markKeysReadLocally(keysToPersist);
+
       setServerNotifications((prev) =>
         prev.map((n) => (!idSet || idSet.has(n.id) ? { ...n, read: true } : n))
       );
@@ -682,7 +811,7 @@ export function useAutoNotifications({
         // ignore network hiccup
       }
     },
-    [authToken]
+    [authToken, serverNotifications, cloudNotifications, markKeysReadLocally]
   );
 
   return {

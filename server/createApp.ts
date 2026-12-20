@@ -1916,63 +1916,58 @@ export function createApiApp(): express.Express {
     sendCompressedJson(req, res, { communities: DEFAULT_COMMUNITIES }, 'feed:communities');
   });
 
-  app.get('/api/feed/posts', async (req, res) => {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
-    const category = typeof req.query.category === 'string' ? req.query.category : 'All';
-    const communityId = typeof req.query.communityId === 'string' ? req.query.communityId : 'all';
+  const parseIdList = (raw: unknown): string[] => {
+    if (Array.isArray(raw)) {
+      return raw
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+        .slice(0, 260);
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw
+        .slice(0, 12000)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 260);
+    }
+    return [];
+  };
+
+  const handleFeedQueryRequest = async (
+    req: express.Request,
+    res: express.Response,
+    rawInput: Record<string, unknown>
+  ) => {
+    const page = Math.max(1, Number(rawInput.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(rawInput.limit) || 25));
+    const category = typeof rawInput.category === 'string' ? rawInput.category : 'All';
+    const communityId = typeof rawInput.communityId === 'string' ? rawInput.communityId : 'all';
     const sort: 'algorithm' | 'friends' | 'new' | 'top' =
-      req.query.sort === 'top'
+      rawInput.sort === 'top'
         ? 'top'
-        : req.query.sort === 'new'
+        : rawInput.sort === 'new'
         ? 'new'
-        : req.query.sort === 'friends'
+        : rawInput.sort === 'friends'
         ? 'friends'
         : 'algorithm';
-    const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
-    const forceRefresh = req.query.refresh === '1';
-    const rawSeed = Number(req.query.seed);
+    const q = typeof rawInput.q === 'string' ? rawInput.q.slice(0, 80) : '';
+    const forceRefresh = rawInput.refresh === '1' || rawInput.refresh === true;
+    const rawSeed = Number(rawInput.seed);
     const seed = Number.isFinite(rawSeed) && rawSeed > 0 ? rawSeed : undefined;
 
-    const parseIdList = (raw: unknown): string[] =>
-      typeof raw === 'string' && raw.trim()
-        ? raw
-            .slice(0, 6000)
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-            .slice(0, 220)
-        : [];
-
-    const excludeIds = parseIdList(req.query.exclude);
-    const seenOnceIds = parseIdList(req.query.seenOnce);
-    const seenTwiceIds = parseIdList(req.query.seenTwice);
+    const excludeIds = parseIdList(rawInput.excludeIds ?? rawInput.exclude);
+    const seenOnceIds = parseIdList(rawInput.seenOnceIds ?? rawInput.seenOnce);
+    const seenTwiceIds = parseIdList(rawInput.seenTwiceIds ?? rawInput.seenTwice);
 
     const currentExt = getExternalFeeds();
-    const nowMs = Date.now();
-    const lastSocialMs = currentExt.meta?.social?.lastSyncedAt
-      ? Date.parse(currentExt.meta.social.lastSyncedAt)
-      : 0;
-    const lastMediaMs = currentExt.meta?.media?.lastSyncedAt
-      ? Date.parse(currentExt.meta.media.lastSyncedAt)
-      : 0;
-    const socialStaleMs = Number.isFinite(lastSocialMs) ? nowMs - lastSocialMs : Infinity;
-    const mediaStaleMs = Number.isFinite(lastMediaMs) ? nowMs - lastMediaMs : Infinity;
+    const hasRichExternalFeed =
+      (currentExt.social?.length || 0) > 0 || (currentExt.media?.length || 0) > 10;
 
-    if ((currentExt.social?.length || 0) === 0) {
+    if (!hasRichExternalFeed) {
       await Promise.race([
         syncSocialCommunityFeeds().catch(() => {}),
-        new Promise((resolve) => setTimeout(resolve, 4500)),
-      ]);
-    } else if (forceRefresh && socialStaleMs > 45_000) {
-      // On explicit user refresh, actually await fresh live posts (bounded to 3.5s so UI stays snappy)
-      const jobs: Array<Promise<unknown>> = [syncSocialCommunityFeeds().catch(() => {})];
-      if (mediaStaleMs > 180_000) {
-        jobs.push(syncMediaFeed().catch(() => {}));
-      }
-      await Promise.race([
-        Promise.allSettled(jobs),
-        new Promise((resolve) => setTimeout(resolve, 3500)),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     } else {
       triggerSocialFeedBackgroundRefresh(forceRefresh);
@@ -1998,6 +1993,15 @@ export function createApiApp(): express.Express {
 
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     sendCompressedJson(req, res, result);
+  };
+
+  app.get('/api/feed/posts', async (req, res) => {
+    await handleFeedQueryRequest(req, res, req.query as Record<string, unknown>);
+  });
+
+  app.post('/api/feed/query', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    await handleFeedQueryRequest(req, res, body);
   });
 
   app.get('/api/feed/user-uploads', (req, res) => {
@@ -2218,17 +2222,20 @@ export function createApiApp(): express.Express {
     const lastSocialMs = ext.meta?.social?.lastSyncedAt ? Date.parse(ext.meta.social.lastSyncedAt) : 0;
     const socialStaleMs = Number.isFinite(lastSocialMs) ? Date.now() - lastSocialMs : Infinity;
 
-    if (forceRefresh || currentStories.length < 6 || socialStaleMs > 120_000) {
+    if (currentStories.length < 6) {
       pushLiveSocialAndMediaStories();
-      if (forceRefresh || currentStories.length < 6 || socialStaleMs > 60_000) {
-        await Promise.race([
-          Promise.allSettled([
-            syncSocialCommunityFeeds().catch(() => {}),
-            forceRefresh || currentStories.length < 6 ? syncMediaFeed().catch(() => {}) : Promise.resolve(),
-          ]),
-          new Promise((resolve) => setTimeout(resolve, 3500)),
-        ]);
-        pushLiveSocialAndMediaStories();
+      await Promise.race([
+        Promise.allSettled([
+          syncSocialCommunityFeeds().catch(() => {}),
+          syncMediaFeed().catch(() => {}),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 1200)),
+      ]);
+      pushLiveSocialAndMediaStories();
+    } else if (forceRefresh || socialStaleMs > 120_000) {
+      pushLiveSocialAndMediaStories();
+      if (socialStaleMs > 60_000) {
+        triggerSocialFeedBackgroundRefresh(forceRefresh);
       }
     }
 

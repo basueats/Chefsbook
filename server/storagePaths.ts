@@ -31,58 +31,62 @@ export function resolveDataFilePath(filename: string): string {
   if (IS_SERVERLESS && !fs.existsSync(target)) {
     const bundled = path.resolve(BUNDLED_DATA_DIR, filename);
     if (bundled.startsWith(BUNDLED_DATA_DIR + path.sep) && fs.existsSync(bundled)) {
-      try {
-        fs.mkdirSync(WRITABLE_DATA_DIR, { recursive: true });
-        fs.copyFileSync(bundled, target);
-      } catch {
-        // Fallback to in-memory seed if tmp copy fails
-      }
+      return bundled;
     }
   }
   return target;
 }
 
-export function safeWriteJsonAtomicSync(targetFile: string, data: unknown): void {
-  const dir = path.dirname(targetFile);
-  if (!targetFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
-    throw new Error('Refusing write outside writable data directory.');
+function resolveWritableTarget(targetFile: string): string {
+  if (targetFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
+    return targetFile;
   }
+  if (IS_SERVERLESS && targetFile.startsWith(BUNDLED_DATA_DIR + path.sep)) {
+    const redirected = path.resolve(WRITABLE_DATA_DIR, path.basename(targetFile));
+    if (redirected.startsWith(WRITABLE_DATA_DIR + path.sep)) {
+      return redirected;
+    }
+  }
+  throw new Error('Refusing write outside writable data directory.');
+}
+
+export function safeWriteJsonAtomicSync(targetFile: string, data: unknown): void {
+  const writableTarget = resolveWritableTarget(targetFile);
+  const dir = path.dirname(writableTarget);
   try {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
     const tmpFile = path.resolve(
       dir,
-      `${path.basename(targetFile)}.${process.pid}.${Date.now()}.tmp`
+      `${path.basename(writableTarget)}.${process.pid}.${Date.now()}.tmp`
     );
     if (!tmpFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
       throw new Error('Invalid temporary storage path.');
     }
     fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpFile, targetFile);
+    fs.renameSync(tmpFile, writableTarget);
   } catch (err) {
     console.warn('[Storage] Sync write skipped:', err instanceof Error ? err.message : err);
   }
 }
 
 export async function safeWriteJsonAtomicAsync(targetFile: string, data: unknown): Promise<void> {
-  const dir = path.dirname(targetFile);
-  if (!targetFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
-    throw new Error('Refusing write outside writable data directory.');
-  }
+  const writableTarget = resolveWritableTarget(targetFile);
+  const dir = path.dirname(writableTarget);
   try {
     if (!fs.existsSync(dir)) {
       await fs.promises.mkdir(dir, { recursive: true });
     }
     const tmpFile = path.resolve(
       dir,
-      `${path.basename(targetFile)}.${process.pid}.${Date.now()}.tmp`
+      `${path.basename(writableTarget)}.${process.pid}.${Date.now()}.tmp`
     );
     if (!tmpFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
       throw new Error('Invalid temporary storage path.');
     }
     await fs.promises.writeFile(tmpFile, JSON.stringify(data, null, 2), 'utf8');
-    await fs.promises.rename(tmpFile, targetFile);
+    await fs.promises.rename(tmpFile, writableTarget);
   } catch (err) {
     console.warn('[Storage] Async write skipped:', err instanceof Error ? err.message : err);
   }

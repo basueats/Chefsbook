@@ -4,6 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import type express from 'express';
 import type { ChefReactionType, CommunityGroup, CommunityPost } from '../src/types.ts';
+import { FALLBACK_EXTERNAL_FEEDS } from '../src/data/externalFallback.ts';
 import { REAL_KITCHEN_MEDIA_POOL } from '../src/data/realPhotos.ts';
 import { getExternalFeeds } from './contentSync.ts';
 import { getExternalCreatorPostsForChef, getExternalCreatorSyncedPosts } from './externalCreatorsSync.ts';
@@ -539,17 +540,32 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
 
   const grondaPosts = getGrondaSyncedPosts();
   const externalCreatorPosts = getExternalCreatorSyncedPosts();
+  const fallbackMedia = photos.length > 0 ? photos : FALLBACK_EXTERNAL_FEEDS.media;
+  const fallbackRecipes = recipes.length > 0 ? recipes : FALLBACK_EXTERNAL_FEEDS.recipes;
+  const fallbackBooks = books.length > 0 ? books : FALLBACK_EXTERNAL_FEEDS.books;
+
+  const recentUserPosts: CommunityPost[] = [];
+  const seedArchivePosts: CommunityPost[] = [];
+  for (const p of feedMutations.userPosts) {
+    const stamped = { ...p, isUserPost: true };
+    if (p.id.startsWith('sb-gallery-')) {
+      seedArchivePosts.push(stamped);
+    } else {
+      recentUserPosts.push(stamped);
+    }
+  }
 
   const embeddedStream: CommunityPost[] = [];
-  const seenIds = new Set<string>(feedMutations.userPosts.map((p) => p.id));
+  const seenIds = new Set<string>(recentUserPosts.map((p) => p.id));
   const maxLen = Math.max(
     Math.ceil(social.length / 2),
     Math.ceil(grondaPosts.length / 2),
     Math.ceil(externalCreatorPosts.length / 2),
     videos.length,
-    photos.length,
-    recipes.length,
-    books.length
+    fallbackMedia.length,
+    fallbackRecipes.length,
+    fallbackBooks.length,
+    seedArchivePosts.length
   );
 
   for (let i = 0; i < maxLen && embeddedStream.length < 35000; i++) {
@@ -557,13 +573,14 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
       social[i * 2],
       grondaPosts[i * 2],
       externalCreatorPosts[i * 2],
-      photos[i],
+      fallbackMedia[i],
       grondaPosts[i * 2 + 1],
       externalCreatorPosts[i * 2 + 1],
       social[i * 2 + 1],
       videos[i],
-      recipes[i],
-      books[i],
+      fallbackRecipes[i],
+      fallbackBooks[i],
+      seedArchivePosts[i],
     ];
     for (const item of candidates) {
       if (!item || seenIds.has(item.id)) continue;
@@ -572,8 +589,7 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     }
   }
 
-  const userFirst = feedMutations.userPosts.map((p) => ({ ...p, isUserPost: true }));
-  const merged = [...userFirst, ...embeddedStream].map(applySavedInteractions);
+  const merged = [...recentUserPosts, ...embeddedStream].map(applySavedInteractions);
   cachedLivePosts = merged;
   cachedLivePostsExpiresAt = now + LIVE_POSTS_CACHE_TTL_MS;
   return merged;
@@ -833,7 +849,7 @@ export function queryCommunityFeed(params: {
     const prev = diversified[diversified.length - 1];
     const currAuthor = candidate.authorName.trim().toLowerCase();
     if (currAuthor) {
-      const windowSize = candidate._tier === 0 ? 1 : 10;
+      const windowSize = sort === 'algorithm' ? 5 : candidate._tier === 0 ? 1 : 10;
       const recentWindow = diversified.slice(-windowSize);
       if (recentWindow.some((item) => item.authorName.trim().toLowerCase() === currAuthor)) {
         return true;

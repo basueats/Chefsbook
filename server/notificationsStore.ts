@@ -17,6 +17,15 @@ import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts'
 
 const NOTIFICATIONS_FILE = resolveDataFilePath('notifications-db.json');
 const MESSAGES_FILE = resolveDataFilePath('messages-db.json');
+export const NOTIFICATION_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+
+function pruneExpiredNotifications(
+  list: ChefNotification[],
+  nowMs = Date.now()
+): ChefNotification[] {
+  const cutoffMs = nowMs - NOTIFICATION_MAX_AGE_MS;
+  return list.filter((n) => typeof n.createdAtMs === 'number' && n.createdAtMs > cutoffMs);
+}
 
 interface NotificationsDb {
   byRecipient: Record<string, ChefNotification[]>;
@@ -186,11 +195,13 @@ export function pushChefNotification(params: {
   let created = 0;
 
   for (const key of storageKeys) {
-    const existing = Array.isArray(notificationsDb.byRecipient[key])
-      ? notificationsDb.byRecipient[key]
-      : [];
+    const existing = pruneExpiredNotifications(
+      Array.isArray(notificationsDb.byRecipient[key]) ? notificationsDb.byRecipient[key] : [],
+      nowMs
+    );
     // Idempotent: never insert duplicate notification for the same messageId
     if (existing.some((n) => n.id === sharedNotifId)) {
+      notificationsDb.byRecipient[key] = existing;
       continue;
     }
 
@@ -253,14 +264,30 @@ export function getNotificationsForChef(
   notifications: ChefNotification[];
   unreadCount: number;
 } {
-  const byIdList = Array.isArray(notificationsDb.byRecipient[chefId])
+  const nowMs = Date.now();
+  const rawByIdList = Array.isArray(notificationsDb.byRecipient[chefId])
     ? notificationsDb.byRecipient[chefId]
     : [];
+  const byIdList = pruneExpiredNotifications(rawByIdList, nowMs);
   const emailKey = normalizeEmailKey(chefEmail);
-  const byEmailList =
+  const rawByEmailList =
     emailKey && Array.isArray(notificationsDb.byRecipient[emailKey])
       ? notificationsDb.byRecipient[emailKey]
       : [];
+  const byEmailList = pruneExpiredNotifications(rawByEmailList, nowMs);
+
+  let prunedAny = false;
+  if (byIdList.length !== rawByIdList.length) {
+    notificationsDb.byRecipient[chefId] = byIdList;
+    prunedAny = true;
+  }
+  if (emailKey && byEmailList.length !== rawByEmailList.length) {
+    notificationsDb.byRecipient[emailKey] = byEmailList;
+    prunedAny = true;
+  }
+  if (prunedAny) {
+    persistNotificationsDb();
+  }
 
   const mergedById = new Map<string, ChefNotification>();
   for (const item of [...byIdList, ...byEmailList]) {
@@ -284,6 +311,7 @@ export function markNotificationsReadInDb(
   notificationIds?: string[],
   chefEmail?: string
 ): { unreadCount: number } {
+  const nowMs = Date.now();
   const idSet =
     Array.isArray(notificationIds) && notificationIds.length > 0 ? new Set(notificationIds) : null;
   const keys = [chefId];
@@ -292,11 +320,12 @@ export function markNotificationsReadInDb(
 
   let changed = false;
   for (const key of keys) {
-    const list = Array.isArray(notificationsDb.byRecipient[key])
+    const rawList = Array.isArray(notificationsDb.byRecipient[key])
       ? notificationsDb.byRecipient[key]
       : [];
-    if (list.length === 0) continue;
-    notificationsDb.byRecipient[key] = list.map((n) =>
+    if (rawList.length === 0) continue;
+    const freshList = pruneExpiredNotifications(rawList, nowMs);
+    notificationsDb.byRecipient[key] = freshList.map((n) =>
       !idSet || idSet.has(n.id) ? { ...n, read: true } : n
     );
     changed = true;
