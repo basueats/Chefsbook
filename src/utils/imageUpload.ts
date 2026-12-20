@@ -333,12 +333,16 @@ export async function compressFeedImageForCloud(file: File): Promise<string> {
     [1280, 0.72],
     [1080, 0.66],
     [900, 0.58],
+    [760, 0.52],
+    [640, 0.48],
+    [520, 0.42],
+    [420, 0.38],
   ];
 
   let result = '';
   for (const [dim, quality] of passes) {
     result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
-    if (result.length <= 390_000) {
+    if (result.length <= 380_000) {
       return result;
     }
   }
@@ -346,57 +350,81 @@ export async function compressFeedImageForCloud(file: File): Promise<string> {
 }
 
 /**
- * Extracts a crisp HD frame thumbnail from a user-selected video file so Story trays
- * show an authentic still from the chef's cooking video rather than a generic stock placeholder.
+ * Extracts a crisp HD frame thumbnail and duration from a user-selected video file so Story trays
+ * and Feed posts capture an authentic still and duration without failing on mobile WebM headers.
  */
-export async function extractVideoThumbnailDataUrl(file: File): Promise<string | null> {
+export async function extractVideoMetadataAndThumbnail(
+  file: File
+): Promise<{ thumbnailDataUrl: string | null; durationSec: number }> {
   if (typeof document === 'undefined' || !file.type.startsWith('video/')) {
-    return null;
+    return { thumbnailDataUrl: null, durationSec: 15 };
   }
   const objectUrl = URL.createObjectURL(file);
   try {
-    return await new Promise<string | null>((resolve) => {
+    return await new Promise<{ thumbnailDataUrl: string | null; durationSec: number }>((resolve) => {
       const video = document.createElement('video');
       video.preload = 'metadata';
       video.muted = true;
       video.playsInline = true;
 
       let settled = false;
-      const finish = (val: string | null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(val);
+      let capturedDuration = 0;
+
+      const getSafeDuration = () => {
+        const d = Number(video.duration || capturedDuration);
+        return Number.isFinite(d) && d > 0 ? Math.max(1, Math.round(d)) : 15;
       };
 
-      const timer = window.setTimeout(() => finish(null), 3500);
-
-      video.onloadeddata = () => {
-        try {
-          video.currentTime = Math.min(0.8, (video.duration || 1) * 0.2);
-        } catch {
-          finish(null);
-        }
-      };
-
-      video.onseeked = () => {
+      const captureCanvas = (): string | null => {
         try {
           const vw = video.videoWidth || 720;
           const vh = video.videoHeight || 1280;
-          const scale = Math.min(1, 1080 / Math.max(vw, vh));
+          if (!vw || !vh) return null;
+          const scale = Math.min(1, 960 / Math.max(vw, vh));
           const canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(vw * scale));
           canvas.height = Math.max(1, Math.round(vh * scale));
           const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            finish(null);
-            return;
-          }
+          if (!ctx) return null;
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          finish(canvas.toDataURL('image/jpeg', 0.84));
+          return canvas.toDataURL('image/jpeg', 0.78);
         } catch {
-          finish(null);
+          return null;
         }
+      };
+
+      const finish = (thumbnailDataUrl: string | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ thumbnailDataUrl, durationSec: getSafeDuration() });
+      };
+
+      const timer = window.setTimeout(() => finish(captureCanvas()), 3500);
+
+      video.onloadedmetadata = () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          capturedDuration = video.duration;
+        }
+      };
+
+      video.onloadeddata = () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          capturedDuration = video.duration;
+        }
+        try {
+          const seekTarget =
+            Number.isFinite(video.duration) && video.duration > 0.5
+              ? Math.min(0.8, video.duration * 0.2)
+              : 0.1;
+          video.currentTime = seekTarget;
+        } catch {
+          finish(captureCanvas());
+        }
+      };
+
+      video.onseeked = () => {
+        finish(captureCanvas());
       };
 
       video.onerror = () => finish(null);
@@ -405,6 +433,11 @@ export async function extractVideoThumbnailDataUrl(file: File): Promise<string |
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+export async function extractVideoThumbnailDataUrl(file: File): Promise<string | null> {
+  const { thumbnailDataUrl } = await extractVideoMetadataAndThumbnail(file);
+  return thumbnailDataUrl;
 }
 
 const hdEnhancedUrlCache = new Map<string, string>();

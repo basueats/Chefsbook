@@ -752,6 +752,7 @@ export default function App() {
                 ...local,
                 ...p,
                 image: p.image || local.image,
+                video: p.video || local.video,
                 authorAvatar: local.authorAvatar || p.authorAvatar,
                 likes: Math.max(p.likes ?? 0, local.likes ?? 0),
                 views: Math.max(p.views ?? 0, local.views ?? 0),
@@ -853,6 +854,10 @@ export default function App() {
     [appendSeenParamsToQuery, recordSeenFeedIds]
   );
 
+  const fetchSharedStoriesRef = useRef<
+    (tokenOverride?: string, opts?: { refresh?: boolean }) => Promise<void>
+  >(async () => {});
+  const fetchPublicUserUploadsRef = useRef<() => Promise<void>>(async () => {});
   const lastFeedRefreshRef = useRef<number>(0);
   const refreshFeedFresh = useCallback(
     async (forceNow = false) => {
@@ -869,6 +874,8 @@ export default function App() {
             excludeSeen: true,
           }),
           fetchExternalFeedsCache(),
+          fetchSharedStoriesRef.current(undefined, { refresh: true }),
+          fetchPublicUserUploadsRef.current(),
         ]);
       } finally {
         setIsRefreshingFeed(false);
@@ -1057,6 +1064,7 @@ export default function App() {
                 ...existing,
                 ...p,
                 image: p.image || existing.image,
+                video: p.video || existing.video,
                 authorAvatar: existing.authorAvatar || p.authorAvatar,
                 likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
                 views: Math.max(p.views ?? 0, existing.views ?? 0),
@@ -1077,6 +1085,7 @@ export default function App() {
       // keep local state if endpoint unavailable
     }
   }, [setUserPosts]);
+  fetchPublicUserUploadsRef.current = fetchPublicUserUploads;
 
   useEffect(() => {
     const syncAll = () => {
@@ -1801,6 +1810,7 @@ export default function App() {
                   ...existing,
                   ...p,
                   image: p.image || existing.image,
+                  video: p.video || existing.video,
                   authorAvatar: existing.authorAvatar || p.authorAvatar,
                   likes: Math.max(p.likes ?? 0, existing.likes ?? 0),
                   views: Math.max(p.views ?? 0, existing.views ?? 0),
@@ -1849,6 +1859,7 @@ export default function App() {
               ...existing,
               ...s,
               mediaImage: s.mediaImage || existing.mediaImage,
+              mediaVideo: s.mediaVideo || existing.mediaVideo,
               likes: Math.max(s.likes ?? 0, existing.likes ?? 0),
               likedByMe:
                 typeof s.likedByMe === 'boolean' ? s.likedByMe : existing.likedByMe,
@@ -1874,11 +1885,13 @@ export default function App() {
   );
 
   const fetchSharedStories = useCallback(
-    async (tokenOverride?: string) => {
+    async (tokenOverride?: string, opts?: { refresh?: boolean }) => {
       const token = tokenOverride || authTokenRef.current;
       if (!token) return;
       try {
-        const res = await fetch('/api/stories', {
+        const qs = new URLSearchParams({ t: String(Date.now()) });
+        if (opts?.refresh) qs.set('refresh', '1');
+        const res = await fetch(`/api/stories?${qs.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
           cache: 'no-store',
         });
@@ -1892,6 +1905,74 @@ export default function App() {
       }
     },
     [mergeSharedStories]
+  );
+  fetchSharedStoriesRef.current = fetchSharedStories;
+
+  const uploadChefClipVideo = useCallback(
+    async (
+      file: File,
+      durationSec: number,
+      context: 'feed' | 'story'
+    ): Promise<{ videoUrl?: string; error?: string }> => {
+      if (file.size > 35 * 1024 * 1024) {
+        return { error: 'Video must be 35 MB or smaller. Please select a shorter clip.' };
+      }
+      const token = authTokenRef.current;
+      if (token) {
+        try {
+          const res = await fetch('/api/chefs/me/video', {
+            method: 'POST',
+            headers: {
+              'Content-Type': file.type || 'video/mp4',
+              'x-video-duration': String(Math.max(1, Math.round(durationSec || 15))),
+              'x-video-context': context,
+              Authorization: `Bearer ${token}`,
+            },
+            body: file,
+          });
+          const rawText = await res.text();
+          let data: { videoUrl?: string; error?: string } = {};
+          try {
+            data = rawText ? (JSON.parse(rawText) as { videoUrl?: string; error?: string }) : {};
+          } catch {
+            data = {};
+          }
+          if (res.ok && data.videoUrl) {
+            return { videoUrl: data.videoUrl };
+          }
+          if (res.status === 413 && file.size > 2_800_000) {
+            return {
+              error: 'Video exceeds the 4.5 MB hosted upload limit. Please select a shorter clip.',
+            };
+          }
+          if (res.status >= 400 && res.status < 500 && res.status !== 413) {
+            return { error: data.error || 'Could not upload video. Please try another clip.' };
+          }
+        } catch {
+          // fallback below for compact clips
+        }
+      }
+      if (file.size <= 2_800_000) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              typeof reader.result === 'string'
+                ? resolve(reader.result)
+                : reject(new Error('Could not read video file.'));
+            reader.onerror = () => reject(new Error('Failed to read video file.'));
+            reader.readAsDataURL(file);
+          });
+          if (dataUrl) return { videoUrl: dataUrl };
+        } catch {
+          // fall through to error below
+        }
+      }
+      return {
+        error: 'Video upload failed or exceeded size limit. Please choose a shorter MP4 or WebM clip.',
+      };
+    },
+    []
   );
 
   const fetchLivePresence = useCallback(async (tokenOverride?: string) => {
@@ -2917,7 +2998,9 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleCreatePost = async (post: CommunityPost) => {
+  const handleCreatePost = async (
+    post: CommunityPost
+  ): Promise<{ ok: boolean; error?: string }> => {
     const stampedPost: CommunityPost = { ...post, isUserPost: true };
     const resetFilter: FeedFilterState = { category: 'All', communityId: 'all', sort: 'new', q: '' };
     setFeedFilter(resetFilter);
@@ -2927,36 +3010,58 @@ export default function App() {
     setFeedTotalFiltered((prev) => prev + 1);
 
     let persistedPost = stampedPost;
-    if (authToken) {
+    const activeToken = authTokenRef.current || authToken;
+    if (activeToken) {
       try {
         const res = await fetch('/api/feed/posts', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            Authorization: `Bearer ${activeToken}`,
           },
           body: JSON.stringify(stampedPost),
         });
+        const rawText = await res.text();
+        let data: { post?: CommunityPost; error?: string } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as { post?: CommunityPost; error?: string }) : {};
+        } catch {
+          data = {};
+        }
         if (res.ok) {
-          const data = (await res.json()) as { post?: CommunityPost };
           if (data.post) {
             persistedPost = { ...data.post, isUserPost: true };
             setUserPosts((prev) => [persistedPost, ...prev.filter((p) => p.id !== persistedPost.id)]);
             setCommunityFeedPosts((prev) => [persistedPost, ...prev.filter((p) => p.id !== persistedPost.id)]);
           }
-          fetchCommunityFeedPage(1, resetFilter, false);
+          void fetchCommunityFeedPage(1, resetFilter, false);
+        } else if (res.status >= 400 && res.status < 500) {
+          setUserPosts((prev) => prev.filter((p) => p.id !== stampedPost.id));
+          setCommunityFeedPosts((prev) => prev.filter((p) => p.id !== stampedPost.id));
+          setFeedTotalAll((prev) => Math.max(0, prev - 1));
+          setFeedTotalFiltered((prev) => Math.max(0, prev - 1));
+          return {
+            ok: false,
+            error:
+              res.status === 413
+                ? 'Post media is too large. Please choose a smaller photo or shorter video.'
+                : data.error || 'Could not publish your post. Please try again.',
+          };
         }
       } catch {
-        // local optimistic state remains
+        // local optimistic state remains on network error
       }
     }
 
     // Permanently save chef post & broadcast feed alert in Cloud Firestore for cross-device users
-    saveUserPostToFirestore(persistedPost).catch(() => {});
-    publishFeedBroadcastToFirestore(persistedPost).catch(() => {});
+    void saveUserPostToFirestore(persistedPost).catch(() => {});
+    void publishFeedBroadcastToFirestore(persistedPost).catch(() => {});
+    return { ok: true };
   };
 
-  const handleCreateStory = async (story: ChefStory) => {
+  const handleCreateStory = async (
+    story: ChefStory
+  ): Promise<{ ok: boolean; error?: string }> => {
     const nowMs = Date.now();
     const createdAtMs =
       typeof story.createdAtMs === 'number' && story.createdAtMs > 0
@@ -2976,31 +3081,50 @@ export default function App() {
     ]);
 
     let persistedStory = stampedStory;
-    if (authToken) {
+    const activeToken = authTokenRef.current || authToken;
+    if (activeToken) {
       try {
         const res = await fetch('/api/stories', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            Authorization: `Bearer ${activeToken}`,
           },
           body: JSON.stringify(stampedStory),
         });
+        const rawText = await res.text();
+        let data: { story?: ChefStory; stories?: ChefStory[]; error?: string } = {};
+        try {
+          data = rawText
+            ? (JSON.parse(rawText) as { story?: ChefStory; stories?: ChefStory[]; error?: string })
+            : {};
+        } catch {
+          data = {};
+        }
         if (res.ok) {
-          const data = (await res.json()) as { story?: ChefStory; stories?: ChefStory[] };
           if (data.story) {
             persistedStory = data.story;
           }
           if (Array.isArray(data.stories)) {
             mergeSharedStories(data.stories);
           }
+        } else if (res.status >= 400 && res.status < 500) {
+          setRawStories((prev) => prev.filter((s) => s.id !== stampedStory.id));
+          return {
+            ok: false,
+            error:
+              res.status === 413
+                ? 'Story media is too large. Please choose a smaller photo or shorter video.'
+                : data.error || 'Could not upload story. Please try again.',
+          };
         }
       } catch {
-        // optimistic local story stays active
+        // optimistic local story stays active on transient offline error
       }
     }
 
     void saveStoryToFirestore(persistedStory).catch(() => {});
+    return { ok: true };
   };
 
   const handleDeleteStory = async (storyId: string) => {
@@ -3644,6 +3768,7 @@ export default function App() {
             onOpenPrivateChat={handleOpenPrivateChat}
             onCreatePost={handleCreatePost}
             onCreateStory={handleCreateStory}
+            onUploadVideo={uploadChefClipVideo}
             onDeleteStory={handleDeleteStory}
             onToggleLikeStory={handleToggleLikeStory}
             onAddStoryComment={handleAddStoryComment}

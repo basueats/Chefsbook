@@ -176,6 +176,14 @@ export interface CommunityPost {
     | 'thechefandthedish'
     | 'chefpin'
     | 'chefsmastery'
+    | 'iuoamc'
+    | 'ecg'
+    | 'influencersclub'
+    | 'takeachef'
+    | 'robochef'
+    | 'greatlist'
+    | 'eatthistv'
+    | 'dalstrong'
     | 'mastodon'
     | 'news';
   isExtracted?: boolean;

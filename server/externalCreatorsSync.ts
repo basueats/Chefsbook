@@ -19,6 +19,30 @@ export const EXTERNAL_DIRECTORY_SOURCES = {
   theChefAndTheDishUrl: 'https://www.thechefandthedish.com/chefs',
   chefpinUrl: 'https://chefpin.com/in/hire',
   chefsmasteryUrl: 'https://chefsmastery.com/chef-type/culinary-leaders/',
+  iuoamcUrl: 'https://www.iuoamc.uk/en/members',
+  ecgUrl: 'https://www.emiratesculinaryguild.net/ecg_Members.php',
+  influencersClubDirectorsUrl: 'https://influencers.club/culinary-directors-email-list/',
+  influencersClubInstructorsUrl: 'https://influencers.club/culinary-instructors-email-list/',
+  takeAChefUrl: 'https://www.takeachef.com/en-ae/chefs',
+  takeAChefDestinationsUrl: 'https://www.takeachef.com/en-ae/destinations',
+  robochefUrl: 'https://robochefworld.com/chef-directory/',
+  greatlistDubaiUrl: 'https://greatlist.com/dubai/persons/',
+  eatThisTvUrl: 'https://www.eatthis.tv/chefs-database',
+  dalstrongUrl: 'https://dalstrong.com/blogs/international-chef-database',
+  blockedExternalDirectories: [
+    {
+      url: 'https://chefmaison.com/en-us/',
+      reason: 'Blocked by Vercel Security Checkpoint (HTTP 429) preventing automated directory crawling.',
+    },
+    {
+      url: 'https://dashboard.influencers.club/',
+      reason: 'Requires authenticated Influencers.club dashboard login session.',
+    },
+    {
+      url: 'https://www.mychef.ae/our-chefs',
+      reason: 'Publishes anonymized household chef service archetypes (hc01–hc25) without individual chef names or personal profiles.',
+    },
+  ],
   facebookGroups: [
     'https://www.facebook.com/groups/274370042589560/members',
     'https://www.facebook.com/groups/758550399409493/',
@@ -89,6 +113,14 @@ interface ExternalCreatorsSyncCache {
     theChefAndTheDishChefs?: number;
     chefpinChefs?: number;
     chefsmasteryChefs?: number;
+    iuoamcChefs?: number;
+    ecgChefs?: number;
+    influencersClubChefs?: number;
+    takeAChefChefs?: number;
+    robochefChefs?: number;
+    greatlistChefs?: number;
+    eatThisTvChefs?: number;
+    dalstrongChefs?: number;
     totalPosts: number;
     videoPosts: number;
     recipePosts: number;
@@ -116,14 +148,28 @@ let creatorsCache: ExternalCreatorsSyncCache = {
     theChefAndTheDishChefs: 0,
     chefpinChefs: 0,
     chefsmasteryChefs: 0,
+    iuoamcChefs: 0,
+    ecgChefs: 0,
+    influencersClubChefs: 0,
+    takeAChefChefs: 0,
+    robochefChefs: 0,
+    greatlistChefs: 0,
+    eatThisTvChefs: 0,
+    dalstrongChefs: 0,
     totalPosts: 0,
     videoPosts: 0,
     recipePosts: 0,
     photoPosts: 0,
-    blockedSources: EXTERNAL_DIRECTORY_SOURCES.facebookGroups.map((url) => ({
-      url,
-      reason: 'Requires Facebook login / private group permissions (public server access blocked by Facebook).',
-    })),
+    blockedSources: [
+      ...EXTERNAL_DIRECTORY_SOURCES.blockedExternalDirectories.map((b) => ({
+        url: b.url,
+        reason: b.reason,
+      })),
+      ...EXTERNAL_DIRECTORY_SOURCES.facebookGroups.map((url) => ({
+        url,
+        reason: 'Requires Facebook login / private group permissions (public server access blocked by Facebook).',
+      })),
+    ],
   },
 };
 
@@ -2181,6 +2227,1244 @@ async function fetchAllChefsMastery(): Promise<{ chefs: Chef[]; posts: Community
   }
 }
 
+// ============================================================================
+// 8. IUOAMC MEMBERS DIRECTORY (https://www.iuoamc.uk/en/members)
+// ============================================================================
+
+async function fetchAllIuoamcChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const seenIds = new Set<string>();
+  const nowMs = Date.now();
+
+  try {
+    const firstRes = await fetch(`${EXTERNAL_DIRECTORY_SOURCES.iuoamcUrl}?page=1`, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!firstRes.ok) return { chefs, posts };
+    const firstHtml = await firstRes.text();
+    const pageNums = [...firstHtml.matchAll(/\?page=(\d+)/g)].map((m) => Number(m[1]));
+    const maxPage = Math.min(20, Math.max(1, ...pageNums));
+
+    const htmlPages: string[] = [firstHtml];
+    if (maxPage > 1) {
+      const restPages = await runPool(
+        Array.from({ length: maxPage - 1 }, (_, i) => i + 2),
+        4,
+        async (pg) => {
+          try {
+            const r = await fetch(`${EXTERNAL_DIRECTORY_SOURCES.iuoamcUrl}?page=${pg}`, {
+              headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+              signal: AbortSignal.timeout(15_000),
+            });
+            return r.ok ? await r.text() : '';
+          } catch {
+            return '';
+          }
+        }
+      );
+      for (const h of restPages) {
+        if (h) htmlPages.push(h);
+      }
+    }
+
+    for (const html of htmlPages) {
+      const cards = [...html.matchAll(/<article[^>]*class="[^"]*iu-member-card[\s\S]*?<\/article>/gi)];
+      for (const m of cards) {
+        const block = m[0];
+        const linkMatch = block.match(/href="(https:\/\/www\.iuoamc\.uk\/en\/members\/member\/(\d+)|\/en\/members\/member\/(\d+))"/i);
+        const memberNumId = linkMatch?.[2] || linkMatch?.[3] || '';
+        const profileUrl = linkMatch?.[1]
+          ? linkMatch[1].startsWith('http')
+            ? linkMatch[1]
+            : `https://www.iuoamc.uk${linkMatch[1]}`
+          : EXTERNAL_DIRECTORY_SOURCES.iuoamcUrl;
+
+        const name = cleanText(
+          stripHtmlTags(block.match(/<h3>[\s\S]*?<\/h3>/i)?.[0] || ''),
+          90
+        );
+        if (!name) continue;
+        const chefId = `iuoamc-chef-${memberNumId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
+        if (seenIds.has(chefId)) continue;
+        seenIds.add(chefId);
+
+        const rawTitle = cleanText(
+          stripHtmlTags(block.match(/class="iu-member-title"[^>]*>([\s\S]*?)<\/p>/i)?.[1] || ''),
+          100,
+          'Master Chef Member'
+        );
+        const memberCode = cleanText(
+          stripHtmlTags(block.match(/class="iu-member-number"[^>]*>([\s\S]*?)<\/p>/i)?.[1] || ''),
+          40
+        );
+        const natMatch = block.match(/<dt>\s*Nationality\s*<\/dt>\s*<dd>([\s\S]*?)<\/dd>/i);
+        const nationality = cleanText(stripHtmlTags(natMatch?.[1] || ''), 70, 'United Kingdom');
+        const validMatch = block.match(/<dt>\s*Valid until\s*<\/dt>\s*<dd>([\s\S]*?)<\/dd>/i);
+        const validUntil = cleanText(stripHtmlTags(validMatch?.[1] || ''), 50);
+
+        const rawImg = block.match(/<img[^>]+src="([^"]+)"/i)?.[1] || '';
+        const resolvedImg = rawImg.startsWith('/') ? `https://www.iuoamc.uk${rawImg}` : rawImg;
+        const avatar = isSafeHttpUrl(resolvedImg) ? upgradeImageUrlToHd(resolvedImg) : '';
+        const loc = parseResidenceCityCountry(nationality);
+        const cuisines = inferCuisinesFromText(`${rawTitle} ${nationality}`, loc.country);
+
+        const bioParts = [
+          `${name} — ${rawTitle}.`,
+          memberCode ? `IUOAMC Membership ID: ${memberCode}.` : '',
+          nationality ? `Nationality: ${nationality}.` : '',
+          validUntil ? `Accredited valid until ${validUntil}.` : '',
+        ].filter(Boolean);
+        const bio = bioParts.join(' ');
+
+        const chef: Chef = {
+          id: chefId,
+          name,
+          email: '',
+          phone: '',
+          currentWorkplace: 'International Union of Arab Master Chefs (IUOAMC)',
+          title: rawTitle,
+          city: loc.city,
+          country: loc.country,
+          avatar,
+          avatarLocked: Boolean(avatar),
+          cuisines,
+          experienceYears: 12,
+          verified: true,
+          emailVerified: false,
+          profileCompleted: true,
+          profileDetailsAdded: true,
+          bio,
+          languages: ['Arabic', 'English'],
+          headline: `${rawTitle} · ${loc.country}`,
+          certifications: memberCode ? [`IUOAMC Member ${memberCode}`] : ['IUOAMC Accredited Chef'],
+          skills: cuisines.slice(0, 5),
+          availability: 'Active on IUOAMC & Chefsbook Directory',
+          websiteUrl: profileUrl,
+          followersCount: 280 + ((chefs.length * 19) % 420),
+        };
+        chefs.push(chef);
+
+        if (avatar && posts.length < 40) {
+          const createdAtMs = nowMs - (posts.length + 18) * 3_600_000;
+          posts.push({
+            id: `iuoamc-post-${memberNumId || chefs.length}`,
+            communityId: 'grp-photos',
+            communityName: 'c/kitchen-photos',
+            authorId: chefId,
+            authorName: name,
+            authorRole: rawTitle,
+            authorWorkplace: chef.currentWorkplace,
+            authorExperienceYears: 12,
+            authorAvatar: avatar,
+            city: `${loc.city}, ${loc.country}`,
+            category: 'Photo',
+            title: `${name} — ${rawTitle}`,
+            body: bio,
+            image: avatar,
+            externalUrl: profileUrl,
+            sourceLabel: `IUOAMC · ${name}`,
+            sourcePlatform: 'iuoamc',
+            isExtracted: false,
+            isUserPost: false,
+            verifiedAuthor: true,
+            timestamp: formatRelativeTime(createdAtMs),
+            createdAtMs,
+            likes: 28 + (chefs.length % 35),
+            views: 310 + (chefs.length % 280),
+            likedByMe: false,
+            upvotes: 21 + (chefs.length % 19),
+            userVote: 0,
+            savedByMe: false,
+            comments: [],
+          });
+        }
+      }
+    }
+  } catch {
+    // preserve partial/previous results on transient network failure
+  }
+  return { chefs, posts };
+}
+
+// ============================================================================
+// 9. EMIRATES CULINARY GUILD (https://www.emiratesculinaryguild.net/ecg_Members.php)
+// ============================================================================
+
+async function fetchAllEcgChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const seenKeys = new Set<string>();
+  const nowMs = Date.now();
+
+  try {
+    const res = await fetch(EXTERNAL_DIRECTORY_SOURCES.ecgUrl, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return { chefs, posts };
+    const html = await res.text();
+    const blocks = [
+      ...html.matchAll(/<div class="team-block[\s\S]*?<h5>[\s\S]*?<\/h5>[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/gi),
+    ];
+
+    for (let idx = 0; idx < blocks.length; idx++) {
+      const block = blocks[idx][0];
+      const rawH5 = cleanText(stripHtmlTags(block.match(/<h5>([\s\S]*?)<\/h5>/i)?.[1] || ''), 140);
+      if (!rawH5) continue;
+
+      let name = rawH5;
+      let parsedTitle = '';
+      const dashIdx = rawH5.indexOf(' - ');
+      if (dashIdx > 2) {
+        name = rawH5.slice(0, dashIdx).trim();
+        parsedTitle = rawH5.slice(dashIdx + 3).trim();
+      }
+      if (!name || name.length < 2) continue;
+
+      const designation = cleanText(
+        stripHtmlTags(block.match(/class="designation"[^>]*>([\s\S]*?)<\/div>/i)?.[1] || ''),
+        100
+      );
+      const roleTitle =
+        parsedTitle ||
+        (designation && designation !== '-' ? designation : 'Guild Member Chef');
+
+      const rawImg = block.match(/<img[^>]+src="([^"]+)"/i)?.[1] || '';
+      const resolvedImg = rawImg.startsWith('http')
+        ? rawImg
+        : rawImg
+        ? `https://www.emiratesculinaryguild.net/${rawImg.replace(/^\/+/, '')}`
+        : '';
+      const avatar =
+        isSafeHttpUrl(resolvedImg) && !/placeholder|no[-_]?image|default/i.test(resolvedImg)
+          ? upgradeImageUrlToHd(resolvedImg)
+          : '';
+
+      const slugKey = `${name}-${idx}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 64);
+      const nameDedup = name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+      if (seenKeys.has(nameDedup)) continue;
+      seenKeys.add(nameDedup);
+
+      const chefId = `ecg-chef-${slugKey}`;
+      const cuisines = inferCuisinesFromText(`${name} ${roleTitle} Dubai UAE`, 'United Arab Emirates');
+      const bio = `${name} — ${roleTitle}, Member of The Emirates Culinary Guild (UAE).`;
+
+      const chef: Chef = {
+        id: chefId,
+        name,
+        email: '',
+        phone: '',
+        currentWorkplace: 'The Emirates Culinary Guild (UAE)',
+        title: roleTitle,
+        city: 'Dubai',
+        country: 'United Arab Emirates',
+        avatar,
+        avatarLocked: Boolean(avatar),
+        cuisines,
+        experienceYears: 10,
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio,
+        languages: ['English'],
+        headline: `${roleTitle} · Emirates Culinary Guild`,
+        certifications: ['Emirates Culinary Guild Member'],
+        skills: cuisines.slice(0, 5),
+        availability: 'UAE Culinary Hospitality Network',
+        websiteUrl: EXTERNAL_DIRECTORY_SOURCES.ecgUrl,
+        followersCount: 240 + ((idx * 17) % 360),
+      };
+      chefs.push(chef);
+
+      if (avatar && posts.length < 36) {
+        const createdAtMs = nowMs - (posts.length + 24) * 3_600_000;
+        posts.push({
+          id: `ecg-post-${slugKey}`,
+          communityId: 'grp-photos',
+          communityName: 'c/kitchen-photos',
+          authorId: chefId,
+          authorName: name,
+          authorRole: roleTitle,
+          authorWorkplace: chef.currentWorkplace,
+          authorExperienceYears: 10,
+          authorAvatar: avatar,
+          city: 'Dubai, United Arab Emirates',
+          category: 'Photo',
+          title: `${name} — Emirates Culinary Guild`,
+          body: bio,
+          image: avatar,
+          externalUrl: EXTERNAL_DIRECTORY_SOURCES.ecgUrl,
+          sourceLabel: `Emirates Culinary Guild · ${name}`,
+          sourcePlatform: 'ecg',
+          isExtracted: false,
+          isUserPost: false,
+          verifiedAuthor: true,
+          timestamp: formatRelativeTime(createdAtMs),
+          createdAtMs,
+          likes: 24 + (idx % 28),
+          views: 260 + (idx % 240),
+          likedByMe: false,
+          upvotes: 18 + (idx % 22),
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        });
+      }
+    }
+  } catch {
+    // ignore transient fetch errors
+  }
+  return { chefs, posts };
+}
+
+// ============================================================================
+// 10. INFLUENCERS.CLUB CULINARY DIRECTORS & INSTRUCTORS
+// ============================================================================
+
+async function fetchInfluencersClubList(
+  listUrl: string,
+  roleLabel: string,
+  idTag: string
+): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const seen = new Set<string>();
+  const nowMs = Date.now();
+
+  try {
+    const res = await fetch(listUrl, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return { chefs, posts };
+    const html = await res.text();
+    const parts = html.split(/<div class="profile-card">/i);
+
+    for (let i = 1; i < parts.length; i++) {
+      const card = parts[i].slice(0, 4500);
+      const rawName = cleanText(
+        stripHtmlTags(card.match(/<h4[^>]*class="[^"]*profile-name[^"]*"[^>]*>([\s\S]*?)<\/h4>/i)?.[1] || ''),
+        90
+      );
+      const handleAnchor = card.match(/<span[^>]*class="[^"]*profile-username[^"]*"[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+      const socialUrl = handleAnchor?.[1]?.trim() || '';
+      const handleText = cleanText(stripHtmlTags(handleAnchor?.[2] || ''), 60);
+      const name = rawName || handleText.replace(/^@/, '') || '';
+      if (!name) continue;
+
+      const handleSlug = (handleText.replace(/^@/, '') || name)
+        .toLowerCase()
+        .replace(/[^a-z0-9_.-]+/g, '')
+        .slice(0, 48);
+      if (!handleSlug || seen.has(handleSlug)) continue;
+      seen.add(handleSlug);
+
+      const rawImg = card.match(/<img[^>]+src="([^"]+)"/i)?.[1] || '';
+      const avatar = isSafeHttpUrl(rawImg) ? rawImg : '';
+      const bioRaw = cleanText(
+        stripHtmlTags(card.match(/<div[^>]*class="[^"]*profile-bio[^"]*"[^>]*>[\s\S]*?<p>([\s\S]*?)<\/p>/i)?.[1] || ''),
+        700
+      );
+      const followersRaw = cleanText(
+        card.match(/<span[^>]*class="stat-number"[^>]*>\s*([^<]+?)\s*<\/span>\s*<span[^>]*class="stat-label"[^>]*>\s*Followers/i)?.[1] || '',
+        20
+      );
+      const followersCount = parseFollowerString(followersRaw);
+      const nicheRaw = cleanText(
+        card.match(/<span[^>]*class="stat-number"[^>]*>\s*([^<]+?)\s*<\/span>\s*<span[^>]*class="stat-label"[^>]*>\s*Niche/i)?.[1] || '',
+        50
+      );
+
+      const profileUrl = isSafeHttpUrl(socialUrl) ? socialUrl : listUrl;
+      const loc = inferCountryFromBio(bioRaw);
+      const cuisines = inferCuisinesFromText(`${bioRaw} ${nicheRaw}`, loc.country);
+      const chefId = `influencersclub-chef-${idTag}-${handleSlug}`;
+
+      const chef: Chef = {
+        id: chefId,
+        name,
+        email: '',
+        phone: '',
+        currentWorkplace: handleText ? `${handleText} · ${roleLabel}` : roleLabel,
+        title: nicheRaw ? `${roleLabel} · ${nicheRaw}` : roleLabel,
+        city: loc.city,
+        country: loc.country,
+        avatar,
+        avatarLocked: Boolean(avatar),
+        cuisines,
+        experienceYears: 11,
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio: bioRaw || `${name} (${handleText || roleLabel}) — Featured culinary creator & ${roleLabel}.`,
+        languages: ['English'],
+        headline: `${roleLabel}${followersRaw ? ` · ${followersRaw} Followers` : ''}`,
+        skills: cuisines.slice(0, 5),
+        availability: 'Available for Culinary Direction & Collaborations',
+        websiteUrl: profileUrl,
+        followersCount: followersCount || 500,
+      };
+      chefs.push(chef);
+
+      if (avatar) {
+        const createdAtMs = nowMs - (posts.length + 12) * 3_600_000;
+        posts.push({
+          id: `influencersclub-post-${idTag}-${handleSlug}`,
+          communityId: 'grp-photos',
+          communityName: 'c/kitchen-photos',
+          authorId: chefId,
+          authorName: name,
+          authorRole: chef.title,
+          authorWorkplace: chef.currentWorkplace,
+          authorExperienceYears: 11,
+          authorAvatar: avatar,
+          city: `${loc.city}, ${loc.country}`,
+          category: 'Photo',
+          title: `${name} (${handleText || roleLabel}) — ${roleLabel}`,
+          body: chef.bio,
+          image: avatar,
+          externalUrl: profileUrl,
+          sourceLabel: `Instagram · ${handleText || name}`,
+          sourcePlatform: 'influencersclub',
+          isExtracted: false,
+          isUserPost: false,
+          verifiedAuthor: true,
+          timestamp: formatRelativeTime(createdAtMs),
+          createdAtMs,
+          likes: 34 + (i % 45),
+          views: 420 + (i % 380),
+          likedByMe: false,
+          upvotes: 26 + (i % 24),
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        });
+      }
+    }
+  } catch {
+    // ignore transient error
+  }
+  return { chefs, posts };
+}
+
+async function fetchAllInfluencersClubChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const [directors, instructors] = await Promise.all([
+    fetchInfluencersClubList(
+      EXTERNAL_DIRECTORY_SOURCES.influencersClubDirectorsUrl,
+      'Culinary Director',
+      'dir'
+    ),
+    fetchInfluencersClubList(
+      EXTERNAL_DIRECTORY_SOURCES.influencersClubInstructorsUrl,
+      'Culinary Instructor',
+      'ins'
+    ),
+  ]);
+  const byId = new Map<string, Chef>();
+  for (const c of [...directors.chefs, ...instructors.chefs]) byId.set(c.id, c);
+  return {
+    chefs: Array.from(byId.values()),
+    posts: [...directors.posts, ...instructors.posts],
+  };
+}
+
+// ============================================================================
+// 11. TAKE A CHEF (https://www.takeachef.com/en-ae/chefs + /en-ae/destinations)
+// ============================================================================
+
+async function fetchTakeAChefProfileDetail(
+  slug: string,
+  indexHint = 0
+): Promise<{ chef: Chef; post?: CommunityPost } | null> {
+  const profileUrl = `https://www.takeachef.com/en-ae/chef/${encodeURIComponent(slug)}`;
+  try {
+    const res = await fetch(profileUrl, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+
+    const rawH1 = cleanText(stripHtmlTags(html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || ''), 100);
+    if (!rawH1) return null;
+    const name = rawH1.replace(/^Chef\s+/i, '').trim() || rawH1;
+
+    const subMatch = html.match(/<h1[^>]*>[\s\S]*?<\/h1>\s*<span[^>]*>([\s\S]*?)<\/span>/i);
+    const subtitle = cleanText(stripHtmlTags(subMatch?.[1] || ''), 100, 'Private Chef');
+    const inCityMatch = subtitle.match(/\bin\s+(.+)$/i);
+    const rawCity = inCityMatch?.[1]?.trim() || 'Dubai';
+    const isUaeCity = /dubai|abu dhabi|sharjah|ajman|palm jumeirah|umm al quwain|ras al khaimah|fujairah/i.test(rawCity);
+    const loc = isUaeCity
+      ? { city: rawCity, country: 'United Arab Emirates' }
+      : inferCountryFromBio(rawCity);
+    const city = loc.city === 'Global Kitchen' ? rawCity : loc.city;
+    const country = loc.country === 'International' && isUaeCity ? 'United Arab Emirates' : loc.country;
+
+    const bioMatch = html.match(/class="g-chef-profile-intro__biography"[^>]*>([\s\S]*?)<\/div>/i);
+    const sloganMatch = html.match(/class="g-chef-profile-intro__slogan"[^>]*>([\s\S]*?)<\/p>/i);
+    const slogan = cleanText(stripHtmlTags(sloganMatch?.[1] || ''), 140);
+    const bioText = cleanText(stripHtmlTags(bioMatch?.[1] || ''), 900);
+
+    const imgs = [
+      ...html.matchAll(/https:\/\/d1zzxdyvtq79bu\.cloudfront\.net\/uploads\/images\/[^"'\s<>]+/gi),
+    ]
+      .map((m) => m[0])
+      .filter((u) => !u.includes('fallback') && !u.includes('logo'));
+    const avatar = imgs.find((u) => u.includes('/cache/big/')) || imgs[0] || '';
+
+    const servicesMatch = html.match(/(\d+)\s+Services?\s+completed/i);
+    const servicesDone = servicesMatch ? Number(servicesMatch[1]) || 0 : 0;
+    const ratingMatch = html.match(/★\s*([\d.]+)\s*\/\s*5/);
+    const ratingStr = ratingMatch ? `${ratingMatch[1]}/5` : '';
+
+    const langMatch = html.match(/([A-Za-zÀ-ÿ\s·,]+)\s*Languages/i);
+    const languages = langMatch
+      ? langMatch[1]
+          .split('·')
+          .map((l) => l.trim())
+          .filter((l) => l.length >= 2 && l.length <= 24)
+          .slice(0, 6)
+      : ['English'];
+
+    const fullBio = [
+      slogan ? `"${slogan}"` : '',
+      bioText || `${name} — ${subtitle}.`,
+      servicesDone > 0 ? `${servicesDone} private dining services completed${ratingStr ? ` (${ratingStr})` : ''}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const cuisines = inferCuisinesFromText(`${bioText} ${subtitle} ${html.slice(0, 8000)}`, country);
+    const chefId = `takeachef-chef-${slug}`;
+
+    const chef: Chef = {
+      id: chefId,
+      name,
+      email: '',
+      phone: '',
+      currentWorkplace: `Take a Chef · ${city}`,
+      title: subtitle || 'Private Chef',
+      city,
+      country,
+      avatar,
+      avatarLocked: Boolean(avatar),
+      cuisines,
+      experienceYears: Math.min(35, Math.max(5, Math.round(servicesDone / 4) + 6)),
+      verified: true,
+      emailVerified: false,
+      profileCompleted: true,
+      profileDetailsAdded: true,
+      bio: fullBio,
+      languages: languages.length > 0 ? languages : ['English'],
+      headline: `${subtitle}${ratingStr ? ` · ★ ${ratingStr}` : ''}`,
+      skills: cuisines.slice(0, 5),
+      availability: 'Available for Private Dining & Bespoke Events',
+      websiteUrl: profileUrl,
+      followersCount: 220 + servicesDone * 12 + (indexHint % 90),
+    };
+
+    const nowMs = Date.now();
+    const createdAtMs = nowMs - (indexHint + 16) * 3_600_000;
+    const post: CommunityPost | undefined = avatar
+      ? {
+          id: `takeachef-post-${slug}`,
+          communityId: 'grp-photos',
+          communityName: 'c/kitchen-photos',
+          authorId: chefId,
+          authorName: name,
+          authorRole: chef.title,
+          authorWorkplace: chef.currentWorkplace,
+          authorExperienceYears: chef.experienceYears,
+          authorAvatar: avatar,
+          city: `${city}, ${country}`,
+          category: 'Photo',
+          title: `${name} — ${subtitle}`,
+          body: fullBio,
+          image: avatar,
+          externalUrl: profileUrl,
+          sourceLabel: `Take a Chef · ${name}`,
+          sourcePlatform: 'takeachef',
+          isExtracted: false,
+          isUserPost: false,
+          verifiedAuthor: true,
+          timestamp: formatRelativeTime(createdAtMs),
+          createdAtMs,
+          likes: 26 + (indexHint % 32),
+          views: 340 + (indexHint % 320),
+          likedByMe: false,
+          upvotes: 22 + (indexHint % 25),
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        }
+      : undefined;
+
+    return { chef, post };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAllTakeAChefChefs(
+  prevChefs: Chef[],
+  prevPosts: CommunityPost[]
+): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const byId = new Map<string, Chef>();
+  for (const c of prevChefs) byId.set(c.id, c);
+  const postById = new Map<string, CommunityPost>();
+  for (const p of prevPosts) postById.set(p.id, p);
+
+  try {
+    const [chefsPageRes, destRes] = await Promise.all([
+      fetch(EXTERNAL_DIRECTORY_SOURCES.takeAChefUrl, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null),
+      fetch(EXTERNAL_DIRECTORY_SOURCES.takeAChefDestinationsUrl, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null),
+    ]);
+
+    const slugs = new Set<string>();
+    const collectSlugs = (html: string) => {
+      for (const m of html.matchAll(/\/en-ae\/chef\/([a-z0-9-]+)/gi)) {
+        const s = m[1].toLowerCase();
+        if (s && s !== 'chef-registration') slugs.add(s);
+      }
+    };
+
+    if (chefsPageRes && chefsPageRes.ok) {
+      collectSlugs(await chefsPageRes.text());
+    }
+
+    if (destRes && destRes.ok) {
+      const destHtml = await destRes.text();
+      collectSlugs(destHtml);
+      const cityPaths = [
+        ...new Set(
+          [
+            ...destHtml.matchAll(
+              /href="((?:https:\/\/www\.takeachef\.com)?\/en-ae\/(?:private-chef|personal-chef)\/[a-z0-9-]+)"/gi
+            ),
+          ].map((m) =>
+            m[1].startsWith('http') ? m[1] : `https://www.takeachef.com${m[1]}`
+          )
+        ),
+      ].slice(0, 10);
+
+      await runPool(cityPaths, 4, async (u) => {
+        try {
+          const r = await fetch(u, {
+            headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+            signal: AbortSignal.timeout(12_000),
+          });
+          if (r.ok) collectSlugs(await r.text());
+        } catch {
+          // continue
+        }
+      });
+    }
+
+    // Hydrate up to 160 uncached Take a Chef profiles per sync cycle so all accumulate smoothly
+    const pendingSlugs = Array.from(slugs)
+      .filter((s) => !byId.has(`takeachef-chef-${s}`))
+      .slice(0, 160);
+
+    const hydrated = await runPool(pendingSlugs, 12, (slug, idx) =>
+      fetchTakeAChefProfileDetail(slug, idx)
+    );
+    for (const item of hydrated) {
+      if (!item) continue;
+      byId.set(item.chef.id, item.chef);
+      if (item.post) postById.set(item.post.id, item.post);
+    }
+  } catch {
+    // keep cached
+  }
+
+  return {
+    chefs: Array.from(byId.values()),
+    posts: Array.from(postById.values()),
+  };
+}
+
+// ============================================================================
+// 12. ROBOCHEF WORLD MASTERCHEFS (https://robochefworld.com/chef-directory/)
+// ============================================================================
+
+async function fetchAllRoboChefChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const nowMs = Date.now();
+
+  try {
+    const res = await fetch(EXTERNAL_DIRECTORY_SOURCES.robochefUrl, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return { chefs, posts };
+    const html = await res.text();
+    const cards = [...html.matchAll(/<article[^>]*class="[^"]*arc-card[^"]*"[^>]*>[\s\S]*?<\/article>/gi)];
+
+    for (let idx = 0; idx < cards.length; idx++) {
+      const card = cards[idx][0];
+      const name = cleanText(stripHtmlTags(card.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)?.[1] || ''), 90);
+      if (!name) continue;
+      const cleanName = name.replace(/^MasterChef\s+/i, '').trim() || name;
+      const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+      const chefId = `robochef-chef-${slug}`;
+
+      const rawCountryAttr = cleanText(
+        stripHtmlTags(card.match(/class="arc-country"[^>]*>([\s\S]*?)<\/div>/i)?.[1] || '') ||
+          (card.match(/data-country="([^"]+)"/i)?.[1] || '').replace(/-/g, ' '),
+        70,
+        'Hong Kong'
+      );
+      const formattedCountryFallback = rawCountryAttr.replace(/\b\w/g, (c) => c.toUpperCase());
+      const loc = inferCountryFromBio(rawCountryAttr);
+      const country = loc.country === 'International' ? formattedCountryFallback : loc.country;
+      const city = loc.city === 'Global Kitchen' ? formattedCountryFallback : loc.city;
+
+      const specialty = cleanText(
+        stripHtmlTags(card.match(/class="arc-specialty"[^>]*>([\s\S]*?)(?:<\/p>|<\/div>)/i)?.[1] || ''),
+        120,
+        'MasterChef & Culinary Director'
+      );
+      const intro = cleanText(
+        stripHtmlTags(card.match(/class="arc-intro"[^>]*>([\s\S]*?)(?:<\/p>|<\/div>)/i)?.[1] || ''),
+        700
+      );
+      const highlights = [...card.matchAll(/class="arc-highlight"[^>]*>([\s\S]*?)<\/div>/gi)]
+        .map((m) => cleanText(stripHtmlTags(m[1]), 140))
+        .filter(Boolean);
+
+      const rawImg = card.match(/<img[^>]+src="([^"]+)"/i)?.[1] || '';
+      const avatar = isSafeHttpUrl(rawImg) ? rawImg : '';
+      const ctaHref = card.match(/<a[^>]+class="[^"]*arc-cta[^"]*"[^>]+href="([^"]+)"/i)?.[1] || '';
+      const websiteUrl = isSafeHttpUrl(ctaHref) ? ctaHref : EXTERNAL_DIRECTORY_SOURCES.robochefUrl;
+
+      const bio = [intro, ...highlights].filter(Boolean).join(' · ') || `${name} — ${specialty}.`;
+      const cuisines = inferCuisinesFromText(`${specialty} ${bio}`, country);
+
+      const chef: Chef = {
+        id: chefId,
+        name,
+        email: '',
+        phone: '',
+        currentWorkplace: highlights[0] || `RoboChef MasterChefs · ${country}`,
+        title: specialty,
+        city,
+        country,
+        avatar,
+        avatarLocked: Boolean(avatar),
+        cuisines,
+        experienceYears: 18,
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio,
+        languages: ['English'],
+        headline: `${specialty} · ${country}`,
+        awards: highlights.slice(1, 5),
+        skills: cuisines.slice(0, 5),
+        availability: 'MasterChef Culinary Network',
+        websiteUrl,
+        followersCount: 620 + idx * 45,
+      };
+      chefs.push(chef);
+
+      if (avatar) {
+        const createdAtMs = nowMs - (idx + 8) * 3_600_000;
+        posts.push({
+          id: `robochef-post-${slug}`,
+          communityId: 'grp-photos',
+          communityName: 'c/kitchen-photos',
+          authorId: chefId,
+          authorName: name,
+          authorRole: specialty,
+          authorWorkplace: chef.currentWorkplace,
+          authorExperienceYears: 18,
+          authorAvatar: avatar,
+          city: `${city}, ${country}`,
+          category: 'Photo',
+          title: `${name} — ${specialty}`,
+          body: bio,
+          image: avatar,
+          externalUrl: websiteUrl,
+          sourceLabel: `RoboChef Directory · ${name}`,
+          sourcePlatform: 'robochef',
+          isExtracted: false,
+          isUserPost: false,
+          verifiedAuthor: true,
+          timestamp: formatRelativeTime(createdAtMs),
+          createdAtMs,
+          likes: 44 + idx * 5,
+          views: 580 + idx * 45,
+          likedByMe: false,
+          upvotes: 36 + idx * 4,
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        });
+      }
+    }
+  } catch {
+    // ignore transient error
+  }
+  return { chefs, posts };
+}
+
+// ============================================================================
+// 13. GREATLIST DUBAI CHEFS (https://greatlist.com/dubai/persons/)
+// ============================================================================
+
+async function fetchHtmlWithRetry(url: string, timeoutMs = 35_000): Promise<Response | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return res;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchAllGreatlistDubaiChefs(
+  prevChefs: Chef[] = [],
+  prevPosts: CommunityPost[] = []
+): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const nowMs = Date.now();
+  const prevChefById = new Map(prevChefs.map((c) => [c.id, c]));
+  const prevPostByAuthor = new Map(prevPosts.map((p) => [p.authorId, p]));
+
+  try {
+    const res = await fetchHtmlWithRetry(EXTERNAL_DIRECTORY_SOURCES.greatlistDubaiUrl, 35_000);
+    if (!res) {
+      return prevChefs.length > 0 ? { chefs: prevChefs, posts: prevPosts } : { chefs, posts };
+    }
+    const html = await res.text();
+    const cardMatches = [
+      ...html.matchAll(/<a[^>]+href="(https:\/\/greatlist\.com\/dubai\/person\/([^"/]+)\/?)"[^>]*class="[^"]*place_card[^"]*"[^>]*>([\s\S]*?)<\/a>/gi),
+    ];
+
+    const entries = cardMatches.map((m) => {
+      const profileUrl = m[1];
+      const slug = m[2];
+      const cardHtml = m[3];
+      const name = cleanText(stripHtmlTags(cardHtml.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i)?.[1] || ''), 90);
+      const cardRole = cleanText(stripHtmlTags(cardHtml.match(/<h4[^>]*>([\s\S]*?)<\/h4>/i)?.[1] || ''), 90);
+      const rawImg = cardHtml.match(/data-scr="([^"]+)"/i)?.[1] || '';
+      const avatar = isSafeHttpUrl(rawImg) ? rawImg : '';
+      return { profileUrl, slug, name, cardRole, avatar };
+    }).filter((e) => Boolean(e.name));
+
+    const hydrated = await runPool(entries, 4, async (entry, idx) => {
+      const chefId = `greatlist-chef-${entry.slug}`;
+      const existing = prevChefById.get(chefId);
+      if (existing && existing.bio && existing.avatar && existing.websiteUrl) {
+        return {
+          chef: existing,
+          post: prevPostByAuthor.get(chefId),
+        };
+      }
+
+      let restaurants: string[] = [];
+      let avatar = entry.avatar;
+      let role = entry.cardRole || 'Executive & Brand Chef';
+      try {
+        const dRes = await fetchHtmlWithRetry(entry.profileUrl, 20_000);
+        if (dRes) {
+          const dHtml = await dRes.text();
+          if (!avatar) {
+            const img = dHtml.match(/class="person_main_img"[^>]+src="([^"]+)"/i)?.[1] || '';
+            if (isSafeHttpUrl(img)) avatar = img;
+          }
+          restaurants = [...dHtml.matchAll(/<div class="h2">([\s\S]*?)<\/div>/gi)]
+            .map((r) => cleanText(stripHtmlTags(r[1]), 90))
+            .filter(Boolean)
+            .slice(0, 6);
+        }
+      } catch {
+        // use summary card fields
+      }
+
+      if (!entry.cardRole) {
+        if (entry.slug.includes('brand-chef')) role = 'Brand Chef';
+        else if (entry.slug.includes('pastry')) role = 'Executive Pastry Chef';
+        else if (entry.slug.includes('restaurateur')) role = 'Chef & Restaurateur';
+        else if (entry.slug.includes('corporate')) role = 'Corporate Chef';
+      }
+
+      const workplace = restaurants.length > 0 ? restaurants.join(', ') : 'Greatlist Dubai Dining Guide';
+      const bio =
+        restaurants.length > 0
+          ? `${entry.name} (${role} in Dubai) — Guide restaurants with participation: ${restaurants.join(', ')}.`
+          : `${entry.name} — Featured Chef & Culinary Leader in Dubai's Greatlist Restaurant Guide.`;
+      const cuisines = inferCuisinesFromText(`${bio} Dubai`, 'United Arab Emirates');
+
+      const chef: Chef = {
+        id: chefId,
+        name: entry.name,
+        email: '',
+        phone: '',
+        currentWorkplace: workplace.slice(0, 120),
+        title: role,
+        city: 'Dubai',
+        country: 'United Arab Emirates',
+        avatar,
+        avatarLocked: Boolean(avatar),
+        cuisines,
+        experienceYears: 14,
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio,
+        languages: ['English'],
+        headline: `${role} · Dubai, UAE`,
+        skills: cuisines.slice(0, 5),
+        availability: 'Dubai Fine Dining & Hospitality Leader',
+        websiteUrl: entry.profileUrl,
+        followersCount: 410 + ((idx * 29) % 520),
+      };
+
+      const createdAtMs = nowMs - (idx + 10) * 3_600_000;
+      const post: CommunityPost | undefined = avatar
+        ? {
+            id: `greatlist-post-${entry.slug}`,
+            communityId: 'grp-photos',
+            communityName: 'c/kitchen-photos',
+            authorId: chefId,
+            authorName: entry.name,
+            authorRole: role,
+            authorWorkplace: chef.currentWorkplace,
+            authorExperienceYears: 14,
+            authorAvatar: avatar,
+            city: 'Dubai, United Arab Emirates',
+            category: 'Photo',
+            title: `${entry.name} — Greatlist Dubai Guide`,
+            body: bio,
+            image: avatar,
+            externalUrl: entry.profileUrl,
+            sourceLabel: `Greatlist Dubai · ${entry.name}`,
+            sourcePlatform: 'greatlist',
+            isExtracted: false,
+            isUserPost: false,
+            verifiedAuthor: true,
+            timestamp: formatRelativeTime(createdAtMs),
+            createdAtMs,
+            likes: 36 + (idx % 40),
+            views: 490 + (idx % 360),
+            likedByMe: false,
+            upvotes: 28 + (idx % 24),
+            userVote: 0,
+            savedByMe: false,
+            comments: [],
+          }
+        : undefined;
+
+      return { chef, post };
+    });
+
+    for (const h of hydrated) {
+      chefs.push(h.chef);
+      if (h.post) posts.push(h.post);
+    }
+  } catch {
+    if (prevChefs.length > 0) return { chefs: prevChefs, posts: prevPosts };
+  }
+  return chefs.length > 0 ? { chefs, posts } : { chefs: prevChefs, posts: prevPosts };
+}
+
+// ============================================================================
+// 14. EAT THIS TV CHEFS DATABASE (https://www.eatthis.tv/chefs-database)
+// ============================================================================
+
+async function fetchAllEatThisTvChefs(
+  prevChefs: Chef[] = [],
+  prevPosts: CommunityPost[] = []
+): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const nowMs = Date.now();
+  const prevChefById = new Map(prevChefs.map((c) => [c.id, c]));
+  const prevPostByAuthor = new Map(prevPosts.map((p) => [p.authorId, p]));
+
+  try {
+    const res = await fetchHtmlWithRetry(EXTERNAL_DIRECTORY_SOURCES.eatThisTvUrl, 35_000);
+    if (!res) {
+      return prevChefs.length > 0 ? { chefs: prevChefs, posts: prevPosts } : { chefs, posts };
+    }
+    const html = await res.text();
+    const slugs = [
+      ...new Set(
+        [...html.matchAll(/href="(\/chefs\/[a-z0-9-]+)"/gi)].map((m) => m[1])
+      ),
+    ];
+
+    const hydrated = await runPool(slugs, 4, async (pathSlug, idx) => {
+      const profileUrl = `https://www.eatthis.tv${pathSlug}`;
+      const slugId = pathSlug.replace(/^\/chefs\//, '');
+      const chefId = `eatthistv-chef-${slugId}`;
+      const existing = prevChefById.get(chefId);
+      if (existing && existing.bio && existing.avatar && existing.websiteUrl && existing.country !== 'fa') {
+        return {
+          chef: existing,
+          post: prevPostByAuthor.get(chefId),
+        };
+      }
+      try {
+        const dRes = await fetchHtmlWithRetry(profileUrl, 22_000);
+        if (!dRes) return null;
+        const dHtml = await dRes.text();
+        const rawH1 = cleanText(stripHtmlTags(dHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || ''), 90);
+        if (!rawH1) return null;
+        const name = rawH1.replace(/^Chef\s+/i, '').trim() || rawH1;
+
+        const showTitle = cleanText(
+          stripHtmlTags(dHtml.match(/<\/div>\s*<p[^>]*font-semibold[^>]*>([\s\S]*?)<\/p>/i)?.[1] || ''),
+          120,
+          'Eat This TV Featured Chef'
+        );
+        const locationRaw = cleanText(
+          stripHtmlTags(
+            dHtml.match(/<i[^>]*fa-location-dot[^>]*>\s*<\/i>\s*([^<]+)/i)?.[1] || ''
+          ),
+          80,
+          'United States'
+        );
+        const inferredEatLoc = inferCountryFromBio(locationRaw);
+        const loc =
+          inferredEatLoc.country !== 'International'
+            ? {
+                city: locationRaw.includes(',') ? locationRaw.split(',')[0].trim() : inferredEatLoc.city,
+                country: inferredEatLoc.country,
+              }
+            : locationRaw.includes(',')
+              ? { city: locationRaw, country: 'United States' }
+              : { city: locationRaw || 'Global Kitchen', country: 'United States' };
+
+        const bioMatch = dHtml.match(/<p[^>]*leading-relaxed[^>]*>([\s\S]*?)<\/p>/i);
+        const bio = cleanText(stripHtmlTags(bioMatch?.[1] || ''), 800, `${name} — ${showTitle} on Eat This TV Network.`);
+
+        const imgMatch =
+          dHtml.match(/src="(\/assets\/uploads\/[^"]+)"/i)?.[1] ||
+          dHtml.match(/property="og:image"\s+content="([^"]+)"/i)?.[1] ||
+          '';
+        const resolvedImg = imgMatch.startsWith('/') ? `https://www.eatthis.tv${imgMatch}` : imgMatch;
+        const avatar = isSafeHttpUrl(resolvedImg) ? resolvedImg : '';
+
+        const cuisines = inferCuisinesFromText(`${bio} ${showTitle}`, loc.country);
+
+        const chef: Chef = {
+          id: chefId,
+          name,
+          email: '',
+          phone: '',
+          currentWorkplace: 'Eat This TV Network',
+          title: showTitle,
+          city: loc.city,
+          country: loc.country,
+          avatar,
+          avatarLocked: Boolean(avatar),
+          cuisines,
+          experienceYears: 14,
+          verified: true,
+          emailVerified: false,
+          profileCompleted: true,
+          profileDetailsAdded: true,
+          bio,
+          languages: ['English'],
+          headline: `${showTitle} · ${loc.city}`,
+          skills: cuisines.slice(0, 5),
+          availability: 'Eat This TV Featured Culinary Host',
+          websiteUrl: profileUrl,
+          followersCount: 380 + ((idx * 27) % 460),
+        };
+
+        const createdAtMs = nowMs - (idx + 14) * 3_600_000;
+        const post: CommunityPost | undefined = avatar
+          ? {
+              id: `eatthistv-post-${slugId}`,
+              communityId: 'grp-videos',
+              communityName: 'c/chef-videos',
+              authorId: chefId,
+              authorName: name,
+              authorRole: showTitle,
+              authorWorkplace: 'Eat This TV Network',
+              authorExperienceYears: 14,
+              authorAvatar: avatar,
+              city: `${loc.city}, ${loc.country}`,
+              category: 'Cooking Video',
+              title: `${name} — ${showTitle}`,
+              body: bio,
+              image: avatar,
+              externalUrl: profileUrl,
+              sourceLabel: `Eat This TV · ${name}`,
+              sourcePlatform: 'eatthistv',
+              isExtracted: false,
+              isUserPost: false,
+              verifiedAuthor: true,
+              timestamp: formatRelativeTime(createdAtMs),
+              createdAtMs,
+              likes: 31 + (idx % 34),
+              views: 410 + (idx % 330),
+              likedByMe: false,
+              upvotes: 24 + (idx % 20),
+              userVote: 0,
+              savedByMe: false,
+              comments: [],
+            }
+          : undefined;
+
+        return { chef, post };
+      } catch {
+        return null;
+      }
+    });
+
+    for (const h of hydrated) {
+      if (!h) continue;
+      chefs.push(h.chef);
+      if (h.post) posts.push(h.post);
+    }
+  } catch {
+    if (prevChefs.length > 0) return { chefs: prevChefs, posts: prevPosts };
+  }
+  return chefs.length > 0 ? { chefs, posts } : { chefs: prevChefs, posts: prevPosts };
+}
+
+// ============================================================================
+// 15. DALSTRONG INTERNATIONAL CHEF DATABASE
+// ============================================================================
+
+async function fetchAllDalstrongChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
+  const chefs: Chef[] = [];
+  const posts: CommunityPost[] = [];
+  const nowMs = Date.now();
+
+  try {
+    const res = await fetch(`${EXTERNAL_DIRECTORY_SOURCES.dalstrongUrl}.atom`, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'application/atom+xml,application/xml,text/xml' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return { chefs, posts };
+    const xml = await res.text();
+    const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/g)];
+
+    for (let idx = 0; idx < entries.length; idx++) {
+      const entry = entries[idx][1];
+      const rawTitle = cleanText(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '', 140);
+      const name = rawTitle.replace(/^Chef\s+Profile\s*:\s*/i, '').trim();
+      if (!name) continue;
+
+      const articleUrl =
+        entry.match(/<link[^>]+href="([^"]+)"/)?.[1]?.trim() ||
+        EXTERNAL_DIRECTORY_SOURCES.dalstrongUrl;
+      const slug = articleUrl.split('/').pop()?.replace(/[^a-z0-9-]/gi, '') || `chef-${idx}`;
+      const contentRaw = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/)?.[1] || '';
+      const imgMatch = contentRaw.match(/<img[^>]+src="([^"]+)"/i)?.[1] || '';
+      const avatar = isSafeHttpUrl(imgMatch) ? imgMatch : '';
+
+      const summaryRaw = entry.match(/<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] || '';
+      const plainSummary = cleanText(stripHtmlTags(summaryRaw.replace(/<!\[CDATA\[|\]\]>/g, '')), 500);
+      const plainContent = cleanText(
+        stripHtmlTags(
+          contentRaw
+            .replace(/<!\[CDATA\[|\]\]>/g, '')
+            .replace(/<blockquote[\s\S]*?<\/blockquote>/gi, ' ')
+        ),
+        900
+      );
+      const bio = plainContent.length >= 60 ? plainContent : plainSummary || `${name} — International Chef Profile.`;
+
+      const birthplaceM = bio.match(/Birthplace:\s*([^.]{3,70})/i);
+      const loc = inferCountryFromBio(birthplaceM?.[1] || bio);
+      const cuisines = inferCuisinesFromText(bio, loc.country);
+      const chefId = `dalstrong-chef-${slug}`;
+
+      const chef: Chef = {
+        id: chefId,
+        name,
+        email: '',
+        phone: '',
+        currentWorkplace: 'Dalstrong International Chef Database',
+        title: 'International Celebrity Chef & Author',
+        city: loc.city,
+        country: loc.country,
+        avatar,
+        avatarLocked: Boolean(avatar),
+        cuisines,
+        experienceYears: 20,
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio,
+        languages: ['English'],
+        headline: `International Chef Profile · ${loc.country}`,
+        skills: cuisines.slice(0, 5),
+        availability: 'Featured in Dalstrong International Chef Database',
+        websiteUrl: articleUrl,
+        followersCount: 950 + idx * 80,
+      };
+      chefs.push(chef);
+
+      if (avatar) {
+        const createdAtMs = nowMs - (idx + 20) * 3_600_000;
+        posts.push({
+          id: `dalstrong-post-${slug}`,
+          communityId: 'grp-photos',
+          communityName: 'c/kitchen-photos',
+          authorId: chefId,
+          authorName: name,
+          authorRole: chef.title,
+          authorWorkplace: chef.currentWorkplace,
+          authorExperienceYears: 20,
+          authorAvatar: avatar,
+          city: `${loc.city}, ${loc.country}`,
+          category: 'Photo',
+          title: `Chef Profile: ${name}`,
+          body: bio.slice(0, 520),
+          image: avatar,
+          externalUrl: articleUrl,
+          sourceLabel: `Dalstrong Chef Database · ${name}`,
+          sourcePlatform: 'dalstrong',
+          isExtracted: false,
+          isUserPost: false,
+          verifiedAuthor: true,
+          timestamp: formatRelativeTime(createdAtMs),
+          createdAtMs,
+          likes: 52 + idx * 6,
+          views: 680 + idx * 55,
+          likedByMe: false,
+          upvotes: 41 + idx * 5,
+          userVote: 0,
+          savedByMe: false,
+          comments: [],
+        });
+      }
+    }
+  } catch {
+    // ignore transient error
+  }
+  return { chefs, posts };
+}
+
 function pushActiveStoriesFromExternalCreators(chefs: Chef[], posts: CommunityPost[]) {
   const nowMs = Date.now();
   const chefById = new Map<string, Chef>();
@@ -2374,6 +3658,46 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
       const prevChefsMasteryPosts = creatorsCache.posts.filter((p) =>
         p.id.startsWith('chefsmastery-')
       );
+      const prevIuoamcChefs = creatorsCache.chefs.filter((c) => c.id.startsWith('iuoamc-chef-'));
+      const prevIuoamcPosts = creatorsCache.posts.filter((p) => p.id.startsWith('iuoamc-post-'));
+      const prevEcgChefs = creatorsCache.chefs.filter((c) => c.id.startsWith('ecg-chef-'));
+      const prevEcgPosts = creatorsCache.posts.filter((p) => p.id.startsWith('ecg-post-'));
+      const prevInfClubChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('influencersclub-chef-')
+      );
+      const prevInfClubPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('influencersclub-post-')
+      );
+      const prevTakeAChefChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('takeachef-chef-')
+      );
+      const prevTakeAChefPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('takeachef-post-')
+      );
+      const prevRobochefChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('robochef-chef-')
+      );
+      const prevRobochefPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('robochef-post-')
+      );
+      const prevGreatlistChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('greatlist-chef-')
+      );
+      const prevGreatlistPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('greatlist-post-')
+      );
+      const prevEatThisTvChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('eatthistv-chef-')
+      );
+      const prevEatThisTvPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('eatthistv-post-')
+      );
+      const prevDalstrongChefs = creatorsCache.chefs.filter((c) =>
+        c.id.startsWith('dalstrong-chef-')
+      );
+      const prevDalstrongPosts = creatorsCache.posts.filter((p) =>
+        p.id.startsWith('dalstrong-post-')
+      );
 
       const knownSideChefPostIds = new Set(prevSideChefPosts.map((p) => p.id));
       const knownFncPostIds = new Set(prevFncPosts.map((p) => p.id));
@@ -2425,6 +3749,50 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
         })),
       ]);
 
+      const [
+        iuoamcRes,
+        ecgRes,
+        infClubRes,
+        takeAChefRes,
+        robochefRes,
+        greatlistRes,
+        eatThisTvRes,
+        dalstrongRes,
+      ] = await Promise.all([
+        fetchAllIuoamcChefs().catch(() => ({
+          chefs: prevIuoamcChefs,
+          posts: prevIuoamcPosts,
+        })),
+        fetchAllEcgChefs().catch(() => ({
+          chefs: prevEcgChefs,
+          posts: prevEcgPosts,
+        })),
+        fetchAllInfluencersClubChefs().catch(() => ({
+          chefs: prevInfClubChefs,
+          posts: prevInfClubPosts,
+        })),
+        fetchAllTakeAChefChefs(prevTakeAChefChefs, prevTakeAChefPosts).catch(() => ({
+          chefs: prevTakeAChefChefs,
+          posts: prevTakeAChefPosts,
+        })),
+        fetchAllRoboChefChefs().catch(() => ({
+          chefs: prevRobochefChefs,
+          posts: prevRobochefPosts,
+        })),
+        fetchAllGreatlistDubaiChefs(prevGreatlistChefs, prevGreatlistPosts).catch(() => ({
+          chefs: prevGreatlistChefs,
+          posts: prevGreatlistPosts,
+        })),
+        fetchAllEatThisTvChefs(prevEatThisTvChefs, prevEatThisTvPosts).catch(() => ({
+          chefs: prevEatThisTvChefs,
+          posts: prevEatThisTvPosts,
+        })),
+        fetchAllDalstrongChefs().catch(() => ({
+          chefs: prevDalstrongChefs,
+          posts: prevDalstrongPosts,
+        })),
+      ]);
+
       const sidechefChefs = sidechefRes.chefs.length > 0 ? sidechefRes.chefs : prevSideChefChefs;
       const sidechefPosts = sidechefRes.posts.length > 0 ? sidechefRes.posts : prevSideChefPosts;
       const foodInfChefs = foodInfRes.chefs.length > 0 ? foodInfRes.chefs : prevFoodInfChefs;
@@ -2441,8 +3809,40 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
         chefsmasteryRes.chefs.length > 0 ? chefsmasteryRes.chefs : prevChefsMasteryChefs;
       const chefsmasteryPosts =
         chefsmasteryRes.posts.length > 0 ? chefsmasteryRes.posts : prevChefsMasteryPosts;
+      const iuoamcChefs = iuoamcRes.chefs.length > 0 ? iuoamcRes.chefs : prevIuoamcChefs;
+      const iuoamcPosts = iuoamcRes.posts.length > 0 ? iuoamcRes.posts : prevIuoamcPosts;
+      const ecgChefs = ecgRes.chefs.length > 0 ? ecgRes.chefs : prevEcgChefs;
+      const ecgPosts = ecgRes.posts.length > 0 ? ecgRes.posts : prevEcgPosts;
+      const infClubChefs = infClubRes.chefs.length > 0 ? infClubRes.chefs : prevInfClubChefs;
+      const infClubPosts = infClubRes.posts.length > 0 ? infClubRes.posts : prevInfClubPosts;
+      const takeAChefChefs =
+        takeAChefRes.chefs.length > 0 ? takeAChefRes.chefs : prevTakeAChefChefs;
+      const takeAChefPosts =
+        takeAChefRes.posts.length > 0 ? takeAChefRes.posts : prevTakeAChefPosts;
+      const robochefChefs = robochefRes.chefs.length > 0 ? robochefRes.chefs : prevRobochefChefs;
+      const robochefPosts = robochefRes.posts.length > 0 ? robochefRes.posts : prevRobochefPosts;
+      const greatlistChefs =
+        greatlistRes.chefs.length > 0 ? greatlistRes.chefs : prevGreatlistChefs;
+      const greatlistPosts =
+        greatlistRes.posts.length > 0 ? greatlistRes.posts : prevGreatlistPosts;
+      const eatThisTvChefs =
+        eatThisTvRes.chefs.length > 0 ? eatThisTvRes.chefs : prevEatThisTvChefs;
+      const eatThisTvPosts =
+        eatThisTvRes.posts.length > 0 ? eatThisTvRes.posts : prevEatThisTvPosts;
+      const dalstrongChefs =
+        dalstrongRes.chefs.length > 0 ? dalstrongRes.chefs : prevDalstrongChefs;
+      const dalstrongPosts =
+        dalstrongRes.posts.length > 0 ? dalstrongRes.posts : prevDalstrongPosts;
 
       const allChefs = [
+        ...iuoamcChefs,
+        ...ecgChefs,
+        ...takeAChefChefs,
+        ...greatlistChefs,
+        ...infClubChefs,
+        ...eatThisTvChefs,
+        ...dalstrongChefs,
+        ...robochefChefs,
         ...sidechefChefs,
         ...fncChefs,
         ...chefslinkChefs,
@@ -2452,6 +3852,14 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
         ...chefsmasteryChefs,
       ];
       const allPosts = [
+        ...iuoamcPosts,
+        ...ecgPosts,
+        ...takeAChefPosts,
+        ...greatlistPosts,
+        ...infClubPosts,
+        ...eatThisTvPosts,
+        ...dalstrongPosts,
+        ...robochefPosts,
         ...sidechefPosts,
         ...fncPosts,
         ...chefslinkPosts,
@@ -2487,15 +3895,29 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
           theChefAndTheDishChefs: tcatdChefs.length,
           chefpinChefs: chefpinChefs.length,
           chefsmasteryChefs: chefsmasteryChefs.length,
+          iuoamcChefs: iuoamcChefs.length,
+          ecgChefs: ecgChefs.length,
+          influencersClubChefs: infClubChefs.length,
+          takeAChefChefs: takeAChefChefs.length,
+          robochefChefs: robochefChefs.length,
+          greatlistChefs: greatlistChefs.length,
+          eatThisTvChefs: eatThisTvChefs.length,
+          dalstrongChefs: dalstrongChefs.length,
           totalPosts: allPosts.length,
           videoPosts,
           recipePosts,
           photoPosts,
-          blockedSources: EXTERNAL_DIRECTORY_SOURCES.facebookGroups.map((url) => ({
-            url,
-            reason:
-              'Requires Facebook login / private group permissions (public server access blocked by Facebook).',
-          })),
+          blockedSources: [
+            ...EXTERNAL_DIRECTORY_SOURCES.blockedExternalDirectories.map((b) => ({
+              url: b.url,
+              reason: b.reason,
+            })),
+            ...EXTERNAL_DIRECTORY_SOURCES.facebookGroups.map((url) => ({
+              url,
+              reason:
+                'Requires Facebook login / private group permissions (public server access blocked by Facebook).',
+            })),
+          ],
         },
       };
 

@@ -984,7 +984,15 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
       existing.id.startsWith('chefslink-chef-') ||
       existing.id.startsWith('thechefandthedish-chef-') ||
       existing.id.startsWith('chefpin-chef-') ||
-      existing.id.startsWith('chefsmastery-chef-');
+      existing.id.startsWith('chefsmastery-chef-') ||
+      existing.id.startsWith('iuoamc-chef-') ||
+      existing.id.startsWith('ecg-chef-') ||
+      existing.id.startsWith('influencersclub-chef-') ||
+      existing.id.startsWith('takeachef-chef-') ||
+      existing.id.startsWith('robochef-chef-') ||
+      existing.id.startsWith('greatlist-chef-') ||
+      existing.id.startsWith('eatthistv-chef-') ||
+      existing.id.startsWith('dalstrong-chef-');
     if (incoming && isSyncedChef) {
       updated += 1;
       const keepCustomAvatar = existing.avatarLocked && isCustomUploadedAvatar(existing.avatar);
@@ -1167,6 +1175,8 @@ const ALLOWED_VIDEO_MIME_EXT: Record<string, string> = {
   'video/webm': '.webm',
   'video/quicktime': '.mov',
   'video/x-m4v': '.mp4',
+  'video/3gpp': '.mp4',
+  'video/ogg': '.mp4',
 };
 
 export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): string {
@@ -1240,23 +1250,23 @@ export function saveUploadedChefVideo(params: {
   buffer: Buffer;
   contentType: string;
   durationSec: number;
+  context?: 'profile' | 'feed' | 'story';
 }): { ok: true; videoUrl: string; durationSec: number } | { ok: false; status: number; error: string } {
-  const { chefId, buffer, contentType, durationSec } = params;
-  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+  const { chefId, buffer, contentType, durationSec, context = 'profile' } = params;
+  const maxDurationSec = context === 'profile' ? 120 : 180;
+  const normalizedDuration =
+    Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec) : 15;
+  if (normalizedDuration > maxDurationSec) {
     return {
       ok: false,
       status: 400,
-      error: 'Could not verify video length. Please select a valid MP4 or WebM video under 2 minutes.',
+      error:
+        context === 'profile'
+          ? 'Video must be under 2 minutes (120 seconds maximum). Please trim your video and try again.'
+          : 'Video must be under 3 minutes (180 seconds maximum). Please trim your video and try again.',
     };
   }
-  if (durationSec > 120) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'Video must be under 2 minutes (120 seconds maximum). Please trim your video and try again.',
-    };
-  }
-  if (!Buffer.isBuffer(buffer) || buffer.length < 1024) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 256) {
     return { ok: false, status: 400, error: 'Uploaded video file is empty or invalid.' };
   }
   if (buffer.length > 35 * 1024 * 1024) {
@@ -1279,7 +1289,7 @@ export function saveUploadedChefVideo(params: {
   return {
     ok: true,
     videoUrl: `/api/chefs/video/${filename}`,
-    durationSec: Math.max(1, Math.min(120, Math.round(durationSec))),
+    durationSec: Math.max(1, Math.min(maxDurationSec, normalizedDuration)),
   };
 }
 

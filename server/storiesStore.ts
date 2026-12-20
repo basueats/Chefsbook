@@ -623,7 +623,12 @@ export function syncExternalStoriesIntoDb(
     byId.set(existing.id, existing);
   }
 
-  for (const item of incoming.slice(0, 120)) {
+  const newestFirst = incoming
+    .slice()
+    .sort((a, b) => Number(b?.createdAtMs || 0) - Number(a?.createdAtMs || 0))
+    .slice(0, 160);
+
+  for (const item of newestFirst) {
     if (!item?.id || !item?.chef?.id || !item?.title?.trim()) continue;
     const createdAtMs = Number(item.createdAtMs);
     if (

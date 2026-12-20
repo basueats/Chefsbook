@@ -2,6 +2,7 @@ import fs from 'fs';
 import type { CommunityPost, ExternalFeedsResponse } from '../src/types.ts';
 import { REAL_AVATAR_POOL, REAL_CHEF_PHOTOS } from '../src/data/realPhotos.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
+import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
 const FEEDS_CACHE_FILE = resolveDataFilePath('extracted-feeds.json');
 const BROWSER_UA =
@@ -997,6 +998,7 @@ export async function syncMediaFeed(): Promise<ExternalFeedsResponse> {
           sourceUrls: ['https://gronda.com/classes/explore', ...EXTERNAL_SOURCE_URLS.media],
         };
         persistFeedsCache();
+        pushLiveSocialAndMediaStories();
       }
     } catch (err) {
       feedsCache.meta.media = {
@@ -1135,6 +1137,7 @@ export async function syncVideosFeed(): Promise<ExternalFeedsResponse> {
           sourceUrls: EXTERNAL_SOURCE_URLS.videos,
         };
         persistFeedsCache();
+        pushLiveSocialAndMediaStories();
       }
     } catch (err) {
       feedsCache.meta.videos = {
@@ -2183,6 +2186,7 @@ export async function syncSocialCommunityFeeds(): Promise<ExternalFeedsResponse>
           sourceUrls: EXTERNAL_SOURCE_URLS.social,
         };
         persistFeedsCache();
+        pushLiveSocialAndMediaStories();
       }
     } catch (err) {
       feedsCache.meta.social = {
@@ -2215,6 +2219,81 @@ export function triggerSocialFeedBackgroundRefresh(force = false): void {
   }
 }
 
+export function pushLiveSocialAndMediaStories(): number {
+  const nowMs = Date.now();
+  const pools: CommunityPost[] = [
+    ...(feedsCache.social || []),
+    ...(feedsCache.media || []),
+    ...(feedsCache.videos || []),
+  ];
+  const candidates: Array<{
+    id: string;
+    chef: {
+      id: string;
+      name: string;
+      email: string;
+      phone: string;
+      currentWorkplace: string;
+      title: string;
+      city: string;
+      country: string;
+      avatar: string;
+      cuisines: string[];
+      experienceYears: number;
+      verified: boolean;
+      bio: string;
+      languages: string[];
+    };
+    title: string;
+    mediaImage?: string;
+    mediaVideo?: string;
+    createdAtMs: number;
+    likes?: number;
+    views?: number;
+  }> = [];
+
+  const seenIds = new Set<string>();
+  for (const p of pools) {
+    if (!p || !p.id || seenIds.has(p.id)) continue;
+    const createdAtMs = Number(p.createdAtMs || 0);
+    if (!createdAtMs || createdAtMs <= nowMs - STORY_TTL_MS || createdAtMs > nowMs + 60_000) {
+      continue;
+    }
+    const img = typeof p.image === 'string' && p.image.trim() ? p.image.trim() : '';
+    const vid = typeof p.video === 'string' && p.video.trim() ? p.video.trim() : '';
+    if (!img && !vid) continue;
+    seenIds.add(p.id);
+    candidates.push({
+      id: p.id,
+      chef: {
+        id: p.authorId || `chef-${p.id}`,
+        name: p.authorName || 'Chef Creator',
+        email: '',
+        phone: '',
+        currentWorkplace: p.authorWorkplace || p.sourceLabel || 'Chefsbook Kitchen',
+        title: p.authorRole || 'Chef',
+        city: p.city || 'Global',
+        country: 'International',
+        avatar: p.authorAvatar || img || REAL_AVATAR_POOL[candidates.length % REAL_AVATAR_POOL.length],
+        cuisines: ['Culinary Craft'],
+        experienceYears: p.authorExperienceYears || 8,
+        verified: Boolean(p.verifiedAuthor),
+        bio: p.body || p.title,
+        languages: ['English'],
+      },
+      title: p.title,
+      mediaImage: img || p.authorAvatar || '',
+      mediaVideo: vid || undefined,
+      createdAtMs,
+      likes: p.likes,
+      views: p.views,
+    });
+  }
+
+  if (candidates.length === 0) return 0;
+  return syncExternalStoriesIntoDb(candidates);
+}
+
 export async function syncAllExternalFeeds(): Promise<ExternalFeedsResponse> {
   await Promise.all([
     syncSocialCommunityFeeds(),
@@ -2224,5 +2303,6 @@ export async function syncAllExternalFeeds(): Promise<ExternalFeedsResponse> {
     syncVideosFeed(),
     syncReelsFeed(),
   ]);
+  pushLiveSocialAndMediaStories();
   return feedsCache;
 }

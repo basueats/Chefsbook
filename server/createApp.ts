@@ -53,6 +53,7 @@ import {
   fetchAllrecipesRecipeDetail,
   getExternalFeeds,
   getFreshReelsStream,
+  pushLiveSocialAndMediaStories,
   syncAllExternalFeeds,
   syncBooksFeed,
   syncMediaFeed,
@@ -1808,11 +1809,19 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // Upload a chef intro video strictly under 2 minutes (120 seconds max, raw binary up to 35 MB)
+  // Upload a chef intro, feed, or story video (raw binary up to 35 MB)
   app.post(
     '/api/chefs/me/video',
     express.raw({
-      type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
+      type: [
+        'video/mp4',
+        'video/webm',
+        'video/quicktime',
+        'video/x-m4v',
+        'video/3gpp',
+        'video/ogg',
+        'application/octet-stream',
+      ],
       limit: '35mb',
     }),
     (req, res) => {
@@ -1822,12 +1831,16 @@ export function createApiApp(): express.Express {
         return;
       }
       const durationSec = Number(req.headers['x-video-duration'] || req.query.duration || 0);
+      const rawCtx = String(req.headers['x-video-context'] || req.query.context || 'profile').toLowerCase();
+      const context: 'profile' | 'feed' | 'story' =
+        rawCtx === 'feed' || rawCtx === 'story' ? rawCtx : 'profile';
       const contentType = String(req.headers['content-type'] || 'video/mp4');
       const result = saveUploadedChefVideo({
         chefId: authChef.id,
         buffer: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
         contentType,
         durationSec,
+        context,
       });
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
@@ -2015,6 +2028,32 @@ export function createApiApp(): express.Express {
     ]);
     const rawCat = typeof body.category === 'string' ? body.category : 'General';
     const category = (allowedCategories.has(rawCat) ? rawCat : 'General') as CommunityPost['category'];
+    const rawImage = typeof body.image === 'string' ? body.image.trim() : '';
+    const rawVideo = typeof body.video === 'string' ? body.video.trim() : '';
+    if (rawImage && rawImage.length > 7_000_000) {
+      res.status(413).json({ error: 'Photo is too large to upload. Please select a smaller image.' });
+      return;
+    }
+    if (rawVideo && rawVideo.length > 14_000_000) {
+      res.status(413).json({ error: 'Video is too large. Please select a shorter clip.' });
+      return;
+    }
+    const safePostImage =
+      rawImage &&
+      (rawImage.startsWith('data:image/') ||
+        rawImage.startsWith('/api/feed/media/') ||
+        rawImage.startsWith('/assets/aistudio/') ||
+        isSafeHttpUrl(rawImage))
+        ? rawImage
+        : undefined;
+    const safePostVideo =
+      rawVideo &&
+      (rawVideo.startsWith('data:video/') ||
+        /^\/api\/chefs\/video\/[a-zA-Z0-9._-]+$/.test(rawVideo) ||
+        isSafeHttpUrl(rawVideo))
+        ? rawVideo
+        : undefined;
+
     const newPost: CommunityPost = {
       id: cleanText(body.id, 64, `post-${Date.now()}`),
       communityId: cleanText(body.communityId, 64) || DEFAULT_COMMUNITIES[0].id,
@@ -2034,8 +2073,8 @@ export function createApiApp(): express.Express {
       category,
       title,
       body: textBody,
-      image: typeof body.image === 'string' && body.image.length <= 7_000_000 ? body.image : undefined,
-      video: typeof body.video === 'string' && body.video.length <= 14_000_000 ? body.video : undefined,
+      image: safePostImage,
+      video: safePostVideo,
       externalUrl: isSafeHttpUrl(body.externalUrl) ? body.externalUrl : undefined,
       isUserPost: true,
       timestamp: 'Just now',
@@ -2167,12 +2206,32 @@ export function createApiApp(): express.Express {
   });
 
   // 24-Hour Shared Stories (visible to all connected/community chefs, auto-expires after 24h)
-  app.get('/api/stories', (req, res) => {
+  app.get('/api/stories', async (req, res) => {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+    const forceRefresh = req.query.refresh === '1';
+    const currentStories = getActiveChefStories(Date.now(), chef.id);
+    const ext = getExternalFeeds();
+    const lastSocialMs = ext.meta?.social?.lastSyncedAt ? Date.parse(ext.meta.social.lastSyncedAt) : 0;
+    const socialStaleMs = Number.isFinite(lastSocialMs) ? Date.now() - lastSocialMs : Infinity;
+
+    if (forceRefresh || currentStories.length < 6 || socialStaleMs > 120_000) {
+      pushLiveSocialAndMediaStories();
+      if (forceRefresh || currentStories.length < 6 || socialStaleMs > 60_000) {
+        await Promise.race([
+          Promise.allSettled([
+            syncSocialCommunityFeeds().catch(() => {}),
+            forceRefresh || currentStories.length < 6 ? syncMediaFeed().catch(() => {}) : Promise.resolve(),
+          ]),
+          new Promise((resolve) => setTimeout(resolve, 3500)),
+        ]);
+        pushLiveSocialAndMediaStories();
+      }
+    }
+
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       stories: getActiveChefStories(Date.now(), chef.id),
@@ -2191,17 +2250,25 @@ export function createApiApp(): express.Express {
     const rawImage = typeof body.mediaImage === 'string' ? body.mediaImage.trim() : '';
     const rawVideo = typeof body.mediaVideo === 'string' ? body.mediaVideo.trim() : '';
 
+    if (rawImage && rawImage.length > 7_000_000) {
+      res.status(413).json({ error: 'Story photo is too large. Please select a smaller image.' });
+      return;
+    }
+    if (rawVideo && rawVideo.length > 14_000_000) {
+      res.status(413).json({ error: 'Story video is too large. Please select a shorter clip.' });
+      return;
+    }
+
     const safeImage =
       rawImage &&
-      rawImage.length <= 7_000_000 &&
       (rawImage.startsWith('data:image/') ||
         rawImage.startsWith('/api/feed/media/') ||
+        rawImage.startsWith('/assets/aistudio/') ||
         isSafeHttpUrl(rawImage))
         ? rawImage
         : '';
     const safeVideo =
       rawVideo &&
-      rawVideo.length <= 14_000_000 &&
       (rawVideo.startsWith('data:video/') ||
         /^\/api\/chefs\/video\/[a-zA-Z0-9._-]+$/.test(rawVideo) ||
         isSafeHttpUrl(rawVideo))
@@ -2894,7 +2961,9 @@ export function createApiApp(): express.Express {
       if (res.headersSent) return;
       res.status(status).json({
         error:
-          status === 400
+          status === 413
+            ? 'Uploaded media exceeds the server size limit. Please choose a smaller photo or shorter clip.'
+            : status === 400
             ? 'Invalid request payload.'
             : 'Internal server error. Please try again.',
       });
