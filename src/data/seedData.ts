@@ -1,4 +1,4 @@
-import {
+import type {
   Chef,
   ChefStory,
   CommunityGroup,
@@ -6,9 +6,9 @@ import {
   CulinaryJob,
   MessageThread,
   PostCategory,
-} from '../types';
+} from '../types.ts';
 
-import { REAL_CHEF_PHOTOS } from './realPhotos';
+import { REAL_CHEF_PHOTOS } from './realPhotos.ts';
 
 export const ASSETS = {
   heroDining: REAL_CHEF_PHOTOS.kitchenBrigade,

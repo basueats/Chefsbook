@@ -1,6 +1,6 @@
-import { ExternalFeedsResponse } from '../types';
-import { REAL_CHEF_PHOTOS } from './realPhotos';
-import { ASSETS } from './seedData';
+import type { ExternalFeedsResponse } from '../types.ts';
+import { REAL_CHEF_PHOTOS } from './realPhotos.ts';
+import { ASSETS } from './seedData.ts';
 
 export const FALLBACK_EXTERNAL_FEEDS: ExternalFeedsResponse = {
   media: [

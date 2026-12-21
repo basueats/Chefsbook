@@ -1,5 +1,5 @@
-import { CommunityPost } from '../types';
-import { FALLBACK_EXTERNAL_FEEDS } from './externalFallback';
+import type { CommunityPost } from '../types.ts';
+import { FALLBACK_EXTERNAL_FEEDS } from './externalFallback.ts';
 
 // Zero fake posts or fake chef names — fallback only uses real synced external culinary items + real user posts.
 export function getFallbackCommunityPosts(): CommunityPost[] {
