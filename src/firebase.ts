@@ -3,8 +3,10 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/
 import {
   collection,
   deleteDoc,
-  disableNetwork,
   doc,
+  type DocumentData,
+  documentId,
+  disableNetwork,
   enableNetwork,
   getDoc,
   getDocFromServer,
@@ -13,9 +15,14 @@ import {
   initializeFirestore,
   limit,
   onSnapshot,
+  orderBy,
+  type Query,
   query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
@@ -760,14 +767,26 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
 
   const byId = new Map<string, Chef>();
   try {
-    const privSnap = await getDocs(query(collection(db, 'chefsPrivate'), limit(200)));
-    const entries = privSnap.docs.map((d) => ({
-      uid: d.id,
-      priv: d.data() as Record<string, unknown>,
-    }));
+    const allPrivEntries: Array<{ uid: string; priv: Record<string, unknown> }> = [];
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    for (let batch = 0; batch < 10; batch++) {
+      const qPriv: Query<DocumentData> = cursor
+        ? query(collection(db, 'chefsPrivate'), orderBy(documentId()), startAfter(cursor), limit(200))
+        : query(collection(db, 'chefsPrivate'), orderBy(documentId()), limit(200));
+      const privSnap: QuerySnapshot<DocumentData> = await getDocs(qPriv);
+      if (privSnap.empty) break;
+      for (const d of privSnap.docs) {
+        allPrivEntries.push({
+          uid: d.id,
+          priv: d.data() as Record<string, unknown>,
+        });
+      }
+      if (privSnap.docs.length < 200) break;
+      cursor = privSnap.docs[privSnap.docs.length - 1] ?? null;
+    }
 
     const joined = await Promise.all(
-      entries.map(async ({ uid, priv }) => {
+      allPrivEntries.map(async ({ uid, priv }) => {
         try {
           const pubSnap = await getDoc(doc(db, 'chefsPublic', uid));
           const pub = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : undefined;
@@ -797,6 +816,40 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
   }
 
   return Array.from(byId.values());
+}
+
+export async function adminDeleteChefsFromFirestore(
+  targets: Array<{ id: string; firebaseUid?: string; email?: string }>
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !isBootstrappedAdminEmail(user.email)) {
+    return 0;
+  }
+
+  const uidSet = new Set<string>();
+  for (const item of targets) {
+    if (item.email && isBootstrappedAdminEmail(item.email)) continue;
+    const rawUid = (item.firebaseUid || '').trim();
+    if (rawUid && /^[a-zA-Z0-9_-]{4,128}$/.test(rawUid)) {
+      uidSet.add(rawUid);
+    }
+  }
+
+  if (uidSet.size === 0) return 0;
+
+  let deleted = 0;
+  for (const uid of uidSet) {
+    try {
+      await Promise.allSettled([
+        deleteDoc(doc(db, 'chefsPublic', uid)),
+        deleteDoc(doc(db, 'chefsPrivate', uid)),
+      ]);
+      deleted += 1;
+    } catch {
+      // ignore missing/offline docs; server DB already deleted
+    }
+  }
+  return deleted;
 }
 
 // Permanently save a real chef's published Feed post to Cloud Firestore including compressed/server photo & engagement counts.

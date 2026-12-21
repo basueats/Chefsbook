@@ -753,6 +753,114 @@ export function getAllChefsAdmin(): Chef[] {
   return chefsDb.map(enrichChefWithFollows);
 }
 
+const BIO_EMAIL_SCAN_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+export interface ExportedChefEmailRecord {
+  email: string;
+  name: string;
+  phone: string;
+  chefId: string;
+  source: 'Registered Account' | 'Public Profile Bio';
+  accountStatus: string;
+  title: string;
+  workplace: string;
+  city: string;
+  country: string;
+  verified: boolean;
+  emailVerified: boolean;
+  registeredAt: string;
+  lastLoginAt: string;
+}
+
+export function exportAllChefEmailRecords(): {
+  records: ExportedChefEmailRecord[];
+  summary: {
+    totalChefs: number;
+    uniqueEmailsCount: number;
+    registeredAccountEmailsCount: number;
+    bioExtractedEmailsCount: number;
+    withoutEmailCount: number;
+  };
+} {
+  const byEmail = new Map<string, ExportedChefEmailRecord>();
+  let chefsWithAnyEmail = 0;
+
+  for (const chef of chefsDb) {
+    let foundOnChef = false;
+    const primaryEmail = normalizeEmail(chef.email);
+    if (primaryEmail && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(primaryEmail)) {
+      foundOnChef = true;
+      byEmail.set(primaryEmail, {
+        email: primaryEmail,
+        name: chef.name || '',
+        phone: chef.phone || '',
+        chefId: chef.id,
+        source: 'Registered Account',
+        accountStatus: chef.accountStatus || 'active',
+        title: chef.title || '',
+        workplace: chef.currentWorkplace || '',
+        city: chef.city || '',
+        country: chef.country || '',
+        verified: Boolean(chef.verified),
+        emailVerified: Boolean(chef.emailVerified),
+        registeredAt: chef.registeredAt || '',
+        lastLoginAt: chef.lastLoginAt || '',
+      });
+    }
+
+    const scanText = [chef.bio, chef.headline, chef.websiteUrl].filter(Boolean).join(' ');
+    if (scanText) {
+      const matches = scanText.match(BIO_EMAIL_SCAN_REGEX) || [];
+      for (const rawMatch of matches) {
+        const em = normalizeEmail(rawMatch.replace(/[.,;:!?)]+$/, ''));
+        if (!em || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) continue;
+        foundOnChef = true;
+        if (!byEmail.has(em)) {
+          byEmail.set(em, {
+            email: em,
+            name: chef.name || '',
+            phone: chef.phone || '',
+            chefId: chef.id,
+            source: 'Public Profile Bio',
+            accountStatus: chef.accountStatus || 'active',
+            title: chef.title || '',
+            workplace: chef.currentWorkplace || '',
+            city: chef.city || '',
+            country: chef.country || '',
+            verified: Boolean(chef.verified),
+            emailVerified: Boolean(chef.emailVerified),
+            registeredAt: chef.registeredAt || '',
+            lastLoginAt: chef.lastLoginAt || '',
+          });
+        }
+      }
+    }
+
+    if (foundOnChef) {
+      chefsWithAnyEmail += 1;
+    }
+  }
+
+  const records = Array.from(byEmail.values());
+  const registeredAccountEmailsCount = records.filter(
+    (r) => r.source === 'Registered Account'
+  ).length;
+  const bioExtractedEmailsCount = records.filter(
+    (r) => r.source === 'Public Profile Bio'
+  ).length;
+
+  return {
+    records,
+    summary: {
+      totalChefs: chefsDb.length,
+      uniqueEmailsCount: records.length,
+      registeredAccountEmailsCount,
+      bioExtractedEmailsCount,
+      withoutEmailCount: Math.max(0, chefsDb.length - chefsWithAnyEmail),
+    },
+  };
+}
+
 export function getPublicChefs(limit = 36): Chef[] {
   return chefsDb
     .filter((c) => !isHiddenOrBlockedChefRecord(c))
@@ -1300,6 +1408,53 @@ export function adminDeleteChefInDb(
   markChefPresenceOnline(target, false);
   saveDb(chefsDb.filter((c) => c.id !== cleanId));
   return { ok: true, deletedId: cleanId };
+}
+
+export function adminBulkDeleteChefsInDb(chefIds: string[]): {
+  ok: true;
+  deletedIds: string[];
+  skippedProtectedIds: string[];
+  notFoundIds: string[];
+  deletedCount: number;
+} {
+  const uniqueIds = Array.from(
+    new Set(
+      chefIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    )
+  ).slice(0, 500);
+
+  const deletedSet = new Set<string>();
+  const skippedProtectedIds: string[] = [];
+  const notFoundIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const target = chefsById.get(id);
+    if (!target) {
+      notFoundIds.push(id);
+      continue;
+    }
+    if (isProtectedAdminEmail(target.email)) {
+      skippedProtectedIds.push(id);
+      continue;
+    }
+    markChefPresenceOnline(target, false);
+    deletedSet.add(id);
+  }
+
+  if (deletedSet.size > 0) {
+    saveDb(chefsDb.filter((c) => !deletedSet.has(c.id)));
+  }
+
+  const deletedIds = Array.from(deletedSet);
+  return {
+    ok: true,
+    deletedIds,
+    skippedProtectedIds,
+    notFoundIds,
+    deletedCount: deletedIds.length,
+  };
 }
 
 export function isValidE2EEPublicKeyJwk(raw: unknown): raw is string {

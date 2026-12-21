@@ -141,6 +141,7 @@ export function pushChefNotification(params: {
   body: string;
   targetSection: NavSection;
   targetId?: string;
+  linkUrl?: string;
   priority?: 'high' | 'normal';
   messageId?: string;
 }): { created: number; pushPromise: Promise<number> } {
@@ -192,6 +193,17 @@ export function pushChefNotification(params: {
     ? `dm-ntf-${safeMessageId}`
     : `ntf-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
   const priority = params.priority || (params.type === 'message' ? 'high' : 'normal');
+  let safeLinkUrl: string | undefined;
+  if (typeof params.linkUrl === 'string' && params.linkUrl.trim()) {
+    try {
+      const parsed = new URL(params.linkUrl.trim());
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        safeLinkUrl = parsed.href.slice(0, 500);
+      }
+    } catch {
+      safeLinkUrl = undefined;
+    }
+  }
   let created = 0;
 
   for (const key of storageKeys) {
@@ -219,6 +231,7 @@ export function pushChefNotification(params: {
       read: false,
       targetSection: params.targetSection,
       targetId: params.targetId,
+      ...(safeLinkUrl ? { linkUrl: safeLinkUrl } : {}),
       priority,
       messageId: safeMessageId,
     };

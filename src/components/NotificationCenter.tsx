@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Bell,
   CheckCheck,
+  ExternalLink,
   FileText,
   Heart,
   MessageCircle,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ChefNotification } from '../types';
 import { BrowserNotificationPermission } from '../hooks/useAutoNotifications';
+import { extractFirstSafeHttpUrl, sanitizeHttpUrl } from '../utils/safeLinks';
 import { ResilientImage } from './ResilientImage';
 
 function formatNotifAge(createdAtMs: number): string {
@@ -21,6 +23,34 @@ function formatNotifAge(createdAtMs: number): string {
   const hrs = Math.floor(min / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function resolveNotificationExternalUrl(notif: ChefNotification): string | undefined {
+  return (
+    sanitizeHttpUrl(notif.linkUrl) ||
+    extractFirstSafeHttpUrl(notif.body) ||
+    extractFirstSafeHttpUrl(notif.title)
+  );
+}
+
+const URL_IN_BODY_SPLIT_REGEX = /((?:https?:\/\/|www\.)[^\s<>()]+)/gi;
+
+function renderNotificationBodyText(body: string, hasResolvedLink: boolean): React.ReactNode {
+  if (!body) return null;
+  if (!hasResolvedLink) return body;
+
+  const parts = body.split(URL_IN_BODY_SPLIT_REGEX);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (/^(?:https?:\/\/|www\.)/i.test(part)) {
+      return (
+        <span key={idx} className="text-[#0A66C2] underline font-medium break-all">
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
 }
 
 function NotificationTypeBadge({ type }: { type: ChefNotification['type'] }) {
@@ -79,6 +109,48 @@ export const NotificationToasts: React.FC<NotificationToastsProps> = ({
     >
       {toasts.map((notif) => {
         const isHighPriorityMsg = notif.type === 'message' || notif.priority === 'high';
+        const externalHref = resolveNotificationExternalUrl(notif);
+
+        const innerContent = (
+          <>
+            <div className="relative shrink-0">
+              <ResilientImage
+                src={notif.actorAvatar}
+                alt={notif.actorName}
+                className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
+              />
+              <span className="absolute -bottom-1 -right-1">
+                <NotificationTypeBadge type={notif.type} />
+              </span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-1">
+                  {notif.title}
+                </p>
+                {externalHref ? (
+                  <span className="text-[10px] font-semibold text-[#0A66C2] inline-flex items-center gap-0.5 shrink-0">
+                    Open Link <ExternalLink className="w-2.5 h-2.5" />
+                  </span>
+                ) : notif.type === 'profile' ? (
+                  <span className="text-[10px] font-semibold text-[#C85814] shrink-0">
+                    Boost →
+                  </span>
+                ) : (
+                  isHighPriorityMsg && (
+                    <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                      Reply →
+                    </span>
+                  )
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
+                {renderNotificationBodyText(notif.body, Boolean(externalHref))}
+              </p>
+            </div>
+          </>
+        );
+
         return (
           <div
             key={notif.id}
@@ -88,43 +160,25 @@ export const NotificationToasts: React.FC<NotificationToastsProps> = ({
                 : 'border border-slate-200'
             }`}
           >
-            <button
-              type="button"
-              onClick={() => onOpen(notif)}
-              className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer"
-            >
-              <div className="relative shrink-0">
-                <ResilientImage
-                  src={notif.actorAvatar}
-                  alt={notif.actorName}
-                  className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
-                />
-                <span className="absolute -bottom-1 -right-1">
-                  <NotificationTypeBadge type={notif.type} />
-                </span>
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-slate-900 leading-snug line-clamp-1">
-                    {notif.title}
-                  </p>
-                  {notif.type === 'profile' ? (
-                    <span className="text-[10px] font-semibold text-[#C85814] shrink-0">
-                      Boost →
-                    </span>
-                  ) : (
-                    isHighPriorityMsg && (
-                      <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
-                        Reply →
-                      </span>
-                    )
-                  )}
-                </div>
-                <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
-                  {notif.body}
-                </p>
-              </div>
-            </button>
+            {externalHref ? (
+              <a
+                href={externalHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => onOpen(notif)}
+                className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer"
+              >
+                {innerContent}
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpen(notif)}
+                className="flex items-start gap-3 text-left min-w-0 flex-1 cursor-pointer"
+              >
+                {innerContent}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDismiss(notif.id)}
@@ -219,43 +273,75 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
               </p>
             </div>
           ) : (
-            notifications.map((notif) => (
-              <button
-                key={notif.id}
-                type="button"
-                onClick={() => onOpenNotification(notif)}
-                className={`w-full px-4 py-3.5 text-left flex items-start gap-3 transition-colors cursor-pointer ${
-                  notif.read ? 'bg-white hover:bg-slate-50' : 'bg-orange-50/55 hover:bg-orange-50'
-                }`}
-              >
-                <div className="relative shrink-0">
-                  <ResilientImage
-                    src={notif.actorAvatar}
-                    alt={notif.actorName}
-                    className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
-                  />
-                  <span className="absolute -bottom-1 -right-1">
-                    <NotificationTypeBadge type={notif.type} />
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs font-semibold text-slate-900 leading-snug">
-                      {notif.title}
-                    </p>
-                    <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
-                      {formatNotifAge(notif.createdAtMs)}
+            notifications.map((notif) => {
+              const externalHref = resolveNotificationExternalUrl(notif);
+              const rowClass = `w-full px-4 py-3.5 text-left flex items-start gap-3 transition-colors cursor-pointer ${
+                notif.read ? 'bg-white hover:bg-slate-50' : 'bg-orange-50/55 hover:bg-orange-50'
+              }`;
+
+              const rowInner = (
+                <>
+                  <div className="relative shrink-0">
+                    <ResilientImage
+                      src={notif.actorAvatar}
+                      alt={notif.actorName}
+                      className="w-10 h-10 rounded-full object-cover object-top border border-slate-200"
+                    />
+                    <span className="absolute -bottom-1 -right-1">
+                      <NotificationTypeBadge type={notif.type} />
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
-                    {notif.body}
-                  </p>
-                </div>
-                {!notif.read && (
-                  <span className="w-2 h-2 rounded-full bg-[#E86F24] shrink-0 mt-1.5" />
-                )}
-              </button>
-            ))
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-900 leading-snug">
+                        {notif.title}
+                      </p>
+                      <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                        {formatNotifAge(notif.createdAtMs)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
+                      {renderNotificationBodyText(notif.body, Boolean(externalHref))}
+                    </p>
+                    {externalHref && (
+                      <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0A66C2]">
+                        <ExternalLink className="w-3 h-3" />
+                        Open link
+                      </span>
+                    )}
+                  </div>
+                  {!notif.read && (
+                    <span className="w-2 h-2 rounded-full bg-[#E86F24] shrink-0 mt-1.5" />
+                  )}
+                </>
+              );
+
+              if (externalHref) {
+                return (
+                  <a
+                    key={notif.id}
+                    href={externalHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => onOpenNotification(notif)}
+                    className={rowClass}
+                  >
+                    {rowInner}
+                  </a>
+                );
+              }
+
+              return (
+                <button
+                  key={notif.id}
+                  type="button"
+                  onClick={() => onOpenNotification(notif)}
+                  className={rowClass}
+                >
+                  {rowInner}
+                </button>
+              );
+            })
           )}
         </div>
       </div>

@@ -37,6 +37,7 @@ import { ChefsView } from './components/ChefsView';
 import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  adminDeleteChefsFromFirestore,
   auth,
   deleteStoryFromFirestore,
   deleteUserPostFromFirestore,
@@ -69,6 +70,7 @@ import { NotificationPanel, NotificationToasts } from './components/Notification
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { useAutoNotifications } from './hooks/useAutoNotifications';
+import { extractFirstSafeHttpUrl, sanitizeHttpUrl } from './utils/safeLinks';
 import {
   ChefE2EEKeyPair,
   encryptMessagePayload,
@@ -260,6 +262,7 @@ export default function App() {
   const [showSecondLoginBoostModal, setShowSecondLoginBoostModal] = useState(false);
   const [createGroupSignal, setCreateGroupSignal] = useState(0);
   const [createPostSignal, setCreatePostSignal] = useState(0);
+  const [focusedPostId, setFocusedPostId] = useState<string | null>(null);
   const [selectedChefDetail, setSelectedChefDetail] = useState<Chef | null>(null);
   const [selectedChefProfilePosts, setSelectedChefProfilePosts] = useState<CommunityPost[]>([]);
 
@@ -1769,6 +1772,9 @@ export default function App() {
       } else if (payload.targetSection) {
         setSelectedChefId(null);
         setActiveSection(payload.targetSection);
+        if (payload.targetSection === 'feed' && payload.targetId) {
+          setFocusedPostId(payload.targetId);
+        }
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
@@ -2888,6 +2894,11 @@ export default function App() {
   };
 
   const handleAdminChefDeleted = (deletedChefId: string) => {
+    const matched =
+      adminChefs.find((c) => c.id === deletedChefId) || chefs.find((c) => c.id === deletedChefId);
+    if (matched) {
+      void adminDeleteChefsFromFirestore([matched]);
+    }
     setAdminChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
     setChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
     setAdminRegisteredCount((c) => Math.max(0, c - 1));
@@ -2895,6 +2906,22 @@ export default function App() {
     setUserPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
     setCommunityFeedPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
     setRawStories((prev) => prev.filter((s) => s.chefId !== deletedChefId));
+  };
+
+  const handleAdminChefsBulkDeleted = (deletedChefIds: string[]) => {
+    if (deletedChefIds.length === 0) return;
+    const deletedSet = new Set(deletedChefIds);
+    const matchedTargets = [...adminChefs, ...chefs].filter((c) => deletedSet.has(c.id));
+    if (matchedTargets.length > 0) {
+      void adminDeleteChefsFromFirestore(matchedTargets);
+    }
+    setAdminChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+    setChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+    setAdminRegisteredCount((c) => Math.max(0, c - deletedChefIds.length));
+    setAdminTotalCount((c) => Math.max(0, c - deletedChefIds.length));
+    setUserPosts((prev) => prev.filter((p) => !deletedSet.has(p.authorId)));
+    setCommunityFeedPosts((prev) => prev.filter((p) => !deletedSet.has(p.authorId)));
+    setRawStories((prev) => prev.filter((s) => !deletedSet.has(s.chefId)));
   };
 
   // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
@@ -3021,6 +3048,7 @@ export default function App() {
               onToggleChefVerified={handleToggleChefVerified}
               onChefUpdated={handleAdminChefUpdated}
               onChefDeleted={handleAdminChefDeleted}
+              onChefsBulkDeleted={handleAdminChefsBulkDeleted}
               onSelectChef={(chef) => {
                 if (!chefs.some((c) => c.id === chef.id)) {
                   setChefs((prev) => [chef, ...prev]);
@@ -3779,21 +3807,34 @@ export default function App() {
       setSelectedChefId(currentChef.id);
       setActiveSection('chefs');
       setShowSecondLoginBoostModal(true);
+      setFocusedPostId(null);
     } else if (notif.type === 'message' && notif.targetId) {
       setChatChefId(notif.targetId);
       setSelectedChefId(null);
       setActiveSection('messages');
+      setFocusedPostId(null);
     } else if (notif.type === 'friend' && notif.targetId) {
       const matched = chefs.find((c) => c.id === notif.targetId);
       if (matched) {
         setSelectedChefId(matched.id);
       }
       setActiveSection('chefs');
+      setFocusedPostId(null);
     } else {
       setSelectedChefId(null);
       setActiveSection(notif.targetSection || 'feed');
+      if (notif.targetId && (notif.targetSection || 'feed') === 'feed') {
+        setFocusedPostId(notif.targetId);
+        window.setTimeout(() => {
+          setFocusedPostId((curr) => (curr === notif.targetId ? null : curr));
+        }, 4500);
+      } else {
+        setFocusedPostId(null);
+      }
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!notif.targetId || (notif.targetSection || 'feed') !== 'feed') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleSendWhatsAppMessage = async (recipient: Chef, text: string, image?: string) => {
@@ -4107,6 +4148,7 @@ export default function App() {
             totalChefsCount={totalChefsCount}
             openCreateGroupSignal={createGroupSignal}
             openCreatePostSignal={createPostSignal}
+            focusedPostId={focusedPostId}
           />
         )}
 
@@ -4284,6 +4326,7 @@ export default function App() {
             onToggleChefVerified={handleToggleChefVerified}
             onChefUpdated={handleAdminChefUpdated}
             onChefDeleted={handleAdminChefDeleted}
+            onChefsBulkDeleted={handleAdminChefsBulkDeleted}
             onSelectChef={handleSelectChefProfile}
             onPostBoosted={handlePostBoosted}
             onBulkBoosted={handleBulkBoosted}
@@ -4328,24 +4371,59 @@ export default function App() {
         </div>
       </footer>
 
-      <NotificationToasts
-        toasts={activeToasts}
-        onDismiss={dismissToast}
-        onOpen={handleOpenNotification}
-      />
+      {(() => {
+        const resolveWithPostLinks = (items: ChefNotification[]): ChefNotification[] =>
+          items.map((n) => {
+            const directLink =
+              sanitizeHttpUrl(n.linkUrl) ||
+              extractFirstSafeHttpUrl(n.body) ||
+              extractFirstSafeHttpUrl(n.title);
+            if (directLink) {
+              return n.linkUrl === directLink ? n : { ...n, linkUrl: directLink };
+            }
+            if (n.targetId) {
+              const matchedPost =
+                communityFeedPosts.find((p) => p.id === n.targetId) ||
+                userPosts.find((p) => p.id === n.targetId);
+              if (matchedPost) {
+                const postLink =
+                  sanitizeHttpUrl(matchedPost.externalUrl) ||
+                  extractFirstSafeHttpUrl(matchedPost.body) ||
+                  extractFirstSafeHttpUrl(matchedPost.title);
+                if (postLink) {
+                  return { ...n, linkUrl: postLink };
+                }
+              }
+            }
+            return n;
+          });
 
-      <NotificationPanel
-        isOpen={notificationsOpen}
-        notifications={notifications}
-        unreadCount={unreadNotificationsCount}
-        notificationPermission={notificationPermission}
-        pushSubscribed={pushSubscribed}
-        onEnableLockScreenAlerts={requestNotificationsNow}
-        onOpenInstallGuide={() => setIosInstallGuideOpen(true)}
-        onClose={() => setNotificationsOpen(false)}
-        onOpenNotification={handleOpenNotification}
-        onMarkAllRead={() => void markNotificationsRead()}
-      />
+        const enrichedToasts = resolveWithPostLinks(activeToasts);
+        const enrichedNotifications = resolveWithPostLinks(notifications);
+
+        return (
+          <>
+            <NotificationToasts
+              toasts={enrichedToasts}
+              onDismiss={dismissToast}
+              onOpen={handleOpenNotification}
+            />
+
+            <NotificationPanel
+              isOpen={notificationsOpen}
+              notifications={enrichedNotifications}
+              unreadCount={unreadNotificationsCount}
+              notificationPermission={notificationPermission}
+              pushSubscribed={pushSubscribed}
+              onEnableLockScreenAlerts={requestNotificationsNow}
+              onOpenInstallGuide={() => setIosInstallGuideOpen(true)}
+              onClose={() => setNotificationsOpen(false)}
+              onOpenNotification={handleOpenNotification}
+              onMarkAllRead={() => void markNotificationsRead()}
+            />
+          </>
+        );
+      })()}
 
       <OfflineIndicator />
       <IOSInstallBanner

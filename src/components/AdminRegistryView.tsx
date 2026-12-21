@@ -43,6 +43,7 @@ import {
   computeChefProfileCompleteness,
   PROFILE_MINIMUM_COMPLETION_PCT,
 } from '../utils/profileCompleteness';
+import { fetchAllChefsForAdminFromFirestore } from '../firebase';
 import { ResilientImage } from './ResilientImage';
 
 const SOLE_ADMIN_EMAIL = 'supritamone@gmail.com';
@@ -148,6 +149,7 @@ interface AdminRegistryViewProps {
   onToggleChefVerified: (chefId: string) => void;
   onChefUpdated?: (chef: Chef) => void;
   onChefDeleted?: (chefId: string) => void;
+  onChefsBulkDeleted?: (chefIds: string[]) => void;
   onSelectChef: (chef: Chef) => void;
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
@@ -218,6 +220,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onToggleChefVerified,
   onChefUpdated,
   onChefDeleted,
+  onChefsBulkDeleted,
   onSelectChef,
   onPostBoosted,
   onBulkBoosted,
@@ -264,10 +267,21 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [customFollowersById, setCustomFollowersById] = useState<Record<string, string>>({});
   const [moderatingChefId, setModeratingChefId] = useState<string | null>(null);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportingEmails, setExportingEmails] = useState(false);
+  const [emailSummaryStats, setEmailSummaryStats] = useState<{
+    totalChefs: number;
+    uniqueEmailsCount: number;
+    registeredAccountEmailsCount: number;
+    bioExtractedEmailsCount: number;
+    withoutEmailCount: number;
+  } | null>(null);
   const [notifyingIncomplete, setNotifyingIncomplete] = useState(false);
   const [incompleteOutreachMsg, setIncompleteOutreachMsg] = useState('');
 
-  // Full User Data Edit & Delete Modal state
+  // Full User Data Edit, Multi-Select & Delete Modal state
+  const [selectedChefIds, setSelectedChefIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
   const [editingChef, setEditingChef] = useState<Chef | null>(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
@@ -689,6 +703,37 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     }
   };
 
+  const fetchEmailSummaryStats = useCallback(async () => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch('/api/admin/chefs/export?emailsOnly=1&format=json', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          summary?: {
+            totalChefs: number;
+            uniqueEmailsCount: number;
+            registeredAccountEmailsCount: number;
+            bioExtractedEmailsCount: number;
+            withoutEmailCount: number;
+          };
+        };
+        if (data.summary) {
+          setEmailSummaryStats(data.summary);
+        }
+      }
+    } catch {
+      // ignore transient summary fetch error
+    }
+  }, [adminToken]);
+
+  useEffect(() => {
+    if (!adminToken) return;
+    void fetchEmailSummaryStats();
+  }, [adminToken, registeredChefsCount, fetchEmailSummaryStats]);
+
   const handleConfirmDeleteChef = async () => {
     if (!adminToken || !deletingChef) return;
     setDeletingChefBusy(true);
@@ -703,8 +748,15 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         const deletedName = deletingChef.name;
         const deletedId = deletingChef.id;
         setDeletingChef(null);
+        setSelectedChefIds((prev) => {
+          if (!prev.has(deletedId)) return prev;
+          const next = new Set(prev);
+          next.delete(deletedId);
+          return next;
+        });
         onChefDeleted?.(deletedId);
         onRefreshDatabase();
+        void fetchEmailSummaryStats();
         if (consoleTab === 'activity') void fetchAdminActivity();
         setBoostNotice(`Removed user account "${deletedName}".`);
       } else {
@@ -714,6 +766,47 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       setBoostNotice('Network error while deleting user.');
     } finally {
       setDeletingChefBusy(false);
+    }
+  };
+
+  const handleConfirmBulkDeleteChefs = async () => {
+    if (!adminToken || selectedChefIds.size === 0) return;
+    setBulkDeletingBusy(true);
+    setBoostNotice('');
+    try {
+      const ids = Array.from(selectedChefIds);
+      const res = await fetch('/api/admin/chefs/bulk-delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ ids }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        const deletedIds = Array.isArray(data.deletedIds)
+          ? (data.deletedIds as string[])
+          : ids;
+        const skippedCount = Array.isArray(data.skippedProtectedIds)
+          ? data.skippedProtectedIds.length
+          : 0;
+        setSelectedChefIds(new Set());
+        setConfirmBulkDeleteOpen(false);
+        onChefsBulkDeleted?.(deletedIds);
+        onRefreshDatabase();
+        void fetchEmailSummaryStats();
+        if (consoleTab === 'activity') void fetchAdminActivity();
+        setBoostNotice(
+          `Deleted ${deletedIds.length.toLocaleString()} selected chef account${deletedIds.length === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}.`
+        );
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not delete selected chefs.');
+      }
+    } catch {
+      setBoostNotice('Network error while deleting selected chefs.');
+    } finally {
+      setBulkDeletingBusy(false);
     }
   };
 
@@ -1137,11 +1230,71 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
 
   const filteredChefs = chefs;
 
+  const syncCloudEmailsBeforeExport = async () => {
+    if (!adminToken) return;
+    try {
+      const cloudChefs = await fetchAllChefsForAdminFromFirestore();
+      if (cloudChefs.length > 0) {
+        await fetch('/api/chefs/sync-cloud', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ chefs: cloudChefs }),
+        });
+      }
+    } catch {
+      // Proceed with server DB export if Firestore isn't active in this session
+    }
+  };
+
+  const handleExportAllEmails = async (format: 'csv' | 'txt') => {
+    if (!adminToken) return;
+    setExportingEmails(true);
+    setBoostNotice('');
+    try {
+      await syncCloudEmailsBeforeExport();
+      const res = await fetch(`/api/admin/chefs/export?emailsOnly=1&format=${format}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const err = await parseJsonSafely(res);
+        setBoostNotice(typeof err.error === 'string' ? err.error : 'Could not export email IDs.');
+        return;
+      }
+      const totalExported = Number(res.headers.get('X-Export-Emails-Count') || 0);
+      const accountCount = Number(res.headers.get('X-Export-Account-Count') || 0);
+      const bioCount = Number(res.headers.get('X-Export-Bio-Count') || 0);
+      const withoutCount = Number(res.headers.get('X-Export-Without-Email-Count') || 0);
+      const bodyText = await res.text();
+      const blob = new Blob([bodyText], {
+        type: format === 'txt' ? 'text/plain;charset=utf-8;' : 'text/csv;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chefsbook-all-email-ids-${new Date().toISOString().slice(0, 10)}.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      void fetchEmailSummaryStats();
+      setBoostNotice(
+        `Exported ${totalExported.toLocaleString()} unique email IDs (${accountCount} registered accounts + ${bioCount} public chef bios). ${withoutCount.toLocaleString()} imported directory profiles do not publish an email address.`
+      );
+    } catch {
+      setBoostNotice('Network error while exporting email IDs.');
+    } finally {
+      setExportingEmails(false);
+    }
+  };
+
   const handleExportCsv = async () => {
     if (!adminToken) return;
     setExportingCsv(true);
     setBoostNotice('');
     try {
+      await syncCloudEmailsBeforeExport();
       const res = await fetch('/api/admin/chefs/export?format=csv', {
         headers: { Authorization: `Bearer ${adminToken}` },
         cache: 'no-store',
@@ -1178,7 +1331,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             Boost Engine, User Controls &amp; Activity Registry
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Download all member emails &amp; phones, edit or moderate user accounts, boost Likes, Shares, Comments, Followers &amp; Feed Rank, and inspect live activity.
+            Download all member emails &amp; phones, edit or delete user accounts, boost Likes, Shares, Comments, Followers &amp; Feed Rank, and inspect live activity.
           </p>
         </div>
 
@@ -1190,6 +1343,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
               onRefreshDatabase();
               void fetchBoostPosts();
               void fetchBoostStories();
+              void fetchEmailSummaryStats();
               if (consoleTab === 'activity') void fetchAdminActivity();
             }}
             className="px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
@@ -1203,12 +1357,32 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           </button>
           <button
             type="button"
+            disabled={exportingEmails}
+            onClick={() => void handleExportAllEmails('csv')}
+            className="px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+          >
+            <Mail className="w-4 h-4" />
+            {exportingEmails
+              ? 'Exporting Emails...'
+              : `Export All Email IDs${emailSummaryStats ? ` (${emailSummaryStats.uniqueEmailsCount})` : ''}`}
+          </button>
+          <button
+            type="button"
+            disabled={exportingEmails}
+            onClick={() => void handleExportAllEmails('txt')}
+            className="px-3.5 py-2.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Emails .TXT
+          </button>
+          <button
+            type="button"
             disabled={exportingCsv}
             onClick={() => void handleExportCsv()}
             className="px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
           >
             <Download className="w-4 h-4" />
-            {exportingCsv ? 'Exporting CSV...' : 'Download All Emails & Phones CSV'}
+            {exportingCsv ? 'Exporting CSV...' : 'Full Registry CSV'}
           </button>
           <button
             type="button"
@@ -2258,55 +2432,168 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             );
           })()}
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
-                  <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
-                  <th className="py-3 px-4 font-semibold">Profile %</th>
-                  <th className="py-3 px-4 font-semibold">Account Status</th>
-                  <th className="py-3 px-4 font-semibold">Email &amp; Phone</th>
-                  <th className="py-3 px-4 font-semibold">Workplace &amp; Location</th>
-                  <th className="py-3 px-4 font-semibold">Followers Boost</th>
-                  <th className="py-3 px-4 font-semibold">Registered / Last Login</th>
-                  <th className="py-3 px-4 font-semibold text-right">User Data &amp; Moderation</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredChefs.map((chef) => {
-                  const isSoleAdminRow = AUTHORIZED_ADMIN_EMAILS.has(
-                    (chef.email || '').trim().toLowerCase()
-                  );
-                  const status: ChefAccountStatus = chef.accountStatus || 'active';
-                  const isModBusy = moderatingChefId === chef.id;
-                  const customFollowersVal = customFollowersById[chef.id] ?? '100';
+          {/* Email Coverage Breakdown + Multi-Select Chef Toolbar */}
+          {(() => {
+            const selectableIds = filteredChefs
+              .filter(
+                (c) => !AUTHORIZED_ADMIN_EMAILS.has((c.email || '').trim().toLowerCase())
+              )
+              .map((c) => c.id);
+            const allOnPageSelected =
+              selectableIds.length > 0 && selectableIds.every((id) => selectedChefIds.has(id));
+            const toggleSelectAllOnPage = () => {
+              setSelectedChefIds((prev) => {
+                const next = new Set(prev);
+                if (allOnPageSelected) {
+                  for (const id of selectableIds) next.delete(id);
+                } else {
+                  for (const id of selectableIds) next.add(id);
+                }
+                return next;
+              });
+            };
 
-                  return (
-                    <tr key={chef.id} className="hover:bg-slate-50/70">
-                      <td className="py-3.5 px-4">
+            return (
+              <>
+                <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllOnPage}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    >
+                      {allOnPageSelected ? 'Unselect Page' : `Select All on Page (${selectableIds.length})`}
+                    </button>
+                    {selectedChefIds.size > 0 && (
+                      <>
+                        <span className="font-semibold text-slate-900 tabular-nums">
+                          {selectedChefIds.size.toLocaleString()} chef{selectedChefIds.size === 1 ? '' : 's'} selected
+                        </span>
                         <button
                           type="button"
-                          onClick={() => onSelectChef(chef)}
-                          className="flex items-center gap-3 text-left cursor-pointer group"
+                          onClick={() => setConfirmBulkDeleteOpen(true)}
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <ResilientImage
-                            src={chef.avatar}
-                            alt={chef.name}
-                            className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                          />
-                          <div>
-                            <p className="font-semibold text-slate-900 group-hover:text-[#C85814] flex items-center gap-1.5">
-                              {chef.name}
-                              {isSoleAdminRow && (
-                                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-orange-100 text-[#C85814] rounded">
-                                  Primary Admin
-                                </span>
-                              )}
-                            </p>
-                            <p className="text-xs text-slate-500">{chef.title}</p>
-                          </div>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete Selected ({selectedChefIds.size})
                         </button>
-                      </td>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedChefIds(new Set())}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {emailSummaryStats && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <span>
+                        <strong className="text-emerald-800 font-semibold">
+                          {emailSummaryStats.uniqueEmailsCount.toLocaleString()} email IDs
+                        </strong>{' '}
+                        ({emailSummaryStats.registeredAccountEmailsCount} registered accounts +{' '}
+                        {emailSummaryStats.bioExtractedEmailsCount} public profile bios ·{' '}
+                        {emailSummaryStats.withoutEmailCount.toLocaleString()} directory profiles without email)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={exportingEmails}
+                        onClick={() => void handleExportAllEmails('csv')}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <Mail className="w-3 h-3" />
+                        Export All {emailSummaryStats.uniqueEmailsCount} Emails
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
+                        <th className="py-3 pl-4 pr-2 w-10">
+                          <input
+                            type="checkbox"
+                            checked={allOnPageSelected}
+                            onChange={toggleSelectAllOnPage}
+                            aria-label="Select all chefs on this page"
+                            className="w-4 h-4 accent-rose-600 cursor-pointer rounded"
+                          />
+                        </th>
+                        <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
+                        <th className="py-3 px-4 font-semibold">Profile %</th>
+                        <th className="py-3 px-4 font-semibold">Account Status</th>
+                        <th className="py-3 px-4 font-semibold">Email &amp; Phone</th>
+                        <th className="py-3 px-4 font-semibold">Workplace &amp; Location</th>
+                        <th className="py-3 px-4 font-semibold">Followers Boost</th>
+                        <th className="py-3 px-4 font-semibold">Registered / Last Login</th>
+                        <th className="py-3 px-4 font-semibold text-right">User Data &amp; Moderation</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {filteredChefs.map((chef) => {
+                        const isSoleAdminRow = AUTHORIZED_ADMIN_EMAILS.has(
+                          (chef.email || '').trim().toLowerCase()
+                        );
+                        const status: ChefAccountStatus = chef.accountStatus || 'active';
+                        const isModBusy = moderatingChefId === chef.id;
+                        const customFollowersVal = customFollowersById[chef.id] ?? '100';
+                        const isSelected = selectedChefIds.has(chef.id);
+
+                        return (
+                          <tr
+                            key={chef.id}
+                            className={isSelected ? 'bg-rose-50/40 hover:bg-rose-50/60' : 'hover:bg-slate-50/70'}
+                          >
+                            <td className="py-3.5 pl-4 pr-2 w-10 align-middle">
+                              <input
+                                type="checkbox"
+                                disabled={isSoleAdminRow}
+                                checked={isSelected}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setSelectedChefIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (checked) {
+                                      next.add(chef.id);
+                                    } else {
+                                      next.delete(chef.id);
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                aria-label={`Select ${chef.name}`}
+                                className="w-4 h-4 accent-rose-600 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed rounded"
+                              />
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <button
+                                type="button"
+                                onClick={() => onSelectChef(chef)}
+                                className="flex items-center gap-3 text-left cursor-pointer group"
+                              >
+                                <ResilientImage
+                                  src={chef.avatar}
+                                  alt={chef.name}
+                                  className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                                />
+                                <div>
+                                  <p className="font-semibold text-slate-900 group-hover:text-[#C85814] flex items-center gap-1.5">
+                                    {chef.name}
+                                    {isSoleAdminRow && (
+                                      <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-orange-100 text-[#C85814] rounded">
+                                        Primary Admin
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-xs text-slate-500">{chef.title}</p>
+                                </div>
+                              </button>
+                            </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         {(() => {
                           const pct = computeChefProfileCompleteness(chef).percentage;
@@ -2498,6 +2785,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
               </tbody>
             </table>
           </div>
+              </>
+            );
+          })()}
 
           <div className="px-5 py-3.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-50/70">
             <p className="text-xs text-slate-600 tabular-nums">
@@ -2949,6 +3239,46 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-60"
               >
                 {deletingChefBusy ? 'Deleting...' : 'Delete User'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Inline Bulk Delete Selected Chefs Confirmation Modal */}
+      {confirmBulkDeleteOpen && selectedChefIds.size > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete selected chefs"
+        >
+          <div className="bg-white border border-rose-200 rounded-xl w-full max-w-md p-5 space-y-4 shadow-xl">
+            <div className="space-y-1.5">
+              <h3 className="text-base font-semibold text-slate-900">
+                Delete {selectedChefIds.size.toLocaleString()} Selected Chef Account{selectedChefIds.size === 1 ? '' : 's'}?
+              </h3>
+              <p className="text-xs text-slate-600">
+                This permanently removes the selected chef accounts from the Chefsbook registry and removes their posts and stories. Administrator accounts are protected and skipped automatically.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeletingBusy}
+                onClick={() => setConfirmBulkDeleteOpen(false)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeletingBusy}
+                onClick={() => void handleConfirmBulkDeleteChefs()}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {bulkDeletingBusy
+                  ? 'Deleting Selected...'
+                  : `Delete ${selectedChefIds.size.toLocaleString()} Chef${selectedChefIds.size === 1 ? '' : 's'}`}
               </button>
             </div>
           </div>

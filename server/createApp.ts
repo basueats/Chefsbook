@@ -9,13 +9,16 @@ import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { computeChefProfileCompleteness, PROFILE_MINIMUM_COMPLETION_PCT } from '../src/utils/profileCompleteness.ts';
+import { extractFirstSafeHttpUrl, sanitizeHttpUrl } from '../src/utils/safeLinks.ts';
 import {
+  adminBulkDeleteChefsInDb,
   adminDeleteChefInDb,
   adminUpdateChefInDb,
   authenticateWithFirebaseGoogle,
   boostChefFollowersInDb,
   completeChefProfileInDb,
   createChefRecordInDb,
+  exportAllChefEmailRecords,
   findChefById,
   getAllChefsAdmin,
   getAllRegisteredChefIds,
@@ -1791,8 +1794,9 @@ export function createApiApp(): express.Express {
     const callerEmail = (chef?.email || admin?.email || '').trim().toLowerCase();
     const isAdminCaller = Boolean(admin) || BOOTSTRAPPED_ADMIN_EMAILS.has(callerEmail);
     const list = Array.isArray(req.body?.chefs) ? req.body.chefs : [];
+    const maxBatch = isAdminCaller ? 2000 : 200;
     let mergedCount = 0;
-    for (const item of list.slice(0, 200)) {
+    for (const item of list.slice(0, maxBatch)) {
       if (item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string') {
         const itemEmail = typeof item.email === 'string' ? item.email.trim().toLowerCase() : '';
         const isSelf = Boolean(
@@ -2157,6 +2161,10 @@ export function createApiApp(): express.Express {
     );
     const recipientEmails = getRegisteredChefEmailsForIds(recipients);
     if (recipients.length > 0) {
+      const notifLinkUrl =
+        sanitizeHttpUrl(saved.externalUrl) ||
+        extractFirstSafeHttpUrl(saved.body) ||
+        extractFirstSafeHttpUrl(saved.title);
       pushChefNotification({
         recipientIds: recipients,
         recipientEmails,
@@ -2169,6 +2177,7 @@ export function createApiApp(): express.Express {
         body: title,
         targetSection: 'feed',
         targetId: saved.id,
+        linkUrl: notifLinkUrl,
       });
     }
 
@@ -2766,9 +2775,87 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
-    const format = req.query.format === 'csv' ? 'csv' : 'json';
+    const format = req.query.format === 'csv' ? 'csv' : req.query.format === 'txt' ? 'txt' : 'json';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 80) : '';
     const onlyWithContact = req.query.contactOnly === '1';
+    const emailsOnly = req.query.emailsOnly === '1';
+
+    if (emailsOnly) {
+      const { records, summary } = exportAllChefEmailRecords();
+      const filteredEmails = q
+        ? records.filter(
+            (r) =>
+              r.email.toLowerCase().includes(q) ||
+              r.name.toLowerCase().includes(q) ||
+              r.phone.toLowerCase().includes(q) ||
+              r.workplace.toLowerCase().includes(q) ||
+              r.city.toLowerCase().includes(q) ||
+              r.country.toLowerCase().includes(q)
+          )
+        : records;
+
+      res.setHeader('X-Export-Emails-Count', String(filteredEmails.length));
+      res.setHeader('X-Export-Total-Chefs', String(summary.totalChefs));
+      res.setHeader('X-Export-Account-Count', String(summary.registeredAccountEmailsCount));
+      res.setHeader('X-Export-Bio-Count', String(summary.bioExtractedEmailsCount));
+      res.setHeader('X-Export-Without-Email-Count', String(summary.withoutEmailCount));
+      res.setHeader('Cache-Control', 'no-store');
+
+      if (format === 'txt') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="chefsbook-all-email-ids.txt"');
+        res.send(filteredEmails.map((r) => r.email).join('\n'));
+        return;
+      }
+
+      if (format === 'csv') {
+        const headers = [
+          'Email',
+          'Name',
+          'Phone',
+          'EmailSource',
+          'Status',
+          'Title',
+          'Workplace',
+          'City',
+          'Country',
+          'Verified',
+          'EmailVerified',
+          'RegisteredAt',
+          'LastLoginAt',
+        ];
+        const rows = filteredEmails.map((r) =>
+          [
+            escapeCsvCell(r.email),
+            escapeCsvCell(r.name),
+            escapeCsvCell(r.phone),
+            escapeCsvCell(r.source),
+            escapeCsvCell(r.accountStatus),
+            escapeCsvCell(r.title),
+            escapeCsvCell(r.workplace),
+            escapeCsvCell(r.city),
+            escapeCsvCell(r.country),
+            escapeCsvCell(r.verified ? 'Yes' : 'No'),
+            escapeCsvCell(r.emailVerified ? 'Yes' : 'No'),
+            escapeCsvCell(r.registeredAt),
+            escapeCsvCell(r.lastLoginAt),
+          ].join(',')
+        );
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="chefsbook-all-email-ids.csv"');
+        res.send(`${headers.join(',')}\n${rows.join('\n')}`);
+        return;
+      }
+
+      res.json({
+        total: filteredEmails.length,
+        adminEmail: admin.email,
+        summary,
+        emails: filteredEmails,
+      });
+      return;
+    }
+
     const allChefs = getAllChefsAdmin();
     const filtered = allChefs.filter((c) => {
       if (onlyWithContact && !c.email && !c.phone) return false;
@@ -2898,6 +2985,29 @@ export function createApiApp(): express.Express {
       return;
     }
     res.json({ chef: result.chef });
+  });
+
+  app.post('/api/admin/chefs/bulk-delete', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (rawIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one chef account to delete.' });
+      return;
+    }
+    const ids = rawIds
+      .map((item: unknown) => (typeof item === 'string' ? cleanText(item, 128) : ''))
+      .filter(Boolean);
+    const result = adminBulkDeleteChefsInDb(ids);
+    const stats = queryChefsPaginated({ page: 1, limit: 1, includePrivate: true });
+    res.json({
+      ...result,
+      registeredCount: stats.registeredCount,
+      totalEmailVerified: stats.totalEmailVerified,
+    });
   });
 
   app.delete('/api/admin/chefs/:id', (req, res) => {

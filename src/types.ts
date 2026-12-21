@@ -307,6 +307,7 @@ export interface ChefNotification {
   read: boolean;
   targetSection: NavSection;
   targetId?: string;
+  linkUrl?: string;
   priority?: 'high' | 'normal';
   messageId?: string;
 }

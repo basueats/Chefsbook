@@ -282,6 +282,7 @@ interface FeedViewProps {
   pendingNewPostsCount?: number;
   onRefreshFeedNow?: () => void;
   isRefreshingFeed?: boolean;
+  focusedPostId?: string | null;
 }
 
 export const FeedView: React.FC<FeedViewProps> = ({
@@ -333,6 +334,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
   pendingNewPostsCount = 0,
   onRefreshFeedNow,
   isRefreshingFeed = false,
+  focusedPostId = null,
 }) => {
   const [openComments, setOpenComments] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
@@ -402,6 +404,17 @@ export const FeedView: React.FC<FeedViewProps> = ({
     observer.observe(el);
     return () => observer.disconnect();
   }, [hasMorePosts, feedLoading, onLoadMorePosts]);
+
+  useEffect(() => {
+    if (!focusedPostId || typeof document === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      const targetEl = document.getElementById(`feed-post-${focusedPostId}`);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [focusedPostId, posts.length]);
 
   // Facebook-style Create Post Modal state
   const [showComposerModal, setShowComposerModal] = useState(false);
@@ -1479,7 +1492,14 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
                 return (
                   <React.Fragment key={post.id}>
-                    <article className="bg-white lg:border lg:border-slate-200 lg:rounded-xl pb-4 lg:p-5 space-y-0 lg:space-y-4">
+                    <article
+                      id={`feed-post-${post.id}`}
+                      className={`bg-white lg:border lg:rounded-xl pb-4 lg:p-5 space-y-0 lg:space-y-4 transition-all ${
+                        focusedPostId === post.id
+                          ? 'lg:border-[#E86F24] ring-2 ring-[#E86F24]/30'
+                          : 'lg:border-slate-200'
+                      }`}
+                    >
                       <PostImpressionObserver postId={post.id} onViewPost={onViewPost} />
 
                       {post.feedReason && (
