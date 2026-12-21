@@ -603,20 +603,19 @@ export interface ProfileBoostNudgeSummary {
 
 let incompleteNudgeInFlight: Promise<ProfileBoostNudgeSummary> | null = null;
 
+const ADMIN_OUTREACH_EMAILS = new Set(['supritamone@gmail.com']);
+
 function resolveCampaignSenderChef(explicitSender?: Chef): Chef {
   if (explicitSender && explicitSender.id) return explicitSender;
-  const adminChef =
-    findChefByEmail('supritambasu@gmail.com') ||
-    findChefByEmail('basueats@gmail.com') ||
-    findChefByEmail('supritamone@gmail.com');
+  const adminChef = findChefByEmail('supritamone@gmail.com');
   if (adminChef) return adminChef;
   return {
-    id: 'chefsbook-team',
-    name: 'Chefsbook Team',
-    email: 'supritambasu@gmail.com',
+    id: 'chefsbook-admin-supritamone',
+    name: 'Dr Supritam Basu',
+    email: 'supritamone@gmail.com',
     phone: '',
-    currentWorkplace: 'Chefsbook Global',
-    title: 'Community Visibility',
+    currentWorkplace: 'Chefsbook Administration',
+    title: 'Founder & Administrator',
     city: 'Global',
     country: 'International',
     avatar: '/icon.svg',
@@ -624,14 +623,95 @@ function resolveCampaignSenderChef(explicitSender?: Chef): Chef {
     experienceYears: 10,
     verified: true,
     emailVerified: true,
-    bio: 'Official Chefsbook Chef Network notifications.',
+    bio: 'Official Chefsbook Admin & Visibility Team.',
     languages: ['English'],
   };
 }
 
 /**
+ * Automatically sends a login DM + notification from Admin whenever
+ * a chef logs in with profile completion strictly below the 60% minimum.
+ */
+export async function sendLoginProfileCompletionReminder(targetChef: Chef): Promise<boolean> {
+  if (!targetChef || !targetChef.id) return false;
+  const cleanEmail = (targetChef.email || '').trim().toLowerCase();
+  if (ADMIN_OUTREACH_EMAILS.has(cleanEmail)) return false;
+
+  const completeness = computeChefProfileCompleteness(targetChef);
+  if (completeness.percentage >= PROFILE_MINIMUM_COMPLETION_PCT) {
+    return false;
+  }
+
+  const senderChef = resolveCampaignSenderChef();
+  if (targetChef.id === senderChef.id) return false;
+
+  const loginOrdinal = Math.max(1, Number(targetChef.loginCount) || 1);
+  const campaignMsgId = `login-nudge-${targetChef.id}-v${loginOrdinal}`;
+  const firstName = (targetChef.name || 'Chef').trim().split(/\s+/)[0] || 'Chef';
+  const topMissing = completeness.missingItems.slice(0, 3).join(', ');
+  const messageText = `Complete your profile to get more visibility. Hi ${firstName}, your Chefsbook profile is currently ${completeness.percentage}% complete (${PROFILE_MINIMUM_COMPLETION_PCT}% is the minimum). Add ${topMissing} to reach ${PROFILE_MINIMUM_COMPLETION_PCT}%+ and stand out across feeds and search.`;
+
+  await sendDirectMessageInDb({
+    id: campaignMsgId,
+    sender: senderChef,
+    recipient: targetChef,
+    text: messageText,
+    notificationOverride: {
+      type: 'profile',
+      title: `Complete your profile to get more visibility (${completeness.percentage}% / ${PROFILE_MINIMUM_COMPLETION_PCT}% min)`,
+      body: `Complete at least ${PROFILE_MINIMUM_COMPLETION_PCT}% of your chef profile to get more visibility on Chefsbook.`,
+      targetSection: 'chefs',
+      targetId: targetChef.id,
+    },
+  });
+
+  if (!notificationsDb.profileBoostNudgeSentByChefId) {
+    notificationsDb.profileBoostNudgeSentByChefId = {};
+  }
+  notificationsDb.profileBoostNudgeSentByChefId[targetChef.id] = {
+    sentAtMs: Date.now(),
+    completionPct: completeness.percentage,
+  };
+  persistNotificationsDb();
+  return true;
+}
+
+export function getAdminOutreachLogs(limit = 60): Array<{
+  id: string;
+  recipientId: string;
+  recipientName: string;
+  recipientEmail: string;
+  senderEmail: string;
+  text: string;
+  time: string;
+  createdAtMs: number;
+  readByRecipient: boolean;
+}> {
+  return messagesDb.messages
+    .filter(
+      (m) =>
+        ADMIN_OUTREACH_EMAILS.has((m.senderEmail || '').trim().toLowerCase()) ||
+        m.id.startsWith('login-nudge-') ||
+        m.id.startsWith('pbost-')
+    )
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+    .slice(0, Math.max(1, limit))
+    .map((m) => ({
+      id: m.id,
+      recipientId: m.recipientId,
+      recipientName: m.recipientName,
+      recipientEmail: m.recipientEmail || '',
+      senderEmail: m.senderEmail || 'supritamone@gmail.com',
+      text: m.text,
+      time: m.time,
+      createdAtMs: m.createdAtMs,
+      readByRecipient: Boolean(m.readByRecipient),
+    }));
+}
+
+/**
  * Sends a direct message AND in-app / Web Push notification exclusively to registered
- * chefs whose profile completion is strictly below the 30% minimum threshold.
+ * chefs whose profile completion is strictly below the 60% minimum threshold.
  */
 export async function notifyIncompleteProfilesUnder30Pct(params?: {
   senderChef?: Chef;
@@ -668,6 +748,7 @@ export async function notifyIncompleteProfilesUnder30Pct(params?: {
     for (const targetChef of allChefs) {
       if (!targetChef || !targetChef.id || targetChef.id === senderChef.id) continue;
       if (targetChef.id.startsWith('chef-net-') || targetChef.id.startsWith('gronda-chef-')) continue;
+      if (ADMIN_OUTREACH_EMAILS.has((targetChef.email || '').trim().toLowerCase())) continue;
 
       const completeness = computeChefProfileCompleteness(targetChef);
       if (completeness.percentage >= minThresholdPct) {
@@ -688,11 +769,11 @@ export async function notifyIncompleteProfilesUnder30Pct(params?: {
         ? customMsg
             .replace(/\{\{name\}\}/gi, firstName)
             .replace(/\{\{percentage\}\}/gi, `${completeness.percentage}%`)
-        : `Hi ${firstName}! Your Chefsbook profile is ${completeness.percentage}% complete (below our ${minThresholdPct}% minimum). Update & boost your profile (${topMissing}) to get more visibility in chef search, feeds, and culinary opportunities!`;
+        : `Complete your profile to get more visibility. Hi ${firstName}, your Chefsbook profile is ${completeness.percentage}% complete (below our ${minThresholdPct}% minimum). Update (${topMissing}) to boost your visibility across feeds and search!`;
 
       const campaignMsgId = resendToAll
         ? `pbost-${targetChef.id}-${Date.now()}`
-        : `pbost-v1-${targetChef.id}`;
+        : `pbost-v2-${targetChef.id}`;
 
       await sendDirectMessageInDb({
         id: campaignMsgId,
@@ -701,7 +782,7 @@ export async function notifyIncompleteProfilesUnder30Pct(params?: {
         text: messageText,
         notificationOverride: {
           type: 'profile',
-          title: `Update & Boost Your Profile (${completeness.percentage}% complete)`,
+          title: `Complete your profile to get more visibility (${completeness.percentage}% complete)`,
           body: `Complete at least ${minThresholdPct}% of your chef profile for greater visibility across Chefsbook. Tap to update now.`,
           targetSection: 'chefs',
           targetId: targetChef.id,

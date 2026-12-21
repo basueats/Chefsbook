@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Award,
+  Ban,
   CheckCircle2,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   Flame,
@@ -12,23 +15,112 @@ import {
   Lock,
   LogOut,
   Mail,
+  MapPin,
   MessageSquare,
   RefreshCw,
   Search,
   Send,
+  Share2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
-import { Chef, ChefStory, CommunityGroup, CommunityPost, CulinaryJob } from '../types';
+import {
+  Chef,
+  ChefAccountStatus,
+  ChefStory,
+  CommunityGroup,
+  CommunityPost,
+  CulinaryJob,
+} from '../types';
 import { formatStoryTimeRemaining } from '../utils/presence';
 import {
   computeChefProfileCompleteness,
   PROFILE_MINIMUM_COMPLETION_PCT,
 } from '../utils/profileCompleteness';
 import { ResilientImage } from './ResilientImage';
+
+const SOLE_ADMIN_EMAIL = 'supritamone@gmail.com';
+const AUTHORIZED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
+
+interface AdminActivityMember {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  title: string;
+  currentWorkplace: string;
+  city: string;
+  country: string;
+  isOnline: boolean;
+  lastActiveAtMs?: number;
+  registeredAt?: string;
+  lastLoginAt?: string;
+  loginCount: number;
+  accountStatus: ChefAccountStatus;
+  moderationReason?: string;
+  profilePct: number;
+  verified: boolean;
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  commentsWrittenCount: number;
+  storiesCount: number;
+}
+
+interface AdminOutreachLog {
+  id: string;
+  recipientId: string;
+  recipientName: string;
+  senderEmail: string;
+  text: string;
+  createdAt: string;
+  kind: 'login-reminder' | 'admin-campaign' | 'admin-dm';
+}
+
+interface AdminActivityPayload {
+  adminEmail: string;
+  minThresholdPct: number;
+  summary: {
+    totalChefs: number;
+    onlineNowCount: number;
+    belowMinCount: number;
+    restrictedCount: number;
+    hiddenCount: number;
+    blockedCount: number;
+    totalUserPosts: number;
+    totalActiveStories: number;
+  };
+  members: AdminActivityMember[];
+  outreachLogs: AdminOutreachLog[];
+  recentPublicPosts: Array<{
+    id: string;
+    title: string;
+    authorId: string;
+    authorName: string;
+    category: string;
+    timestamp: string;
+    likes: number;
+    shares: number;
+    views: number;
+    commentsCount: number;
+  }>;
+  recentStories: Array<{
+    id: string;
+    title: string;
+    chefId: string;
+    chefName: string;
+    timeAgo: string;
+    likes: number;
+    views: number;
+    commentsCount: number;
+  }>;
+}
 
 interface AdminRegistryViewProps {
   adminToken: string | null;
@@ -54,6 +146,8 @@ interface AdminRegistryViewProps {
   onAdminLogout: () => void;
   onRefreshDatabase: () => void;
   onToggleChefVerified: (chefId: string) => void;
+  onChefUpdated?: (chef: Chef) => void;
+  onChefDeleted?: (chefId: string) => void;
   onSelectChef: (chef: Chef) => void;
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
@@ -75,6 +169,16 @@ function formatIsoShort(iso?: string): string {
   } catch {
     return '—';
   }
+}
+
+function formatLastSeenLabel(lastActiveAtMs?: number): string {
+  if (!lastActiveAtMs || !Number.isFinite(lastActiveAtMs)) return 'Offline';
+  const diffMin = Math.max(0, Math.floor((Date.now() - lastActiveAtMs) / 60_000));
+  if (diffMin < 1) return 'Active just now';
+  if (diffMin < 60) return `Active ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Active ${diffHr}h ago`;
+  return `Active ${Math.floor(diffHr / 24)}d ago`;
 }
 
 async function parseJsonSafely(res: Response): Promise<Record<string, unknown>> {
@@ -112,6 +216,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onAdminLogout,
   onRefreshDatabase,
   onToggleChefVerified,
+  onChefUpdated,
+  onChefDeleted,
   onSelectChef,
   onPostBoosted,
   onBulkBoosted,
@@ -120,8 +226,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onFollowersBoosted,
   onBackToApp,
 }) => {
-  // Active console tab: Posts/Reels Boost, Stories/Status Boost, or Verified Chefs
-  const [consoleTab, setConsoleTab] = useState<'boost' | 'stories' | 'chefs'>('boost');
+  // Active console tab: Posts/Reels Boost, Stories/Status Boost, Chefs Control, or Activity & Public Comms
+  const [consoleTab, setConsoleTab] = useState<'boost' | 'stories' | 'chefs' | 'activity'>('boost');
 
   // Admin Login & Forgot/Reset Password with Email OTP state
   const [authView, setAuthView] = useState<'login' | 'forgot-email' | 'forgot-reset'>('login');
@@ -146,15 +252,43 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [boostingPostId, setBoostingPostId] = useState<string | null>(null);
   const [bulkBoosting, setBulkBoosting] = useState(false);
   const [bulkLikesAdd, setBulkLikesAdd] = useState(50);
+  const [bulkSharesAdd, setBulkSharesAdd] = useState(15);
   const [bulkViewsAdd, setBulkViewsAdd] = useState(1000);
   const [bulkAlgoAdd, setBulkAlgoAdd] = useState(250);
   const [bulkFeatured, setBulkFeatured] = useState(true);
   const [boostNotice, setBoostNotice] = useState<string>('');
   const [commentAuthorByPost, setCommentAuthorByPost] = useState<Record<string, string>>({});
   const [commentTextByPost, setCommentTextByPost] = useState<Record<string, string>>({});
+  const [postCustomAmountById, setPostCustomAmountById] = useState<Record<string, string>>({});
   const [boostingChefId, setBoostingChefId] = useState<string | null>(null);
+  const [customFollowersById, setCustomFollowersById] = useState<Record<string, string>>({});
+  const [moderatingChefId, setModeratingChefId] = useState<string | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [notifyingIncomplete, setNotifyingIncomplete] = useState(false);
   const [incompleteOutreachMsg, setIncompleteOutreachMsg] = useState('');
+
+  // Full User Data Edit & Delete Modal state
+  const [editingChef, setEditingChef] = useState<Chef | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editTitle, setEditTitle] = useState('');
+  const [editWorkplace, setEditWorkplace] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editCountry, setEditCountry] = useState('');
+  const [editExperienceYears, setEditExperienceYears] = useState(0);
+  const [editBio, setEditBio] = useState('');
+  const [editVerified, setEditVerified] = useState(false);
+  const [editAccountStatus, setEditAccountStatus] = useState<ChefAccountStatus>('active');
+  const [savingChefEdit, setSavingChefEdit] = useState(false);
+  const [chefEditError, setChefEditError] = useState('');
+  const [deletingChef, setDeletingChef] = useState<Chef | null>(null);
+  const [deletingChefBusy, setDeletingChefBusy] = useState(false);
+
+  // Activity & Public Comms Tab state
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityData, setActivityData] = useState<AdminActivityPayload | null>(null);
 
   // 24-Hour Stories / Status Boost state
   const [storySearch, setStorySearch] = useState('');
@@ -225,6 +359,29 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     }
   }, [adminToken, storySearch]);
 
+  const fetchAdminActivity = useCallback(async () => {
+    if (!adminToken) return;
+    setActivityLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        q: activitySearch.trim(),
+        limit: '100',
+      });
+      const res = await fetch(`/api/admin/activity?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as AdminActivityPayload;
+        setActivityData(data);
+      }
+    } catch {
+      // ignore network error
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [adminToken, activitySearch]);
+
   useEffect(() => {
     if (adminToken && consoleTab === 'boost') {
       void fetchBoostPosts();
@@ -236,6 +393,12 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       void fetchBoostStories();
     }
   }, [adminToken, fetchBoostStories]);
+
+  useEffect(() => {
+    if (adminToken && consoleTab === 'activity') {
+      void fetchAdminActivity();
+    }
+  }, [adminToken, consoleTab, fetchAdminActivity]);
 
   const handleBoostSingleStory = async (
     storyId: string,
@@ -324,6 +487,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     payload: {
       addLikes?: number;
       setLikes?: number;
+      addShares?: number;
+      setShares?: number;
       addViews?: number;
       setViews?: number;
       boostScore?: number;
@@ -377,6 +542,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           filter: boostFilter,
           q: boostSearch.trim(),
           addLikes: bulkLikesAdd,
+          addShares: bulkSharesAdd,
           addViews: bulkViewsAdd,
           addBoostScore: bulkAlgoAdd,
           isBoosted: bulkFeatured,
@@ -387,7 +553,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         await fetchBoostPosts();
         onBulkBoosted?.();
         setBoostNotice(
-          `Boosted ${Number(data.updatedCount || boostPosts.length).toLocaleString()} posts across Likes, Views, and Algorithm Rank.`
+          `Boosted ${Number(data.updatedCount || boostPosts.length).toLocaleString()} posts across Likes, Shares, Views, and Algorithm Rank.`
         );
       } else {
         setBoostNotice(typeof data.error === 'string' ? data.error : 'Bulk boost failed.');
@@ -400,8 +566,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   };
 
   const handleBoostChefFollowers = async (chefId: string, addFollowers: number) => {
-    if (!adminToken) return;
+    if (!adminToken || addFollowers <= 0) return;
     setBoostingChefId(chefId);
+    setBoostNotice('');
     try {
       const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/followers-boost`, {
         method: 'POST',
@@ -417,12 +584,136 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         if (Array.isArray(data.chefs)) {
           onFollowersBoosted?.(data.chefs as Chef[]);
         }
-        setBoostNotice(`Added +${addFollowers} followers to chef profile.`);
+        setBoostNotice(`Added +${addFollowers.toLocaleString()} followers to chef profile.`);
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not add followers.');
       }
     } catch {
-      // ignore transient error
+      setBoostNotice('Network error while adding followers.');
     } finally {
       setBoostingChefId(null);
+    }
+  };
+
+  const handleModerateChefStatus = async (
+    chef: Chef,
+    accountStatus: ChefAccountStatus,
+    reason?: string
+  ) => {
+    if (!adminToken) return;
+    setModeratingChefId(chef.id);
+    setBoostNotice('');
+    try {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chef.id)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ accountStatus, reason }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok && data.chef) {
+        const updated = data.chef as Chef;
+        onChefUpdated?.(updated);
+        onRefreshDatabase();
+        if (consoleTab === 'activity') void fetchAdminActivity();
+        setBoostNotice(`${chef.name} status updated to ${accountStatus.toUpperCase()}.`);
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not update member status.');
+      }
+    } catch {
+      setBoostNotice('Network error while updating member status.');
+    } finally {
+      setModeratingChefId(null);
+    }
+  };
+
+  const openChefEditModal = (chef: Chef) => {
+    setEditingChef(chef);
+    setEditName(chef.name || '');
+    setEditEmail(chef.email || '');
+    setEditPhone(chef.phone || '');
+    setEditTitle(chef.title || '');
+    setEditWorkplace(chef.currentWorkplace || '');
+    setEditCity(chef.city || '');
+    setEditCountry(chef.country || '');
+    setEditExperienceYears(chef.experienceYears ?? 0);
+    setEditBio(chef.bio || '');
+    setEditVerified(Boolean(chef.verified));
+    setEditAccountStatus(chef.accountStatus || 'active');
+    setChefEditError('');
+  };
+
+  const handleSaveChefEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || !editingChef) return;
+    setSavingChefEdit(true);
+    setChefEditError('');
+    try {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(editingChef.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: editName.trim(),
+          email: editEmail.trim(),
+          phone: editPhone.trim(),
+          title: editTitle.trim(),
+          currentWorkplace: editWorkplace.trim(),
+          city: editCity.trim(),
+          country: editCountry.trim(),
+          experienceYears: editExperienceYears,
+          bio: editBio.trim(),
+          verified: editVerified,
+          accountStatus: editAccountStatus,
+        }),
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok && data.chef) {
+        const updated = data.chef as Chef;
+        onChefUpdated?.(updated);
+        onRefreshDatabase();
+        if (consoleTab === 'activity') void fetchAdminActivity();
+        setEditingChef(null);
+        setBoostNotice(`Saved updated data for ${updated.name}.`);
+      } else {
+        setChefEditError(typeof data.error === 'string' ? data.error : 'Could not update user data.');
+      }
+    } catch {
+      setChefEditError('Network error while saving user record.');
+    } finally {
+      setSavingChefEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteChef = async () => {
+    if (!adminToken || !deletingChef) return;
+    setDeletingChefBusy(true);
+    setBoostNotice('');
+    try {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(deletingChef.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await parseJsonSafely(res);
+      if (res.ok) {
+        const deletedName = deletingChef.name;
+        const deletedId = deletingChef.id;
+        setDeletingChef(null);
+        onChefDeleted?.(deletedId);
+        onRefreshDatabase();
+        if (consoleTab === 'activity') void fetchAdminActivity();
+        setBoostNotice(`Removed user account "${deletedName}".`);
+      } else {
+        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not delete user.');
+      }
+    } catch {
+      setBoostNotice('Network error while deleting user.');
+    } finally {
+      setDeletingChefBusy(false);
     }
   };
 
@@ -450,11 +741,11 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         const skippedAbove = Number(data.skippedAboveThresholdCount || 0);
         if (sentCount > 0) {
           setBoostNotice(
-            `Sent direct message + notification to ${sentCount} chef${sentCount === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% profile completion (skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} already >= ${PROFILE_MINIMUM_COMPLETION_PCT}%).`
+            `Sent direct message + notification from ${SOLE_ADMIN_EMAIL} to ${sentCount} chef${sentCount === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% profile completion (skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} already >= ${PROFILE_MINIMUM_COMPLETION_PCT}%).`
           );
         } else {
           setBoostNotice(
-            `Found ${totalBelow} chef${totalBelow === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% (already notified earlier; skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} >= ${PROFILE_MINIMUM_COMPLETION_PCT}%). Click "Resend to All <30%" to send another reminder.`
+            `Found ${totalBelow} chef${totalBelow === 1 ? '' : 's'} below ${PROFILE_MINIMUM_COMPLETION_PCT}% (already notified earlier; skipped ${skippedAbove} chef${skippedAbove === 1 ? '' : 's'} >= ${PROFILE_MINIMUM_COMPLETION_PCT}%). Click "Resend to All (<${PROFILE_MINIMUM_COMPLETION_PCT}%)" to send another reminder.`
           );
         }
       } else {
@@ -615,9 +906,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             </h1>
             <p className="text-xs text-slate-500">
               {authView === 'login'
-                ? 'Sign in with your Chefsbook Admin email ID and password to access Boost Controls and chef records.'
+                ? `Sign in with an authorized Chefsbook Admin email (${SOLE_ADMIN_EMAIL}) and password to manage user data, moderation, and Boost Controls.`
                 : authView === 'forgot-email'
-                ? 'Enter your previous or registered Admin email ID to receive a 6-digit Email OTP.'
+                ? `Enter your authorized admin email (${SOLE_ADMIN_EMAIL}) to receive a 6-digit password reset Email OTP.`
                 : `Enter the 6-digit OTP sent to ${resetEmail} and set a new password.`}
             </p>
           </div>
@@ -633,7 +924,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                     required
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="admin@chefsbook.com"
+                    placeholder={SOLE_ADMIN_EMAIL}
                     className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
                   />
                 </div>
@@ -846,28 +1137,34 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
 
   const filteredChefs = chefs;
 
-  const handleExportCsv = () => {
-    const header =
-      'Chef ID,Full Name,Phone Number,Email,Email OTP Verified,Current Workplace,Title,City,Country,Experience Years,Specialties,Registered At,Last Login,Status\n';
-    const rows = filteredChefs
-      .map(
-        (c) =>
-          `${c.id},"${c.name.replace(/"/g, '""')}","${c.phone}","${c.email}",${
-            c.emailVerified ? 'Verified' : 'Pending'
-          },"${c.currentWorkplace.replace(/"/g, '""')}","${c.title.replace(/"/g, '""')}","${
-            c.city
-          }","${c.country}",${c.experienceYears},"${c.cuisines.join('; ').replace(/"/g, '""')}",${
-            c.registeredAt || ''
-          },${c.lastLoginAt || ''},${c.verified ? 'Verified' : 'Pending'}`
-      )
-      .join('\n');
-    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `chefsbook-database-page-${adminPage}-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportCsv = async () => {
+    if (!adminToken) return;
+    setExportingCsv(true);
+    setBoostNotice('');
+    try {
+      const res = await fetch('/api/admin/chefs/export?format=csv', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const err = await parseJsonSafely(res);
+        setBoostNotice(typeof err.error === 'string' ? err.error : 'Could not export all user records.');
+        return;
+      }
+      const csvText = await res.text();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chefsbook-all-users-contacts-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBoostNotice('Downloaded complete member emails, phone numbers, and profile CSV.');
+    } catch {
+      setBoostNotice('Network error while exporting CSV.');
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   return (
@@ -875,39 +1172,43 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
           <p className="text-sm font-medium text-[#C85814]">
-            Chefsbook Admin Console · Signed in as {adminEmail}
+            Chefsbook Primary Admin Console · Signed in as {adminEmail}
           </p>
           <h1 className="font-editorial text-3xl sm:text-4xl text-slate-900 mt-1">
-            Boost Engine, Algorithm &amp; Chef Registry
+            Boost Engine, User Controls &amp; Activity Registry
           </h1>
           <p className="text-sm text-slate-600 mt-1.5">
-            Boost Likes, Views, Comments, Followers, and Facebook/Instagram EdgeRank algorithm priority across all posts and chef reels.
+            Download all member emails &amp; phones, edit or moderate user accounts, boost Likes, Shares, Comments, Followers &amp; Feed Rank, and inspect live activity.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            disabled={loading || boostLoading || storiesLoading}
+            disabled={loading || boostLoading || storiesLoading || activityLoading}
             onClick={() => {
               onRefreshDatabase();
               void fetchBoostPosts();
               void fetchBoostStories();
+              if (consoleTab === 'activity') void fetchAdminActivity();
             }}
             className="px-3.5 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${loading || boostLoading || storiesLoading ? 'animate-spin' : ''}`}
+              className={`w-3.5 h-3.5 ${
+                loading || boostLoading || storiesLoading || activityLoading ? 'animate-spin' : ''
+              }`}
             />
             Refresh Console
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
-            className="px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-2 cursor-pointer"
+            disabled={exportingCsv}
+            onClick={() => void handleExportCsv()}
+            className="px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
           >
             <Download className="w-4 h-4" />
-            Export Chefs CSV
+            {exportingCsv ? 'Exporting CSV...' : 'Download All Emails & Phones CSV'}
           </button>
           <button
             type="button"
@@ -984,7 +1285,19 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           }`}
         >
           <Users className="w-4 h-4" />
-          Verified Chefs &amp; Followers ({registeredChefsCount.toLocaleString()})
+          User Data, Moderation &amp; Followers ({registeredChefsCount.toLocaleString()})
+        </button>
+        <button
+          type="button"
+          onClick={() => setConsoleTab('activity')}
+          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+            consoleTab === 'activity'
+              ? 'bg-emerald-700 text-white shadow-xs'
+              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Activity className="w-4 h-4" />
+          Activity &amp; Public Comms
         </button>
       </div>
 
@@ -1015,7 +1328,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                   Bulk Boost Visible Posts &amp; Instagram/Facebook Algorithm Rank
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Apply instant Likes, Views, Algorithm Rank weight, and Featured placement across all posts matching your current filter below.
+                  Apply instant Likes, Shares, Views, Algorithm Rank weight, and Featured placement across all posts matching your current filter below.
                 </p>
               </div>
               <button
@@ -1031,7 +1344,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <label className="block space-y-1">
                 <span className="text-[11px] font-medium text-slate-600">+ Likes per post</span>
                 <input
@@ -1040,6 +1353,17 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                   max={50000}
                   value={bulkLikesAdd}
                   onChange={(e) => setBulkLikesAdd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-slate-600">+ Shares per post</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={bulkSharesAdd}
+                  onChange={(e) => setBulkSharesAdd(Math.max(0, Number(e.target.value) || 0))}
                   className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
                 />
               </label>
@@ -1106,7 +1430,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                   type="search"
                   value={boostSearch}
                   onChange={(e) => setBoostSearch(e.target.value)}
-                  placeholder="Search by chef (e.g. Supritam Basu) or title..."
+                  placeholder="Search by chef name or post title..."
                   className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
@@ -1125,17 +1449,16 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           ) : (
             <div className="space-y-4">
               {boostPosts.map((post) => {
-                const isSupritam = post.authorName.toLowerCase().includes('supritam');
                 const busy = boostingPostId === post.id;
-                const commentAuthor =
-                  commentAuthorByPost[post.id] ?? 'Supritam Basu';
+                const commentAuthor = commentAuthorByPost[post.id] ?? 'Dr Supritam Basu';
                 const commentText = commentTextByPost[post.id] ?? '';
+                const customPostAmount = postCustomAmountById[post.id] ?? '100';
 
                 return (
                   <article
                     key={post.id}
                     className={`bg-white border rounded-xl p-4 sm:p-5 space-y-4 ${
-                      isSupritam || post.isUserPost
+                      post.isUserPost
                         ? 'border-orange-300 ring-1 ring-orange-100'
                         : 'border-slate-200'
                     }`}
@@ -1160,9 +1483,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                             <span className="text-xs font-semibold text-slate-900">
                               {post.authorName}
                             </span>
-                            {(post.isUserPost || isSupritam) && (
+                            {post.isUserPost && (
                               <span className="px-2 py-0.5 text-[10px] font-semibold bg-orange-100 text-[#C85814] rounded">
-                                {isSupritam ? 'Supritam Basu · Chef Upload' : 'Chef Upload'}
+                                Chef Upload
                               </span>
                             )}
                             {post.isBoosted && (
@@ -1183,11 +1506,17 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                       </div>
 
                       {/* Live Metrics Summary */}
-                      <div className="grid grid-cols-4 sm:flex sm:items-center gap-2 sm:gap-3 shrink-0 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
+                      <div className="grid grid-cols-5 sm:flex sm:items-center gap-2 sm:gap-3 shrink-0 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
                         <div>
                           <p className="text-[10px] text-slate-500">Likes</p>
                           <p className="font-mono text-xs font-semibold text-rose-700 tabular-nums">
                             {post.likes.toLocaleString()}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500">Shares</p>
+                          <p className="font-mono text-xs font-semibold text-indigo-700 tabular-nums">
+                            {(post.shares ?? 0).toLocaleString()}
                           </p>
                         </div>
                         <div>
@@ -1211,7 +1540,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                       </div>
                     </div>
 
-                    {/* One-Click Boost Controls */}
+                    {/* One-Click + Custom Boost Controls */}
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
                       <button
                         type="button"
@@ -1249,6 +1578,36 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                         onClick={() =>
                           void handleBoostSinglePost(
                             post.id,
+                            { addShares: 10, addBoostScore: 70 },
+                            `Added +10 shares on "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        +10 Shares
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
+                            { addShares: 50, addBoostScore: 180 },
+                            `Added +50 shares on "${post.title.slice(0, 28)}"`
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        +50 Shares
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBoostSinglePost(
+                            post.id,
                             { addViews: 500, addBoostScore: 40 },
                             `Added +500 views on "${post.title.slice(0, 28)}"`
                           )
@@ -1257,21 +1616,6 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                       >
                         <Eye className="w-3.5 h-3.5" />
                         +500 Views
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void handleBoostSinglePost(
-                            post.id,
-                            { addViews: 2500, addBoostScore: 120 },
-                            `Added +2,500 views on "${post.title.slice(0, 28)}"`
-                          )
-                        }
-                        className="px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        +2,500 Views
                       </button>
                       <button
                         type="button"
@@ -1307,6 +1651,72 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                         <Sparkles className="w-3.5 h-3.5" />
                         {post.isBoosted ? 'Featured ON' : 'Feature Post'}
                       </button>
+
+                      {/* Custom Likes / Shares / Views Input */}
+                      <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                        <input
+                          type="number"
+                          min={1}
+                          max={500000}
+                          value={customPostAmount}
+                          onChange={(e) =>
+                            setPostCustomAmountById((prev) => ({
+                              ...prev,
+                              [post.id]: e.target.value,
+                            }))
+                          }
+                          aria-label="Custom boost amount"
+                          className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const amount = Math.max(0, Number(customPostAmount) || 0);
+                            if (amount <= 0) return;
+                            void handleBoostSinglePost(
+                              post.id,
+                              { addLikes: amount, addBoostScore: amount },
+                              `Added +${amount.toLocaleString()} likes on "${post.title.slice(0, 28)}"`
+                            );
+                          }}
+                          className="px-2 py-1 text-[11px] font-semibold bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          +Likes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const amount = Math.max(0, Number(customPostAmount) || 0);
+                            if (amount <= 0) return;
+                            void handleBoostSinglePost(
+                              post.id,
+                              { addShares: amount, addBoostScore: amount * 2 },
+                              `Added +${amount.toLocaleString()} shares on "${post.title.slice(0, 28)}"`
+                            );
+                          }}
+                          className="px-2 py-1 text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-100 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          +Shares
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            const amount = Math.max(0, Number(customPostAmount) || 0);
+                            if (amount <= 0) return;
+                            void handleBoostSinglePost(
+                              post.id,
+                              { addViews: amount },
+                              `Added +${amount.toLocaleString()} views on "${post.title.slice(0, 28)}"`
+                            );
+                          }}
+                          className="px-2 py-1 text-[11px] font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-50"
+                        >
+                          +Views
+                        </button>
+                      </div>
                     </div>
 
                     {/* Add Boosted Comment */}
@@ -1493,7 +1903,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
               {boostStories.map((story) => {
                 const busy = boostingStoryId === story.id;
                 const customLikesValue = storyCustomLikesById[story.id] ?? '100';
-                const commentAuthor = storyCommentAuthorById[story.id] ?? 'Supritam Basu';
+                const commentAuthor = storyCommentAuthorById[story.id] ?? 'Dr Supritam Basu';
                 const commentText = storyCommentTextById[story.id] ?? '';
                 const storyComments = story.comments || [];
 
@@ -1779,7 +2189,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       )}
 
       {consoleTab === 'chefs' && (
-        /* Searchable Verified Chefs Data & Follower Boost Table */
+        /* Searchable User Control, Moderation, Profile % & Follower Boost Table */
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-3">
@@ -1800,9 +2210,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             </div>
           </div>
 
-          {/* Targeted <30% Profile Completion Outreach */}
+          {/* Targeted <60% Profile Completion Outreach */}
           {(() => {
-            const below30Count = filteredChefs.filter(
+            const belowMinCount = filteredChefs.filter(
               (c) => computeChefProfileCompleteness(c).percentage < PROFILE_MINIMUM_COMPLETION_PCT
             ).length;
             return (
@@ -1810,10 +2220,10 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-amber-950 flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-[#E86F24] shrink-0" />
-                    Profile Visibility Outreach — Only Chefs Under {PROFILE_MINIMUM_COMPLETION_PCT}% ({below30Count} on this page)
+                    Profile Visibility Outreach — Minimum {PROFILE_MINIMUM_COMPLETION_PCT}% ({belowMinCount} below on this page)
                   </p>
                   <p className="text-[11px] text-amber-900/80">
-                    Sends both a direct message and a push/in-app notification prompting incomplete profiles (&lt; {PROFILE_MINIMUM_COMPLETION_PCT}%) to update &amp; boost for higher visibility. Chefs &ge; {PROFILE_MINIMUM_COMPLETION_PCT}% are excluded automatically.
+                    Automatically runs whenever any chef logs in under {PROFILE_MINIMUM_COMPLETION_PCT}% from {SOLE_ADMIN_EMAIL}, or trigger manually here. Chefs &ge; {PROFILE_MINIMUM_COMPLETION_PCT}% are excluded automatically.
                   </p>
                 </div>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
@@ -1821,7 +2231,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                     type="text"
                     value={incompleteOutreachMsg}
                     onChange={(e) => setIncompleteOutreachMsg(e.target.value)}
-                    placeholder="Optional custom message (or use default visibility alert)..."
+                    placeholder="Optional custom message (default: Complete your profile to get more visibility.)"
                     className="px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg sm:w-64"
                   />
                   <button
@@ -1831,7 +2241,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                     className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    {notifyingIncomplete ? 'Sending...' : 'Notify Unmessaged (<30%)'}
+                    {notifyingIncomplete
+                      ? 'Sending...'
+                      : `Notify Unmessaged (<${PROFILE_MINIMUM_COMPLETION_PCT}%)`}
                   </button>
                   <button
                     type="button"
@@ -1839,7 +2251,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                     onClick={() => void handleNotifyIncompleteChefs(true)}
                     className="min-h-[38px] px-3.5 py-2 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
-                    Resend to All (&lt;30%)
+                    Resend to All (&lt;{PROFILE_MINIMUM_COMPLETION_PCT}%)
                   </button>
                 </div>
               </div>
@@ -1852,114 +2264,237 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
                   <th className="py-3 px-4 font-semibold">Full Name &amp; Role</th>
                   <th className="py-3 px-4 font-semibold">Profile %</th>
-                  <th className="py-3 px-4 font-semibold">Phone Number</th>
-                  <th className="py-3 px-4 font-semibold">Verified Email</th>
-                  <th className="py-3 px-4 font-semibold">Current Workplace</th>
-                  <th className="py-3 px-4 font-semibold">Followers</th>
+                  <th className="py-3 px-4 font-semibold">Account Status</th>
+                  <th className="py-3 px-4 font-semibold">Email &amp; Phone</th>
+                  <th className="py-3 px-4 font-semibold">Workplace &amp; Location</th>
+                  <th className="py-3 px-4 font-semibold">Followers Boost</th>
                   <th className="py-3 px-4 font-semibold">Registered / Last Login</th>
-                  <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                  <th className="py-3 px-4 font-semibold text-right">User Data &amp; Moderation</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredChefs.map((chef) => (
-                  <tr key={chef.id} className="hover:bg-slate-50/70">
-                    <td className="py-3.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() => onSelectChef(chef)}
-                        className="flex items-center gap-3 text-left cursor-pointer group"
-                      >
-                        <ResilientImage
-                          src={chef.avatar}
-                          alt={chef.name}
-                          className="w-9 h-9 rounded-full object-cover object-top shrink-0"
-                        />
-                        <div>
-                          <p className="font-semibold text-slate-900 group-hover:text-[#C85814]">
-                            {chef.name}
-                          </p>
-                          <p className="text-xs text-slate-500">{chef.title}</p>
-                        </div>
-                      </button>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      {(() => {
-                        const pct = computeChefProfileCompleteness(chef).percentage;
-                        const belowMin = pct < PROFILE_MINIMUM_COMPLETION_PCT;
-                        return (
-                          <div className="flex flex-col gap-1 w-20">
-                            <span
-                              className={`text-xs font-mono font-semibold tabular-nums ${
-                                belowMin ? 'text-rose-700' : 'text-emerald-700'
-                              }`}
-                            >
-                              {pct}% {belowMin ? '(<30%)' : ''}
-                            </span>
-                            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  belowMin ? 'bg-rose-500' : 'bg-emerald-500'
-                                }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
-                      {chef.phone || '—'}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-700">
-                      <div className="space-y-0.5">
-                        <p className="font-medium text-slate-900">{chef.email || '—'}</p>
-                        <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700">
-                          <CheckCircle2 className="w-3 h-3" />
-                          {chef.emailVerified ? 'Email OTP Verified' : 'Pending OTP'}
-                        </p>
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-medium text-slate-800">
-                      <div>
-                        <p>{chef.currentWorkplace}</p>
-                        <p className="text-[11px] text-slate-500 font-normal">
-                          {chef.city}, {chef.country}
-                        </p>
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                      {(chef.followersCount ?? 0).toLocaleString()}
-                    </td>
-                    <td className="py-3.5 px-4 text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
-                      <p>Reg: {formatIsoShort(chef.registeredAt)}</p>
-                      <p>Login: {formatIsoShort(chef.lastLoginAt)}</p>
-                    </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
+                {filteredChefs.map((chef) => {
+                  const isSoleAdminRow = AUTHORIZED_ADMIN_EMAILS.has(
+                    (chef.email || '').trim().toLowerCase()
+                  );
+                  const status: ChefAccountStatus = chef.accountStatus || 'active';
+                  const isModBusy = moderatingChefId === chef.id;
+                  const customFollowersVal = customFollowersById[chef.id] ?? '100';
+
+                  return (
+                    <tr key={chef.id} className="hover:bg-slate-50/70">
+                      <td className="py-3.5 px-4">
                         <button
                           type="button"
-                          disabled={boostingChefId === chef.id}
-                          onClick={() => void handleBoostChefFollowers(chef.id, 25)}
-                          className="px-2.5 py-1 text-xs font-semibold rounded-md bg-[#0095F6]/10 text-[#0095F6] border border-[#0095F6]/30 hover:bg-[#0095F6]/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          onClick={() => onSelectChef(chef)}
+                          className="flex items-center gap-3 text-left cursor-pointer group"
                         >
-                          <UserPlus className="w-3 h-3" />
-                          +25 Followers
+                          <ResilientImage
+                            src={chef.avatar}
+                            alt={chef.name}
+                            className="w-9 h-9 rounded-full object-cover object-top shrink-0"
+                          />
+                          <div>
+                            <p className="font-semibold text-slate-900 group-hover:text-[#C85814] flex items-center gap-1.5">
+                              {chef.name}
+                              {isSoleAdminRow && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-orange-100 text-[#C85814] rounded">
+                                  Primary Admin
+                                </span>
+                              )}
+                            </p>
+                            <p className="text-xs text-slate-500">{chef.title}</p>
+                          </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onToggleChefVerified(chef.id)}
-                          className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                            chef.verified
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        {(() => {
+                          const pct = computeChefProfileCompleteness(chef).percentage;
+                          const belowMin = pct < PROFILE_MINIMUM_COMPLETION_PCT;
+                          return (
+                            <div className="flex flex-col gap-1 w-24">
+                              <span
+                                className={`text-xs font-mono font-semibold tabular-nums ${
+                                  belowMin ? 'text-rose-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {pct}% {belowMin ? `(<${PROFILE_MINIMUM_COMPLETION_PCT}%)` : ''}
+                              </span>
+                              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    belowMin ? 'bg-rose-500' : 'bg-emerald-500'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                            status === 'blocked'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : status === 'hidden'
+                              ? 'bg-slate-100 text-slate-700 border-slate-300'
+                              : status === 'restricted'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                           }`}
                         >
-                          {chef.verified ? 'Verified' : 'Verify'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {status.charAt(0).toUpperCase() + status.slice(1)}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700">
+                        <div className="space-y-0.5">
+                          <p className="font-medium text-slate-900">{chef.email || '—'}</p>
+                          <p className="font-mono text-[11px] text-slate-600">
+                            {chef.phone || '—'}
+                          </p>
+                          <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {chef.emailVerified ? 'Email OTP Verified' : 'Pending OTP'}
+                          </p>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-medium text-slate-800">
+                        <div>
+                          <p>{chef.currentWorkplace}</p>
+                          <p className="text-[11px] text-slate-500 font-normal">
+                            {[chef.city, chef.country].filter(Boolean).join(', ') || '—'}
+                          </p>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="space-y-1.5">
+                          <p className="text-xs font-mono font-semibold text-slate-800 tabular-nums">
+                            {(chef.followersCount ?? 0).toLocaleString()} followers
+                          </p>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={boostingChefId === chef.id}
+                              onClick={() => void handleBoostChefFollowers(chef.id, 25)}
+                              className="px-2 py-1 text-[11px] font-semibold rounded bg-[#0095F6]/10 text-[#0095F6] border border-[#0095F6]/30 hover:bg-[#0095F6]/20 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              +25
+                            </button>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500000}
+                              value={customFollowersVal}
+                              onChange={(e) =>
+                                setCustomFollowersById((prev) => ({
+                                  ...prev,
+                                  [chef.id]: e.target.value,
+                                }))
+                              }
+                              aria-label={`Custom followers boost for ${chef.name}`}
+                              className="w-16 px-1.5 py-1 text-[11px] font-mono border border-slate-300 rounded"
+                            />
+                            <button
+                              type="button"
+                              disabled={boostingChefId === chef.id}
+                              onClick={() =>
+                                void handleBoostChefFollowers(
+                                  chef.id,
+                                  Math.max(0, Number(customFollowersVal) || 0)
+                                )
+                              }
+                              className="px-2 py-1 text-[11px] font-semibold rounded bg-slate-900 text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                            >
+                              +Add
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                        <p>Reg: {formatIsoShort(chef.registeredAt)}</p>
+                        <p>Login: {formatIsoShort(chef.lastLoginAt)}</p>
+                        <p>Logins: {chef.loginCount ?? 1}</p>
+                      </td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onToggleChefVerified(chef.id)}
+                            className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                              chef.verified
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {chef.verified ? 'Verified' : 'Verify'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openChefEditModal(chef)}
+                            className="px-2.5 py-1 text-xs font-semibold rounded-md bg-white text-slate-800 border border-slate-300 hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            Edit Data
+                          </button>
+                          {!isSoleAdminRow && (
+                            <>
+                              {status !== 'active' ? (
+                                <button
+                                  type="button"
+                                  disabled={isModBusy}
+                                  onClick={() => void handleModerateChefStatus(chef, 'active')}
+                                  className="px-2 py-1 text-[11px] font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+                                >
+                                  Restore
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isModBusy}
+                                    onClick={() => void handleModerateChefStatus(chef, 'restricted')}
+                                    className="px-2 py-1 text-[11px] font-semibold rounded-md bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <ShieldAlert className="w-3 h-3" />
+                                    Restrict
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isModBusy}
+                                    onClick={() => void handleModerateChefStatus(chef, 'hidden')}
+                                    className="px-2 py-1 text-[11px] font-semibold rounded-md bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <EyeOff className="w-3 h-3" />
+                                    Hide
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isModBusy}
+                                    onClick={() => void handleModerateChefStatus(chef, 'blocked')}
+                                    className="px-2 py-1 text-[11px] font-semibold rounded-md bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Ban className="w-3 h-3" />
+                                    Block
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setDeletingChef(chef)}
+                                aria-label={`Delete ${chef.name}`}
+                                className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1985,6 +2520,435 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-40"
               >
                 Next Page
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {consoleTab === 'activity' && (
+        <div className="space-y-6">
+          {/* Activity Overview & Search */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-emerald-700" />
+                  Member Activity, Declared Locations &amp; Public Communications
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Track online status, declared city/country, login frequency, public posts &amp; stories, and official admin outreach. Private 1-on-1 member messages remain end-to-end encrypted.
+                </p>
+              </div>
+              <div className="relative w-full md:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={activitySearch}
+                  onChange={(e) => setActivitySearch(e.target.value)}
+                  placeholder="Filter by member, email, city, country, status..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {activityData && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+                  <p className="text-[11px] text-emerald-800">Online Now</p>
+                  <p className="font-mono text-lg font-semibold text-emerald-900 tabular-nums">
+                    {activityData.summary.onlineNowCount}
+                  </p>
+                </div>
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
+                  <p className="text-[11px] text-amber-800">Below {activityData.minThresholdPct}%</p>
+                  <p className="font-mono text-lg font-semibold text-amber-950 tabular-nums">
+                    {activityData.summary.belowMinCount}
+                  </p>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <p className="text-[11px] text-slate-600">Restricted</p>
+                  <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                    {activityData.summary.restrictedCount}
+                  </p>
+                </div>
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <p className="text-[11px] text-slate-600">Hidden</p>
+                  <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                    {activityData.summary.hiddenCount}
+                  </p>
+                </div>
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-3">
+                  <p className="text-[11px] text-rose-800">Blocked</p>
+                  <p className="font-mono text-lg font-semibold text-rose-900 tabular-nums">
+                    {activityData.summary.blockedCount}
+                  </p>
+                </div>
+                <div className="bg-orange-50 border border-orange-200 rounded-lg p-3">
+                  <p className="text-[11px] text-[#C85814]">Posts / Stories</p>
+                  <p className="font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                    {activityData.summary.totalUserPosts} / {activityData.summary.totalActiveStories}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {activityLoading && !activityData ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              Loading member activity, declared locations, and public communications...
+            </div>
+          ) : activityData ? (
+            <>
+              {/* Member Activity & Location Table */}
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Member Sessions, Declared Locations &amp; Public Activity ({activityData.members.length})
+                  </h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
+                        <th className="py-2.5 px-4 font-semibold">Member</th>
+                        <th className="py-2.5 px-4 font-semibold">Presence</th>
+                        <th className="py-2.5 px-4 font-semibold">Declared Location</th>
+                        <th className="py-2.5 px-4 font-semibold">Logins &amp; Last Seen</th>
+                        <th className="py-2.5 px-4 font-semibold">Public Comms</th>
+                        <th className="py-2.5 px-4 font-semibold">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {activityData.members.map((m) => (
+                        <tr key={m.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4">
+                            <p className="font-semibold text-slate-900">{m.name}</p>
+                            <p className="text-[11px] text-slate-600">{m.email || '—'}</p>
+                            <p className="text-[11px] font-mono text-slate-500">{m.phone || '—'}</p>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {m.isOnline ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-700 font-semibold">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                Online Now
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">
+                                {formatLastSeenLabel(m.lastActiveAtMs)}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-start gap-1.5 text-slate-800">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-medium">
+                                  {[m.city, m.country].filter(Boolean).join(', ') || 'Not specified'}
+                                </p>
+                                <p className="text-[11px] text-slate-500">{m.currentWorkplace || '—'}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 tabular-nums whitespace-nowrap text-slate-600">
+                            <p className="font-mono font-semibold text-slate-900">
+                              {m.loginCount} login{m.loginCount === 1 ? '' : 's'} · Profile {m.profilePct}%
+                            </p>
+                            <p className="text-[11px]">Last: {formatIsoShort(m.lastLoginAt)}</p>
+                            <p className="text-[11px]">Reg: {formatIsoShort(m.registeredAt)}</p>
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums whitespace-nowrap text-slate-700">
+                            {m.postsCount} posts · {m.storiesCount} stories · {m.commentsWrittenCount} comments
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                                m.accountStatus === 'blocked'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : m.accountStatus === 'hidden'
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                  : m.accountStatus === 'restricted'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              }`}
+                            >
+                              {m.accountStatus}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Lower Two-Column Panel: Recent Public Posts & Official Admin Outreach Logs */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Recent Public Posts &amp; Stories ({activityData.recentPublicPosts.length + activityData.recentStories.length})
+                  </h3>
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {activityData.recentPublicPosts.map((p) => (
+                      <div key={p.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="font-semibold text-slate-900">{p.authorName}</span>
+                          <span>{p.category} · {p.timestamp}</span>
+                        </div>
+                        <p className="text-xs font-medium text-slate-900 line-clamp-1">{p.title}</p>
+                        <p className="text-[11px] font-mono text-slate-600">
+                          {p.likes} likes · {p.shares} shares · {p.views} views · {p.commentsCount} comments
+                        </p>
+                      </div>
+                    ))}
+                    {activityData.recentStories.map((s) => (
+                      <div key={s.id} className="p-3 rounded-lg bg-rose-50/50 border border-rose-200 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-rose-700">
+                          <span className="font-semibold text-slate-900">{s.chefName}</span>
+                          <span>24h Story · {s.timeAgo}</span>
+                        </div>
+                        <p className="text-xs font-medium text-slate-900 line-clamp-1">{s.title}</p>
+                        <p className="text-[11px] font-mono text-slate-600">
+                          {s.likes} likes · {s.views} views · {s.commentsCount} comments
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-900">
+                      Official Admin Outreach Logs ({activityData.outreachLogs.length})
+                    </h3>
+                    <span className="text-[11px] text-slate-500">Sender: {SOLE_ADMIN_EMAIL}</span>
+                  </div>
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {activityData.outreachLogs.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">
+                        No outreach reminders sent yet. Any login with &lt;{PROFILE_MINIMUM_COMPLETION_PCT}% completion triggers an automatic message from {SOLE_ADMIN_EMAIL}.
+                      </p>
+                    ) : (
+                      activityData.outreachLogs.map((log) => (
+                        <div key={log.id} className="p-3 rounded-lg bg-amber-50/60 border border-amber-200 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-slate-900">To: {log.recipientName}</span>
+                            <span className="text-slate-500">{formatIsoShort(log.createdAt)}</span>
+                          </div>
+                          <p className="text-xs text-slate-800">{log.text}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* Full User Data Editor Modal */}
+      {editingChef && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Edit user data for ${editingChef.name}`}
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Edit User Data — {editingChef.name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Update profile fields, contact details, verification, and account access status.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingChef(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveChefEdit} className="p-5 space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Full Name *</span>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Email ID</span>
+                  <input
+                    type="email"
+                    disabled={AUTHORIZED_ADMIN_EMAILS.has((editingChef.email || '').trim().toLowerCase())}
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Phone Number</span>
+                  <input
+                    type="text"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Role / Title</span>
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Workplace</span>
+                  <input
+                    type="text"
+                    value={editWorkplace}
+                    onChange={(e) => setEditWorkplace(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Experience Years</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={80}
+                    value={editExperienceYears}
+                    onChange={(e) => setEditExperienceYears(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">City</span>
+                  <input
+                    type="text"
+                    value={editCity}
+                    onChange={(e) => setEditCity(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Country</span>
+                  <input
+                    type="text"
+                    value={editCountry}
+                    onChange={(e) => setEditCountry(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="font-medium text-slate-700">Bio</span>
+                <textarea
+                  rows={3}
+                  value={editBio}
+                  onChange={(e) => setEditBio(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700">Account Moderation Status</span>
+                  <select
+                    disabled={AUTHORIZED_ADMIN_EMAILS.has((editingChef.email || '').trim().toLowerCase())}
+                    value={editAccountStatus}
+                    onChange={(e) => setEditAccountStatus(e.target.value as ChefAccountStatus)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
+                  >
+                    <option value="active">Active (Full Access)</option>
+                    <option value="restricted">Restricted (Read-Only)</option>
+                    <option value="hidden">Hidden (Unlisted)</option>
+                    <option value="blocked">Blocked (Locked Out)</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2 pt-5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editVerified}
+                    onChange={(e) => setEditVerified(e.target.checked)}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  <span className="font-medium text-slate-800">Verified Chef Badge</span>
+                </label>
+              </div>
+
+              {chefEditError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-900">
+                  {chefEditError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditingChef(null)}
+                  className="px-4 py-2 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingChefEdit}
+                  className="px-4 py-2 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {savingChefEdit ? 'Saving...' : 'Save User Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Delete User Confirmation Modal */}
+      {deletingChef && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Delete ${deletingChef.name}`}
+        >
+          <div className="bg-white border border-rose-200 rounded-xl w-full max-w-md p-5 space-y-4 shadow-xl">
+            <div className="space-y-1">
+              <h3 className="text-base font-semibold text-slate-900">Delete Member Account?</h3>
+              <p className="text-xs text-slate-600">
+                Remove <strong>{deletingChef.name}</strong> ({deletingChef.email || deletingChef.id}) from the Chefsbook registry and hide their posts? This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingChefBusy}
+                onClick={() => setDeletingChef(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingChefBusy}
+                onClick={() => void handleConfirmDeleteChef()}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {deletingChefBusy ? 'Deleting...' : 'Delete User'}
               </button>
             </div>
           </div>

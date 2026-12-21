@@ -662,11 +662,7 @@ export function saveChefProfileToFirestore(
   return next;
 }
 
-const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
-  'basueats@gmail.com',
-  'supritambasu@gmail.com',
-  'supritamone@gmail.com',
-]);
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
 
 export function isBootstrappedAdminEmail(email?: string | null): boolean {
   if (!email) return false;

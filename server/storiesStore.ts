@@ -11,6 +11,11 @@ import {
 export const STORY_TTL_MS = 24 * 60 * 60 * 1000; // Strictly 24 hours
 const STORIES_FILE = resolveDataFilePath('chef-stories.json');
 
+let hiddenStoryChefIdsProvider: (() => Set<string>) | null = null;
+export function registerHiddenStoryChefIdsProvider(fn: () => Set<string>) {
+  hiddenStoryChefIdsProvider = fn;
+}
+
 interface StoredChefStory extends ChefStory {
   likes: number;
   likedByIds: string[];
@@ -259,7 +264,10 @@ export function getActiveChefStories(nowMs = Date.now(), viewerChefId?: string):
     invalidateReadCache();
     scheduleStoriesPersist(false);
   }
-  return sortStoriesForDisplay(storiesDb).map((s) => toClientStory(s, nowMs, viewerChefId));
+  const hiddenIds = hiddenStoryChefIdsProvider ? hiddenStoryChefIdsProvider() : new Set<string>();
+  return sortStoriesForDisplay(storiesDb)
+    .filter((s) => !hiddenIds.has(s.chefId) || s.chefId === viewerChefId)
+    .map((s) => toClientStory(s, nowMs, viewerChefId));
 }
 
 export function queryAllStoriesForAdmin(opts?: { q?: string }): {
@@ -454,7 +462,7 @@ export function adminBoostChefStoryInDb(
     const cleanAuthor =
       typeof input.addComment.author === 'string' && input.addComment.author.trim()
         ? input.addComment.author.trim().slice(0, 80)
-        : 'Supritam Basu';
+        : 'Dr Supritam Basu';
     const cleanText = input.addComment.text.trim().slice(0, 400);
     target.comments = [
       ...target.comments,

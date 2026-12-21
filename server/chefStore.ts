@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
-import type { Chef } from '../src/types.ts';
+import type { Chef, ChefAccountStatus } from '../src/types.ts';
 import { REAL_CHEF_PHOTOS } from '../src/data/realPhotos.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import {
@@ -374,7 +374,10 @@ export function getFollowerIdsForChef(targetChefId: string): string[] {
 }
 
 export function getAllRegisteredChefIds(limit = 60): string[] {
-  return chefsDb.slice(0, Math.max(1, limit)).map((c) => c.id);
+  return chefsDb
+    .filter((c) => !isHiddenOrBlockedChefRecord(c))
+    .slice(0, Math.max(1, limit))
+    .map((c) => c.id);
 }
 
 export function getRegisteredChefEmailsForIds(ids: string[]): string[] {
@@ -703,6 +706,45 @@ function saveDb(nextChefs: Chef[]) {
   }, 150);
 }
 
+const AUTHORIZED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
+
+function isProtectedAdminEmail(email: unknown): boolean {
+  return AUTHORIZED_ADMIN_EMAILS.has(normalizeEmail(email));
+}
+
+function isHiddenOrBlockedChefRecord(c: Chef): boolean {
+  if (isProtectedAdminEmail(c.email)) return false;
+  return c.accountStatus === 'hidden' || c.accountStatus === 'blocked';
+}
+
+export function getHiddenOrBlockedChefIds(): Set<string> {
+  const hidden = new Set<string>();
+  for (const chef of chefsDb) {
+    if (isHiddenOrBlockedChefRecord(chef)) {
+      hidden.add(chef.id);
+    }
+  }
+  return hidden;
+}
+
+export function isChefBlocked(chefId?: string, email?: string): boolean {
+  if (isProtectedAdminEmail(email)) return false;
+  const found =
+    (chefId ? chefsById.get(chefId.trim()) : undefined) ||
+    (email ? chefsByEmail.get(normalizeEmail(email)) : undefined);
+  if (!found || isProtectedAdminEmail(found.email)) return false;
+  return found.accountStatus === 'blocked';
+}
+
+export function isChefRestricted(chefId?: string, email?: string): boolean {
+  if (isProtectedAdminEmail(email)) return false;
+  const found =
+    (chefId ? chefsById.get(chefId.trim()) : undefined) ||
+    (email ? chefsByEmail.get(normalizeEmail(email)) : undefined);
+  if (!found || isProtectedAdminEmail(found.email)) return false;
+  return found.accountStatus === 'restricted' || found.accountStatus === 'blocked';
+}
+
 export function getRegisteredChefCount(): number {
   return chefsDb.length;
 }
@@ -713,6 +755,7 @@ export function getAllChefsAdmin(): Chef[] {
 
 export function getPublicChefs(limit = 36): Chef[] {
   return chefsDb
+    .filter((c) => !isHiddenOrBlockedChefRecord(c))
     .slice(0, Math.max(1, limit))
     .map((c) => enrichChefWithFollows({ ...c, phone: '', email: '' }));
 }
@@ -733,6 +776,9 @@ export function queryChefsPaginated(params: {
   const includePrivate = Boolean(params.includePrivate);
 
   const matched = chefsDb.filter((c) => {
+    if (!includePrivate && isHiddenOrBlockedChefRecord(c)) {
+      return false;
+    }
     if (typeof params.shardFilter === 'number' && computeShardId(c.id) !== params.shardFilter) {
       return false;
     }
@@ -934,6 +980,9 @@ export function mergeCloudChefIntoDb(
       typeof incoming.e2eePublicKey === 'string' && incoming.e2eePublicKey.trim().length <= 600
         ? incoming.e2eePublicKey.trim()
         : existing?.e2eePublicKey,
+    accountStatus: existing?.accountStatus,
+    moderationReason: existing?.moderationReason,
+    moderatedAt: existing?.moderatedAt,
   };
   merged.profileCompleted = existing?.profileCompleted ? true : isChefProfileComplete(merged);
 
@@ -1034,7 +1083,223 @@ export function toggleChefVerifiedInDb(chefId: string): Chef | null {
   const updatedChef = { ...target, verified: !target.verified };
   const updated = chefsDb.map((c) => (c.id === chefId ? updatedChef : c));
   saveDb(updated);
-  return updatedChef;
+  return enrichChefWithFollows(updatedChef);
+}
+
+const VALID_ACCOUNT_STATUSES = new Set<ChefAccountStatus>([
+  'active',
+  'restricted',
+  'hidden',
+  'blocked',
+]);
+
+export function moderateChefAccountInDb(
+  chefId: string,
+  params: { accountStatus: unknown; reason?: unknown }
+): { ok: true; chef: Chef } | { ok: false; status: number; error: string } {
+  const cleanId = chefId.trim();
+  const target = chefsById.get(cleanId);
+  if (!target) {
+    return { ok: false, status: 404, error: 'Chef account not found.' };
+  }
+  const statusStr = typeof params.accountStatus === 'string' ? params.accountStatus.trim() : '';
+  if (!VALID_ACCOUNT_STATUSES.has(statusStr as ChefAccountStatus)) {
+    return { ok: false, status: 400, error: 'Invalid account status. Use active, restricted, hidden, or blocked.' };
+  }
+  const nextStatus = statusStr as ChefAccountStatus;
+  if (isProtectedAdminEmail(target.email) && nextStatus !== 'active') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Administrator accounts cannot be restricted, hidden, or blocked.',
+    };
+  }
+  const cleanReason =
+    typeof params.reason === 'string' ? params.reason.replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+  const nowIso = new Date().toISOString();
+  const updatedChef: Chef = {
+    ...target,
+    accountStatus: nextStatus === 'active' ? 'active' : nextStatus,
+    moderationReason: nextStatus === 'active' ? undefined : cleanReason || undefined,
+    moderatedAt: nextStatus === 'active' ? undefined : nowIso,
+  };
+  if (nextStatus === 'blocked') {
+    markChefPresenceOnline(target, false);
+  }
+  saveDb(chefsDb.map((c) => (c.id === cleanId ? updatedChef : c)));
+  return { ok: true, chef: enrichChefWithFollows(updatedChef) };
+}
+
+export function adminUpdateChefInDb(
+  chefId: string,
+  body: Record<string, unknown>
+): { ok: true; chef: Chef } | { ok: false; status: number; error: string } {
+  const cleanId = chefId.trim();
+  const target = chefsById.get(cleanId);
+  if (!target) {
+    return { ok: false, status: 404, error: 'Chef account not found.' };
+  }
+
+  let nextEmail = target.email;
+  if (typeof body.email === 'string') {
+    const candidateEmail = normalizeEmail(body.email);
+    if (candidateEmail && !isValidEmail(candidateEmail)) {
+      return { ok: false, status: 400, error: 'Please enter a valid email address.' };
+    }
+    if (
+      isProtectedAdminEmail(target.email) &&
+      candidateEmail !== normalizeEmail(target.email)
+    ) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Administrator account emails cannot be changed.',
+      };
+    }
+    if (candidateEmail && candidateEmail !== normalizeEmail(target.email)) {
+      const conflict = chefsByEmail.get(candidateEmail);
+      if (conflict && conflict.id !== cleanId) {
+        return { ok: false, status: 409, error: 'Another chef account already uses this email.' };
+      }
+    }
+    nextEmail = candidateEmail;
+  }
+
+  const nextName =
+    typeof body.name === 'string' && body.name.trim()
+      ? body.name.replace(/\s+/g, ' ').trim().slice(0, 80)
+      : target.name;
+  if (nextName.length < 2) {
+    return { ok: false, status: 400, error: 'Chef name must be at least 2 characters.' };
+  }
+
+  const nextPhone =
+    typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : target.phone;
+  const nextTitle =
+    typeof body.title === 'string'
+      ? body.title.replace(/\s+/g, ' ').trim().slice(0, 100) || target.title
+      : target.title;
+  const nextWorkplace =
+    typeof body.currentWorkplace === 'string'
+      ? body.currentWorkplace.replace(/\s+/g, ' ').trim().slice(0, 120) || target.currentWorkplace
+      : target.currentWorkplace;
+  const nextCity =
+    typeof body.city === 'string'
+      ? body.city.replace(/\s+/g, ' ').trim().slice(0, 60) || target.city
+      : target.city;
+  const nextCountry =
+    typeof body.country === 'string'
+      ? body.country.replace(/\s+/g, ' ').trim().slice(0, 60) || target.country
+      : target.country;
+  const nextBio =
+    typeof body.bio === 'string'
+      ? body.bio.replace(/\s+/g, ' ').trim().slice(0, 1200)
+      : target.bio;
+  const nextHeadline =
+    body.headline !== undefined
+      ? (typeof body.headline === 'string'
+          ? body.headline.replace(/\s+/g, ' ').trim().slice(0, 140)
+          : '') || undefined
+      : target.headline;
+  const nextAvailability =
+    body.availability !== undefined
+      ? (typeof body.availability === 'string'
+          ? body.availability.replace(/\s+/g, ' ').trim().slice(0, 80)
+          : '') || undefined
+      : target.availability;
+  const nextWebsiteUrl =
+    body.websiteUrl !== undefined
+      ? typeof body.websiteUrl === 'string' && body.websiteUrl.trim()
+        ? sanitizeWebsiteUrl(body.websiteUrl)
+        : undefined
+      : target.websiteUrl;
+
+  const expNum =
+    body.experienceYears !== undefined ? Math.round(Number(body.experienceYears)) : target.experienceYears;
+  const nextExperienceYears =
+    Number.isFinite(expNum) && expNum >= 0 && expNum <= 60 ? expNum : target.experienceYears;
+
+  const nextCuisines =
+    body.cuisines !== undefined
+      ? sanitizeBoundedStringList(body.cuisines, 12, 60)
+      : target.cuisines;
+
+  const nextVerified =
+    typeof body.verified === 'boolean' ? body.verified : target.verified;
+
+  let nextStatus = target.accountStatus || 'active';
+  let nextReason = target.moderationReason;
+  let nextModeratedAt = target.moderatedAt;
+  if (typeof body.accountStatus === 'string') {
+    const s = body.accountStatus.trim();
+    if (!VALID_ACCOUNT_STATUSES.has(s as ChefAccountStatus)) {
+      return { ok: false, status: 400, error: 'Invalid account status.' };
+    }
+    if (isProtectedAdminEmail(target.email) && s !== 'active') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Administrator accounts cannot be restricted, hidden, or blocked.',
+      };
+    }
+    nextStatus = s as ChefAccountStatus;
+    if (nextStatus === 'active') {
+      nextReason = undefined;
+      nextModeratedAt = undefined;
+    } else {
+      nextModeratedAt = new Date().toISOString();
+      if (typeof body.moderationReason === 'string') {
+        nextReason = body.moderationReason.replace(/\s+/g, ' ').trim().slice(0, 240) || undefined;
+      }
+    }
+  }
+
+  const updatedChef: Chef = {
+    ...target,
+    name: nextName,
+    email: nextEmail,
+    phone: nextPhone,
+    title: nextTitle,
+    currentWorkplace: nextWorkplace,
+    city: nextCity,
+    country: nextCountry,
+    bio: nextBio,
+    headline: nextHeadline,
+    availability: nextAvailability,
+    websiteUrl: nextWebsiteUrl,
+    experienceYears: nextExperienceYears,
+    cuisines: nextCuisines.length > 0 ? nextCuisines : ['International'],
+    verified: nextVerified,
+    accountStatus: nextStatus,
+    moderationReason: nextReason,
+    moderatedAt: nextModeratedAt,
+  };
+
+  if (nextStatus === 'blocked') {
+    markChefPresenceOnline(target, false);
+  }
+  saveDb(chefsDb.map((c) => (c.id === cleanId ? updatedChef : c)));
+  return { ok: true, chef: enrichChefWithFollows(updatedChef) };
+}
+
+export function adminDeleteChefInDb(
+  chefId: string
+): { ok: true; deletedId: string } | { ok: false; status: number; error: string } {
+  const cleanId = chefId.trim();
+  const target = chefsById.get(cleanId);
+  if (!target) {
+    return { ok: false, status: 404, error: 'Chef account not found.' };
+  }
+  if (isProtectedAdminEmail(target.email)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Administrator accounts cannot be deleted.',
+    };
+  }
+  markChefPresenceOnline(target, false);
+  saveDb(chefsDb.filter((c) => c.id !== cleanId));
+  return { ok: true, deletedId: cleanId };
 }
 
 export function isValidE2EEPublicKeyJwk(raw: unknown): raw is string {
@@ -1996,6 +2261,9 @@ export function verifySessionTokenWithMeta(
     if (!parsed.chefId || !parsed.exp || Date.now() > parsed.exp) return null;
     const found = findChefById(parsed.chefId) || (parsed.email ? findChefByEmail(parsed.email) : undefined);
     if (found) {
+      if (isChefBlocked(found.id, found.email)) {
+        return null;
+      }
       const normalizedChef: Chef = enrichChefWithFollows({
         ...found,
         profileCompleted: isChefProfileComplete(found),
@@ -2195,6 +2463,13 @@ export function verifyEmailOtpAndAuthenticate(params: {
 
   const existing = findChefByEmail(email);
   if (existing) {
+    if (isChefBlocked(existing.id, existing.email)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Your account has been blocked by the administrator. Please contact supritamone@gmail.com.',
+      };
+    }
     const nextLoginCount = Math.max(1, Number(existing.loginCount) || 1) + 1;
     const updatedChef: Chef = {
       ...existing,
@@ -2472,6 +2747,13 @@ export async function authenticateWithFirebaseGoogle(params: {
     }
 
     if (existing || cloudRestored) {
+      if (existing && isChefBlocked(existing.id, existing.email)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Your account has been blocked by the administrator. Please contact supritamone@gmail.com.',
+        };
+      }
       const base = existing || cloudRestored!;
       const chosenAvatar = pickBestAvatar(
         [existing?.avatar, cloudRestored?.avatar, safeGooglePhoto],
@@ -2539,6 +2821,9 @@ export async function authenticateWithFirebaseGoogle(params: {
           existing?.introVideoDurationSec ?? cloudRestored?.introVideoDurationSec,
         introVideoTitle: existing?.introVideoTitle || cloudRestored?.introVideoTitle,
         firebaseUid: firebaseUid || existing?.firebaseUid || cloudRestored?.firebaseUid,
+        accountStatus: existing?.accountStatus,
+        moderationReason: existing?.moderationReason,
+        moderatedAt: existing?.moderatedAt,
       };
       mergedChef.profileDetailsAdded = hasAddedProfileDetails(mergedChef);
 
@@ -2657,6 +2942,9 @@ export function completeChefProfileInDb(params: {
     lastLoginAt: nowIso,
     bio: validation.data.bio,
     languages: existing?.languages?.length ? existing.languages : ['English'],
+    accountStatus: existing?.accountStatus,
+    moderationReason: existing?.moderationReason,
+    moderatedAt: existing?.moderatedAt,
   };
 
   if (existing && chefsById.has(existing.id)) {

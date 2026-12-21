@@ -1,7 +1,7 @@
 import type { Chef } from '../types.ts';
 import { isGenericDefaultAvatarUrl } from './hdImageUrl.ts';
 
-export const PROFILE_MINIMUM_COMPLETION_PCT = 30;
+export const PROFILE_MINIMUM_COMPLETION_PCT = 60;
 
 export interface ProfileCompletenessResult {
   percentage: number;

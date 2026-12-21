@@ -47,6 +47,8 @@ export type PostCategory =
   | 'Job Posting'
   | 'General';
 
+export type ChefAccountStatus = 'active' | 'restricted' | 'hidden' | 'blocked';
+
 export interface Chef {
   id: string;
   name: string;
@@ -86,6 +88,9 @@ export interface Chef {
   e2eePublicKey?: string;
   isOnline?: boolean;
   lastActiveAtMs?: number;
+  accountStatus?: ChefAccountStatus;
+  moderationReason?: string;
+  moderatedAt?: string;
 }
 
 export interface GroundingSource {

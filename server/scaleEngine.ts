@@ -22,6 +22,14 @@ const FEED_STORE_FILE = resolveDataFilePath('community-feed-mutations.json');
 const FEED_MEDIA_DIR = path.resolve(getDataDir(), 'feed-media');
 const CHEF_AVATAR_DIR = path.resolve(getDataDir(), 'chef-avatars');
 
+let hiddenAuthorIdsProvider: (() => Set<string>) | null = null;
+export function registerHiddenAuthorIdsProvider(fn: () => Set<string>) {
+  hiddenAuthorIdsProvider = fn;
+}
+function getHiddenAuthorsSet(): Set<string> {
+  return hiddenAuthorIdsProvider ? hiddenAuthorIdsProvider() : new Set<string>();
+}
+
 function sanitizeMissingLocalPostAvatar(raw?: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
   if (!s.startsWith('/api/chefs/avatar/')) return s;
@@ -697,7 +705,12 @@ export function queryCommunityFeed(params: {
 
   const filtered: RankedFeedItem[] = [];
 
+  const hiddenAuthors = getHiddenAuthorsSet();
+
   allPosts.forEach((post, idx) => {
+    if (hiddenAuthors.has(post.authorId) && post.authorId !== viewerChefId) {
+      return;
+    }
     categoryCounts[post.category] = (categoryCounts[post.category] || 0) + 1;
     if (post.savedByMe) categoryCounts.Saved += 1;
     if (post.communityId) {
@@ -1198,6 +1211,8 @@ export interface AdminBoostInput {
   setLikes?: number;
   addViews?: number;
   setViews?: number;
+  addShares?: number;
+  setShares?: number;
   boostScore?: number;
   addBoostScore?: number;
   isBoosted?: boolean;
@@ -1219,6 +1234,12 @@ function applyAdminBoostToTarget(target: CommunityPost, input: AdminBoostInput):
     updated.views = Math.max(0, Math.min(100_000_000, (updated.views || 0) + Math.round(input.addViews)));
   }
 
+  if (typeof input.setShares === 'number' && Number.isFinite(input.setShares)) {
+    updated.shares = Math.max(0, Math.min(10_000_000, Math.round(input.setShares)));
+  } else if (typeof input.addShares === 'number' && Number.isFinite(input.addShares)) {
+    updated.shares = Math.max(0, Math.min(10_000_000, (updated.shares || 0) + Math.round(input.addShares)));
+  }
+
   if (typeof input.boostScore === 'number' && Number.isFinite(input.boostScore)) {
     updated.boostScore = Math.max(0, Math.min(100_000, Math.round(input.boostScore)));
   } else if (typeof input.addBoostScore === 'number' && Number.isFinite(input.addBoostScore)) {
@@ -1237,7 +1258,7 @@ function applyAdminBoostToTarget(target: CommunityPost, input: AdminBoostInput):
   if (input.addComment && input.addComment.text.trim()) {
     updated.comments.push({
       id: `c-${Date.now()}-${crypto.randomInt(100, 999)}`,
-      author: input.addComment.author.trim().slice(0, 80) || 'Chefsbook Culinary Team',
+      author: input.addComment.author.trim().slice(0, 80) || 'Dr Supritam Basu',
       text: input.addComment.text.trim().slice(0, 600),
       time: 'Just now',
     });
@@ -1247,6 +1268,7 @@ function applyAdminBoostToTarget(target: CommunityPost, input: AdminBoostInput):
     ...(feedMutations.interactions[updated.id] || {}),
     likes: updated.likes,
     views: updated.views,
+    shares: updated.shares,
     upvotes: updated.upvotes,
     likedByMe: updated.likedByMe,
     userVote: updated.userVote,
@@ -1263,6 +1285,7 @@ function applyAdminBoostToTarget(target: CommunityPost, input: AdminBoostInput):
             ...p,
             likes: updated.likes,
             views: updated.views,
+            shares: updated.shares,
             boostScore: updated.boostScore,
             isBoosted: updated.isBoosted,
             comments: updated.comments,
@@ -1290,6 +1313,7 @@ export function adminBoostMultiplePosts(params: {
   scope: 'user' | 'feed' | 'reels' | 'all';
   addLikes?: number;
   addViews?: number;
+  addShares?: number;
   addBoostScore?: number;
   setBoosted?: boolean;
 }): { updatedCount: number; samplePosts: CommunityPost[] } {
@@ -1300,6 +1324,7 @@ export function adminBoostMultiplePosts(params: {
       applyAdminBoostToTarget(target, {
         addLikes: params.addLikes,
         addViews: params.addViews,
+        addShares: params.addShares,
         addBoostScore: params.addBoostScore,
         isBoosted: params.setBoosted,
       })
@@ -1311,7 +1336,9 @@ export function adminBoostMultiplePosts(params: {
 }
 
 export function getUserUploadedPosts(): CommunityPost[] {
+  const hiddenAuthors = getHiddenAuthorsSet();
   return [...feedMutations.userPosts]
+    .filter((p) => !hiddenAuthors.has(p.authorId))
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
     .map(applySavedInteractions);
 }

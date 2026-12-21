@@ -8,7 +8,10 @@ import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import type { Chef, CommunityPost, CulinaryJob, GroundingSource, JobTimeframe } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
+import { computeChefProfileCompleteness, PROFILE_MINIMUM_COMPLETION_PCT } from '../src/utils/profileCompleteness.ts';
 import {
+  adminDeleteChefInDb,
+  adminUpdateChefInDb,
   authenticateWithFirebaseGoogle,
   boostChefFollowersInDb,
   completeChefProfileInDb,
@@ -21,15 +24,18 @@ import {
   getFollowerIdsForChef,
   getFollowingIdsForChef,
   getFollowSummaryForChef,
+  getHiddenOrBlockedChefIds,
   getPublicChefs,
   getRegisteredChefCount,
   getRegisteredChefEmailsForIds,
   getSmtpDiagnostics,
   getSmtpStatus,
+  isChefRestricted,
   isValidE2EEPublicKeyJwk,
   issueEmailOtp,
   markChefPresenceOnline,
   mergeCloudChefIntoDb,
+  moderateChefAccountInDb,
   queryChefsPaginated,
   REMEMBER_SESSION_MAX_AGE_SEC,
   resolveChefAvatarFile,
@@ -47,6 +53,7 @@ import {
   issueAdminResetOtp,
   loginAdmin,
   resetAdminPasswordWithOtp,
+  SOLE_ADMIN_EMAIL,
   verifyAdminToken,
 } from './adminAuth.ts';
 import {
@@ -64,6 +71,7 @@ import {
   triggerSocialFeedBackgroundRefresh,
 } from './contentSync.ts';
 import {
+  getAdminOutreachLogs,
   getMessageThreadsForChef,
   getNotificationsForChef,
   markNotificationsReadInDb,
@@ -71,6 +79,7 @@ import {
   notifyIncompleteProfilesUnder30Pct,
   pushChefNotification,
   sendDirectMessageInDb,
+  sendLoginProfileCompletionReminder,
 } from './notificationsStore.ts';
 import {
   getSubscribedChefIds,
@@ -107,6 +116,7 @@ import {
   queryAllPostsForAdmin,
   queryChefProfilePosts,
   queryCommunityFeed,
+  registerHiddenAuthorIdsProvider,
   resolveFeedMediaFile,
   sendCompressedJson,
   syncChefAvatarInFeedStore,
@@ -121,6 +131,7 @@ import {
   mergeCloudStoriesIntoDb,
   mutateChefStoryInDb,
   queryAllStoriesForAdmin,
+  registerHiddenStoryChefIdsProvider,
 } from './storiesStore.ts';
 
 const SYNC_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
@@ -849,11 +860,13 @@ function extractBearerChef(req: express.Request): Chef | null {
   return null;
 }
 
-const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
-  'basueats@gmail.com',
-  'supritambasu@gmail.com',
-  'supritamone@gmail.com',
-]);
+const BOOTSTRAPPED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
+
+function escapeCsvCell(raw: unknown): string {
+  const str = String(raw ?? '').replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
+  const neutralized = /^[=+\-@\t]/.test(str) ? `'${str}` : str;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
 
 function extractAdminSession(req: express.Request): { email: string; role: 'admin' } | null {
   const token = extractBearerToken(req);
@@ -872,6 +885,8 @@ function extractAdminSession(req: express.Request): { email: string; role: 'admi
 }
 
 export function createApiApp(): express.Express {
+  registerHiddenAuthorIdsProvider(() => getHiddenOrBlockedChefIds());
+  registerHiddenStoryChefIdsProvider(() => getHiddenOrBlockedChefIds());
   initGrondaFromCache();
   initExternalCreatorsFromCache();
   const app = express();
@@ -1169,6 +1184,7 @@ export function createApiApp(): express.Express {
         return;
       }
       setSessionCookie(res, result.token, result.remembered);
+      void sendLoginProfileCompletionReminder(result.chef).catch(() => {});
       res.json({
         token: result.token,
         chef: result.chef,
@@ -1195,7 +1211,10 @@ export function createApiApp(): express.Express {
         return;
       }
       setSessionCookie(res, result.token, result.remembered);
-      void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
+      void sendLoginProfileCompletionReminder(result.chef).catch(() => {});
+      void notifyIncompleteProfilesUnder30Pct({
+        minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
+      }).catch(() => {});
       res.json({
         token: result.token,
         chef: result.chef,
@@ -1380,15 +1399,16 @@ export function createApiApp(): express.Express {
     }
     const found = findChefById(targetId);
     const counts = getFollowCountsForChefId(targetId);
-    const posts = queryChefProfilePosts(targetId, found?.name);
-    res.setHeader('Cache-Control', 'no-store');
-    if (!found) {
+    const isHidden = found && getHiddenOrBlockedChefIds().has(found.id);
+    if (!found || (isHidden && found.id !== viewer.id && !extractAdminSession(req))) {
       res.json({
         chef: null,
-        posts,
+        posts: [],
       });
       return;
     }
+    const posts = queryChefProfilePosts(targetId, found?.name);
+    res.setHeader('Cache-Control', 'no-store');
     const isSelf = found.id === viewer.id;
     const sanitizedChef = isSelf
       ? {
@@ -1472,6 +1492,12 @@ export function createApiApp(): express.Express {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required to follow chefs.' });
+      return;
+    }
+    if (isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot follow chefs.',
+      });
       return;
     }
     const targetId = cleanText(req.params.id, 128);
@@ -1562,6 +1588,12 @@ export function createApiApp(): express.Express {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required to send messages.' });
+      return;
+    }
+    if (isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot send messages.',
+      });
       return;
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1776,7 +1808,9 @@ export function createApiApp(): express.Express {
         }
       }
     }
-    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
+    void notifyIncompleteProfilesUnder30Pct({
+      minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
+    }).catch(() => {});
     res.json({ mergedCount, registeredCount: getRegisteredChefCount() });
   });
 
@@ -2017,6 +2051,12 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required to publish community posts.' });
       return;
     }
+    if (isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot publish posts.',
+      });
+      return;
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const title = cleanText(body.title, 180);
     const textBody = cleanText(body.body, 2500);
@@ -2139,6 +2179,12 @@ export function createApiApp(): express.Express {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required to edit posts.' });
+      return;
+    }
+    if (isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot edit posts.',
+      });
       return;
     }
     const postId = cleanText(req.params.id, 80);
@@ -2290,6 +2336,16 @@ export function createApiApp(): express.Express {
     }
     const postId = cleanText(req.params.id, 80);
     const actionType = req.body?.action;
+    if (
+      actionType !== 'view' &&
+      actionType !== 'save' &&
+      isChefRestricted(chef.id, chef.email)
+    ) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot interact or comment.',
+      });
+      return;
+    }
     if (actionType === 'edit') {
       handleEditUserPost(req, res);
       return;
@@ -2416,6 +2472,12 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required to upload a 24-hour story.' });
       return;
     }
+    if (isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot post stories.',
+      });
+      return;
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const title = cleanText(body.title, 140);
     const rawImage = typeof body.mediaImage === 'string' ? body.mediaImage.trim() : '';
@@ -2514,6 +2576,12 @@ export function createApiApp(): express.Express {
     const storyId = cleanText(req.params.id, 120);
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const actionType = body.action;
+    if (actionType !== 'view' && isChefRestricted(chef.id, chef.email)) {
+      res.status(403).json({
+        error: 'Your account is currently restricted by the administrator and cannot react or comment on stories.',
+      });
+      return;
+    }
 
     let result: ReturnType<typeof mutateChefStoryInDb>;
     if (actionType === 'like') {
@@ -2692,6 +2760,85 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.get('/api/admin/chefs/export', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const format = req.query.format === 'csv' ? 'csv' : 'json';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 80) : '';
+    const onlyWithContact = req.query.contactOnly === '1';
+    const allChefs = getAllChefsAdmin();
+    const filtered = allChefs.filter((c) => {
+      if (onlyWithContact && !c.email && !c.phone) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.currentWorkplace.toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q) ||
+        c.country.toLowerCase().includes(q)
+      );
+    });
+
+    if (format === 'csv') {
+      const headers = [
+        'ID',
+        'Name',
+        'Email',
+        'Phone',
+        'Title',
+        'Workplace',
+        'City',
+        'Country',
+        'Status',
+        'Verified',
+        'EmailVerified',
+        'ProfileCompletionPct',
+        'FollowersCount',
+        'LoginCount',
+        'RegisteredAt',
+        'LastLoginAt',
+      ];
+      const rows = filtered.map((c) => {
+        const comp = computeChefProfileCompleteness(c);
+        return [
+          escapeCsvCell(c.id),
+          escapeCsvCell(c.name),
+          escapeCsvCell(c.email),
+          escapeCsvCell(c.phone),
+          escapeCsvCell(c.title),
+          escapeCsvCell(c.currentWorkplace),
+          escapeCsvCell(c.city),
+          escapeCsvCell(c.country),
+          escapeCsvCell(c.accountStatus || 'active'),
+          escapeCsvCell(c.verified ? 'Yes' : 'No'),
+          escapeCsvCell(c.emailVerified ? 'Yes' : 'No'),
+          escapeCsvCell(`${comp.percentage}%`),
+          escapeCsvCell(c.followersCount ?? 0),
+          escapeCsvCell(c.loginCount ?? 1),
+          escapeCsvCell(c.registeredAt || ''),
+          escapeCsvCell(c.lastLoginAt || ''),
+        ].join(',');
+      });
+      const csvBody = `${headers.join(',')}\n${rows.join('\n')}`;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="chefsbook-users-contacts.csv"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(csvBody);
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      total: filtered.length,
+      adminEmail: admin.email,
+      chefs: filtered,
+    });
+  });
+
   app.post('/api/admin/chefs', (req, res) => {
     const chef = extractBearerChef(req);
     const admin = extractAdminSession(req);
@@ -2712,6 +2859,62 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.patch('/api/admin/chefs/:id', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const chefId = cleanText(req.params.id, 128);
+    const result = adminUpdateChefInDb(
+      chefId,
+      (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    syncChefAvatarInFeedStore({
+      id: result.chef.id,
+      avatar: result.chef.avatar,
+      name: result.chef.name,
+    });
+    res.json({ chef: result.chef });
+  });
+
+  app.patch('/api/admin/chefs/:id/status', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const chefId = cleanText(req.params.id, 128);
+    const result = moderateChefAccountInDb(chefId, {
+      accountStatus: req.body?.accountStatus,
+      reason: req.body?.reason,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ chef: result.chef });
+  });
+
+  app.delete('/api/admin/chefs/:id', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const chefId = cleanText(req.params.id, 128);
+    const result = adminDeleteChefInDb(chefId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
   app.patch('/api/admin/chefs/:id/verify', (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
@@ -2723,7 +2926,7 @@ export function createApiApp(): express.Express {
       res.status(404).json({ error: 'Chef not found.' });
       return;
     }
-    res.json({ chef: updated, chefs: getAllChefsAdmin() });
+    res.json({ chef: updated });
   });
 
   app.post('/api/admin/chefs/:id/followers-boost', (req, res) => {
@@ -2741,7 +2944,7 @@ export function createApiApp(): express.Express {
     res.json(result);
   });
 
-  // Admin Campaign: Send direct message + notification exclusively to chefs under 30% profile completeness
+  // Admin Campaign: Send direct message + notification exclusively to chefs under 60% profile completeness
   app.post('/api/admin/chefs/notify-incomplete', async (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
@@ -2752,7 +2955,7 @@ export function createApiApp(): express.Express {
     const minThresholdPct =
       typeof body.minThresholdPct === 'number' && body.minThresholdPct > 0 && body.minThresholdPct <= 100
         ? Math.round(body.minThresholdPct)
-        : 30;
+        : PROFILE_MINIMUM_COMPLETION_PCT;
     const customMessage =
       typeof body.customMessage === 'string' ? body.customMessage.trim().slice(0, 800) : '';
     const resendToAll = Boolean(body.resendToAll);
@@ -2767,7 +2970,136 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, ...summary });
   });
 
-  // Admin Boost & Algorithm Management (Likes, Views, Comments & Ranking Weight for ALL Posts & Reels)
+  // Admin Account Activity, Declared Locations & Public Communications Overview (preserves E2EE DM privacy)
+  app.get('/api/admin/activity', (req, res) => {
+    const admin = extractAdminSession(req);
+    if (!admin) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 80) : '';
+    const limit = Math.min(150, Math.max(10, Number(req.query.limit) || 60));
+
+    const allChefs = getAllChefsAdmin();
+    const userPosts = queryAllPostsForAdmin({ scope: 'user', limit: 200 }).posts;
+    const activeStories = queryAllStoriesForAdmin({}).stories;
+
+    const postsByChef = new Map<string, number>();
+    const commentsByAuthor = new Map<string, number>();
+    for (const p of userPosts) {
+      postsByChef.set(p.authorId, (postsByChef.get(p.authorId) || 0) + 1);
+      for (const c of p.comments || []) {
+        const key = c.author.trim().toLowerCase();
+        commentsByAuthor.set(key, (commentsByAuthor.get(key) || 0) + 1);
+      }
+    }
+    const storiesByChef = new Map<string, number>();
+    for (const s of activeStories) {
+      storiesByChef.set(s.chefId, (storiesByChef.get(s.chefId) || 0) + 1);
+    }
+
+    let onlineNowCount = 0;
+    let belowMinCount = 0;
+    let restrictedCount = 0;
+    let hiddenCount = 0;
+    let blockedCount = 0;
+
+    const enrichedMembers = allChefs.map((c) => {
+      const comp = computeChefProfileCompleteness(c);
+      if (c.isOnline) onlineNowCount += 1;
+      if (comp.percentage < PROFILE_MINIMUM_COMPLETION_PCT) belowMinCount += 1;
+      if (c.accountStatus === 'restricted') restrictedCount += 1;
+      if (c.accountStatus === 'hidden') hiddenCount += 1;
+      if (c.accountStatus === 'blocked') blockedCount += 1;
+      return {
+        id: c.id,
+        name: c.name,
+        email: c.email,
+        phone: c.phone,
+        title: c.title,
+        currentWorkplace: c.currentWorkplace,
+        city: c.city,
+        country: c.country,
+        isOnline: Boolean(c.isOnline),
+        lastActiveAtMs: c.lastActiveAtMs,
+        registeredAt: c.registeredAt,
+        lastLoginAt: c.lastLoginAt,
+        loginCount: c.loginCount ?? 1,
+        accountStatus: c.accountStatus || 'active',
+        moderationReason: c.moderationReason,
+        profilePct: comp.percentage,
+        verified: c.verified,
+        followersCount: c.followersCount ?? 0,
+        followingCount: c.followingCount ?? 0,
+        postsCount: postsByChef.get(c.id) || 0,
+        commentsWrittenCount: commentsByAuthor.get(c.name.trim().toLowerCase()) || 0,
+        storiesCount: storiesByChef.get(c.id) || 0,
+      };
+    });
+
+    const filteredMembers = enrichedMembers
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.name.toLowerCase().includes(q) ||
+          m.email.toLowerCase().includes(q) ||
+          m.phone.toLowerCase().includes(q) ||
+          m.city.toLowerCase().includes(q) ||
+          m.country.toLowerCase().includes(q) ||
+          m.accountStatus.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+        return (
+          Date.parse(b.lastLoginAt || b.registeredAt || '') -
+          Date.parse(a.lastLoginAt || a.registeredAt || '')
+        );
+      })
+      .slice(0, limit);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      adminEmail: admin.email,
+      minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
+      summary: {
+        totalChefs: allChefs.length,
+        onlineNowCount,
+        belowMinCount,
+        restrictedCount,
+        hiddenCount,
+        blockedCount,
+        totalUserPosts: userPosts.length,
+        totalActiveStories: activeStories.length,
+      },
+      members: filteredMembers,
+      outreachLogs: getAdminOutreachLogs(60),
+      recentPublicPosts: userPosts.slice(0, 25).map((p) => ({
+        id: p.id,
+        title: p.title,
+        authorId: p.authorId,
+        authorName: p.authorName,
+        category: p.category,
+        timestamp: p.timestamp,
+        likes: p.likes,
+        shares: p.shares ?? 0,
+        views: p.views ?? 0,
+        commentsCount: (p.comments || []).length,
+      })),
+      recentStories: activeStories.slice(0, 25).map((s) => ({
+        id: s.id,
+        title: s.title,
+        chefId: s.chefId,
+        chefName: s.chefName,
+        timeAgo: s.timeAgo,
+        likes: s.likes ?? 0,
+        views: s.views ?? 0,
+        commentsCount: (s.comments || []).length,
+      })),
+    });
+  });
+
+  // Admin Boost & Algorithm Management (Likes, Views, Shares, Comments & Ranking Weight for ALL Posts & Reels)
   app.get('/api/admin/posts', (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
@@ -2808,6 +3140,7 @@ export function createApiApp(): express.Express {
       scope,
       addLikes: typeof req.body?.addLikes === 'number' ? req.body.addLikes : undefined,
       addViews: typeof req.body?.addViews === 'number' ? req.body.addViews : undefined,
+      addShares: typeof req.body?.addShares === 'number' ? req.body.addShares : undefined,
       addBoostScore:
         typeof req.body?.addBoostScore === 'number' ? req.body.addBoostScore : undefined,
       setBoosted: typeof req.body?.setBoosted === 'boolean' ? req.body.setBoosted : undefined,
@@ -2831,13 +3164,15 @@ export function createApiApp(): express.Express {
     const commentAuthor =
       rawComment && typeof rawComment.author === 'string' && rawComment.author.trim()
         ? rawComment.author.trim()
-        : 'Supritam Basu';
+        : 'Dr Supritam Basu';
 
     const updated = adminBoostPost(postId, {
       addLikes: typeof body.addLikes === 'number' ? body.addLikes : undefined,
       setLikes: typeof body.setLikes === 'number' ? body.setLikes : undefined,
       addViews: typeof body.addViews === 'number' ? body.addViews : undefined,
       setViews: typeof body.setViews === 'number' ? body.setViews : undefined,
+      addShares: typeof body.addShares === 'number' ? body.addShares : undefined,
+      setShares: typeof body.setShares === 'number' ? body.setShares : undefined,
       boostScore: typeof body.boostScore === 'number' ? body.boostScore : undefined,
       addBoostScore: typeof body.addBoostScore === 'number' ? body.addBoostScore : undefined,
       isBoosted: typeof body.isBoosted === 'boolean' ? body.isBoosted : undefined,
@@ -2897,7 +3232,7 @@ export function createApiApp(): express.Express {
     const commentAuthor =
       rawComment && typeof rawComment.author === 'string' && rawComment.author.trim()
         ? rawComment.author.trim().slice(0, 80)
-        : 'Supritam Basu';
+        : 'Dr Supritam Basu';
 
     const updated = adminBoostChefStoryInDb(storyId, {
       addLikes: typeof body.addLikes === 'number' ? body.addLikes : undefined,
@@ -3205,8 +3540,10 @@ export function startBackgroundSyncSchedulers() {
     syncExternalCreatorsAndFeeds().catch(() => {});
   }, 10 * 60 * 1000);
 
-  // Automatic one-time idempotent profile boost reminder for registered chefs under 30% completion
+  // Automatic one-time idempotent profile boost reminder for registered chefs under 60% completion
   setTimeout(() => {
-    void notifyIncompleteProfilesUnder30Pct({ minThresholdPct: 30 }).catch(() => {});
+    void notifyIncompleteProfilesUnder30Pct({
+      minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
+    }).catch(() => {});
   }, 4000);
 }

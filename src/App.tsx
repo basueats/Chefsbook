@@ -153,14 +153,22 @@ export default function App() {
   const [restoringSession, setRestoringSession] = useState<boolean>(true);
   const [adminToken, setAdminToken] = useState<string | null>(() => {
     try {
-      return window.sessionStorage.getItem('chefsbook_admin_token');
+      const storedEmail = window.sessionStorage.getItem('chefsbook_admin_email');
+      const storedToken = window.sessionStorage.getItem('chefsbook_admin_token');
+      if (storedEmail && isBootstrappedAdminEmail(storedEmail) && storedToken) {
+        return storedToken;
+      }
+      window.sessionStorage.removeItem('chefsbook_admin_token');
+      window.sessionStorage.removeItem('chefsbook_admin_email');
+      return null;
     } catch {
       return null;
     }
   });
   const [adminEmail, setAdminEmail] = useState<string | null>(() => {
     try {
-      return window.sessionStorage.getItem('chefsbook_admin_email');
+      const storedEmail = window.sessionStorage.getItem('chefsbook_admin_email');
+      return storedEmail && isBootstrappedAdminEmail(storedEmail) ? storedEmail : null;
     } catch {
       return null;
     }
@@ -1048,10 +1056,40 @@ export default function App() {
     };
   }, [selectedChefId, authToken]);
 
-  const effectiveAdminToken =
-    adminToken || (currentChef && isBootstrappedAdminEmail(currentChef.email) ? authToken : null);
-  const effectiveAdminEmail =
-    adminEmail || (currentChef && isBootstrappedAdminEmail(currentChef.email) ? currentChef.email : null);
+  const isCurrentChefSoleAdmin = Boolean(currentChef && isBootstrappedAdminEmail(currentChef.email));
+  const isStoredAdminSoleEmail = Boolean(adminEmail && isBootstrappedAdminEmail(adminEmail));
+
+  useEffect(() => {
+    if (
+      (currentChef && !isBootstrappedAdminEmail(currentChef.email) && (adminToken || adminEmail)) ||
+      (adminEmail && !isBootstrappedAdminEmail(adminEmail))
+    ) {
+      setAdminToken(null);
+      setAdminEmail(null);
+      setAdminChefs([]);
+      try {
+        window.sessionStorage.removeItem('chefsbook_admin_token');
+        window.sessionStorage.removeItem('chefsbook_admin_email');
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [currentChef, adminToken, adminEmail]);
+
+  const effectiveAdminToken = currentChef
+    ? isCurrentChefSoleAdmin
+      ? adminToken || authToken
+      : null
+    : isStoredAdminSoleEmail
+    ? adminToken
+    : null;
+  const effectiveAdminEmail = currentChef
+    ? isCurrentChefSoleAdmin
+      ? adminEmail || currentChef.email
+      : null
+    : isStoredAdminSoleEmail
+    ? adminEmail
+    : null;
 
   const fetchAdminDatabase = useCallback(
     async (opts?: {
@@ -2830,6 +2868,35 @@ export default function App() {
     );
   };
 
+  const handleAdminChefUpdated = (updatedChef: Chef) => {
+    setAdminChefs((prev) => prev.map((c) => (c.id === updatedChef.id ? updatedChef : c)));
+    const isHiddenOrBlocked =
+      updatedChef.accountStatus === 'hidden' || updatedChef.accountStatus === 'blocked';
+    setChefs((prev) => {
+      if (isHiddenOrBlocked) {
+        return prev.filter((c) => c.id !== updatedChef.id);
+      }
+      const exists = prev.some((c) => c.id === updatedChef.id);
+      const sanitized = { ...updatedChef, phone: '', email: '' };
+      return exists ? prev.map((c) => (c.id === updatedChef.id ? { ...c, ...sanitized } : c)) : [sanitized, ...prev];
+    });
+    if (currentChef && currentChef.id === updatedChef.id) {
+      setCurrentChef((prev) => (prev ? { ...prev, ...updatedChef } : prev));
+    }
+    void refreshFeedFresh(false);
+    void fetchSharedStories();
+  };
+
+  const handleAdminChefDeleted = (deletedChefId: string) => {
+    setAdminChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
+    setChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
+    setAdminRegisteredCount((c) => Math.max(0, c - 1));
+    setAdminTotalCount((c) => Math.max(0, c - 1));
+    setUserPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
+    setCommunityFeedPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
+    setRawStories((prev) => prev.filter((s) => s.chefId !== deletedChefId));
+  };
+
   // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
   const chefsWithLivePresence = useMemo(() => {
     const now = presenceTickMs;
@@ -2887,6 +2954,7 @@ export default function App() {
   }, [selectedChefProfilePosts, userPosts, communityFeedPosts]);
 
   if (isAdminRoute) {
+    const blockedNonAdminSession = Boolean(currentChef && !isCurrentChefSoleAdmin);
     return (
       <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
         <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
@@ -2912,41 +2980,63 @@ export default function App() {
         </header>
 
         <main className="flex-1">
-          <AdminRegistryView
-            adminToken={effectiveAdminToken}
-            adminEmail={effectiveAdminEmail}
-            chefs={adminChefs}
-            totalChefsCount={adminTotalCount}
-            registeredChefsCount={adminRegisteredCount}
-            emailVerifiedCount={adminEmailVerifiedCount}
-            adminPage={adminPage}
-            adminHasMore={adminHasMore}
-            adminScope={adminScope}
-            adminSearch={adminSearch}
-            onAdminQueryChange={handleAdminQueryChange}
-            communities={communities}
-            totalFeedPosts={feedTotalAll}
-            jobs={displayJobs}
-            loading={adminLoading}
-            onAdminAuthenticated={handleAdminAuthenticated}
-            onAdminLogout={handleAdminLogout}
-            onRefreshDatabase={() => fetchAdminDatabase()}
-            onToggleChefVerified={handleToggleChefVerified}
-            onSelectChef={(chef) => {
-              if (!chefs.some((c) => c.id === chef.id)) {
-                setChefs((prev) => [chef, ...prev]);
-              }
-              setSelectedChefId(chef.id);
-              setActiveSection('chefs');
-              navigateAdminRoute(false);
-            }}
-            onPostBoosted={handlePostBoosted}
-            onBulkBoosted={handleBulkBoosted}
-            onStoryBoosted={handleStoryBoosted}
-            onBulkStoriesBoosted={handleBulkStoriesBoosted}
-            onFollowersBoosted={handleFollowersBoosted}
-            onBackToApp={() => navigateAdminRoute(false)}
-          />
+          {blockedNonAdminSession ? (
+            <div className="max-w-md mx-auto px-4 py-16 text-center space-y-4">
+              <div className="bg-white border border-rose-200 rounded-xl p-6 space-y-3 shadow-xs">
+                <h1 className="font-editorial text-2xl font-semibold text-slate-900">
+                  Admin Access Restricted
+                </h1>
+                <p className="text-xs text-slate-600">
+                  The Chefsbook Admin Console is restricted exclusively to the primary administrator account.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigateAdminRoute(false)}
+                  className="px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Return to Chefsbook Feed
+                </button>
+              </div>
+            </div>
+          ) : (
+            <AdminRegistryView
+              adminToken={effectiveAdminToken}
+              adminEmail={effectiveAdminEmail}
+              chefs={adminChefs}
+              totalChefsCount={adminTotalCount}
+              registeredChefsCount={adminRegisteredCount}
+              emailVerifiedCount={adminEmailVerifiedCount}
+              adminPage={adminPage}
+              adminHasMore={adminHasMore}
+              adminScope={adminScope}
+              adminSearch={adminSearch}
+              onAdminQueryChange={handleAdminQueryChange}
+              communities={communities}
+              totalFeedPosts={feedTotalAll}
+              jobs={displayJobs}
+              loading={adminLoading}
+              onAdminAuthenticated={handleAdminAuthenticated}
+              onAdminLogout={handleAdminLogout}
+              onRefreshDatabase={() => fetchAdminDatabase()}
+              onToggleChefVerified={handleToggleChefVerified}
+              onChefUpdated={handleAdminChefUpdated}
+              onChefDeleted={handleAdminChefDeleted}
+              onSelectChef={(chef) => {
+                if (!chefs.some((c) => c.id === chef.id)) {
+                  setChefs((prev) => [chef, ...prev]);
+                }
+                setSelectedChefId(chef.id);
+                setActiveSection('chefs');
+                navigateAdminRoute(false);
+              }}
+              onPostBoosted={handlePostBoosted}
+              onBulkBoosted={handleBulkBoosted}
+              onStoryBoosted={handleStoryBoosted}
+              onBulkStoriesBoosted={handleBulkStoriesBoosted}
+              onFollowersBoosted={handleFollowersBoosted}
+              onBackToApp={() => navigateAdminRoute(false)}
+            />
+          )}
         </main>
       </div>
     );
@@ -3958,7 +4048,7 @@ export default function App() {
           handleNavigate('feed');
           setCreatePostSignal((prev) => prev + 1);
         }}
-        canAccessAdmin={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
+        canAccessAdmin={isCurrentChefSoleAdmin}
         onOpenAdminPanel={() => navigateAdminRoute(true)}
       />
 
@@ -3998,7 +4088,7 @@ export default function App() {
             onCreatePost={handleCreatePost}
             onUpdatePost={handleUpdatePost}
             onDeletePost={handleDeletePost}
-            canAdminModerate={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
+            canAdminModerate={isCurrentChefSoleAdmin}
             onCreateStory={handleCreateStory}
             onUploadVideo={uploadChefClipVideo}
             onDeleteStory={handleDeleteStory}
@@ -4171,7 +4261,7 @@ export default function App() {
           />
         )}
 
-        {activeSection === 'admin' && (
+        {activeSection === 'admin' && isCurrentChefSoleAdmin && (
           <AdminRegistryView
             adminToken={effectiveAdminToken}
             adminEmail={effectiveAdminEmail}
@@ -4192,6 +4282,8 @@ export default function App() {
             onAdminLogout={handleAdminLogout}
             onRefreshDatabase={() => fetchAdminDatabase()}
             onToggleChefVerified={handleToggleChefVerified}
+            onChefUpdated={handleAdminChefUpdated}
+            onChefDeleted={handleAdminChefDeleted}
             onSelectChef={handleSelectChefProfile}
             onPostBoosted={handlePostBoosted}
             onBulkBoosted={handleBulkBoosted}

@@ -14,7 +14,10 @@ const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 15 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 
-const DEFAULT_ADMIN_EMAIL = 'supritamone@gmail.com';
+export const SOLE_ADMIN_EMAIL = 'supritamone@gmail.com';
+export const AUTHORIZED_ADMIN_EMAILS = ['supritamone@gmail.com'] as const;
+const AUTHORIZED_ADMIN_SET = new Set<string>(AUTHORIZED_ADMIN_EMAILS);
+
 // Pre-computed salted scrypt digest for initial admin access (no plaintext credential in source)
 const INITIAL_ADMIN_SALT = '9f4a2e7c8b1d3056a4f9e2c7d8b1a305';
 const INITIAL_ADMIN_HASH =
@@ -26,6 +29,10 @@ export interface AdminRecord {
   passwordSalt: string;
   passwordHash: string;
   updatedAt: string;
+}
+
+export function isSoleAdminEmail(email: unknown): boolean {
+  return AUTHORIZED_ADMIN_SET.has(normalizeEmail(email));
 }
 
 function hashPassword(password: string, salt: string): string {
@@ -40,14 +47,13 @@ function verifyPassword(password: string, salt: string, expectedHex: string): bo
 }
 
 function buildInitialAdminRecord(): AdminRecord {
-  const configuredEmail = normalizeEmail(process.env.ADMIN_EMAIL) || DEFAULT_ADMIN_EMAIL;
   const configuredPw = process.env.ADMIN_INITIAL_PASSWORD?.trim();
   const salt = configuredPw ? crypto.randomBytes(16).toString('hex') : INITIAL_ADMIN_SALT;
   const hash = configuredPw ? hashPassword(configuredPw, salt) : INITIAL_ADMIN_HASH;
 
   return {
-    email: configuredEmail,
-    previousEmails: Array.from(new Set([configuredEmail, DEFAULT_ADMIN_EMAIL])),
+    email: SOLE_ADMIN_EMAIL,
+    previousEmails: [...AUTHORIZED_ADMIN_EMAILS],
     passwordSalt: salt,
     passwordHash: hash,
     updatedAt: new Date().toISOString(),
@@ -65,21 +71,35 @@ function ensureAdminRecord(): AdminRecord {
     const parsed = JSON.parse(raw) as Partial<AdminRecord>;
     if (
       parsed &&
-      typeof parsed.email === 'string' &&
       typeof parsed.passwordSalt === 'string' &&
       typeof parsed.passwordHash === 'string'
     ) {
-      const email = normalizeEmail(parsed.email) || DEFAULT_ADMIN_EMAIL;
-      const prevList = Array.isArray(parsed.previousEmails)
-        ? parsed.previousEmails.map(normalizeEmail).filter(Boolean)
-        : [];
-      return {
-        email,
-        previousEmails: Array.from(new Set([email, DEFAULT_ADMIN_EMAIL, ...prevList])),
+      const currentEmail = isSoleAdminEmail(parsed.email)
+        ? normalizeEmail(parsed.email)
+        : SOLE_ADMIN_EMAIL;
+      const mergedPrev = Array.from(
+        new Set([
+          ...AUTHORIZED_ADMIN_EMAILS,
+          ...(Array.isArray(parsed.previousEmails)
+            ? parsed.previousEmails.map((e) => normalizeEmail(e)).filter((e) => isSoleAdminEmail(e))
+            : []),
+        ])
+      );
+      const normalized: AdminRecord = {
+        email: currentEmail,
+        previousEmails: mergedPrev,
         passwordSalt: parsed.passwordSalt,
         passwordHash: parsed.passwordHash,
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
+      if (
+        normalizeEmail(parsed.email) !== currentEmail ||
+        !Array.isArray(parsed.previousEmails) ||
+        mergedPrev.length !== parsed.previousEmails.length
+      ) {
+        safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, normalized);
+      }
+      return normalized;
     }
   } catch {
     // Re-seed if corrupted
@@ -92,15 +112,21 @@ function ensureAdminRecord(): AdminRecord {
 let adminRecord: AdminRecord = ensureAdminRecord();
 
 function saveAdminRecord(next: AdminRecord) {
-  adminRecord = next;
-  safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, next);
+  const safeEmail = isSoleAdminEmail(next.email) ? normalizeEmail(next.email) : SOLE_ADMIN_EMAIL;
+  adminRecord = {
+    ...next,
+    email: safeEmail,
+    previousEmails: Array.from(new Set([...AUTHORIZED_ADMIN_EMAILS, safeEmail])),
+  };
+  safeWriteJsonAtomicSync(ADMIN_AUTH_FILE, adminRecord);
 }
 
 export function createAdminToken(email: string): string {
+  const cleanEmail = isSoleAdminEmail(email) ? normalizeEmail(email) : SOLE_ADMIN_EMAIL;
   const payload = Buffer.from(
     JSON.stringify({
       role: 'admin',
-      email,
+      email: cleanEmail,
       exp: Date.now() + ADMIN_SESSION_TTL_MS,
     })
   ).toString('base64url');
@@ -136,12 +162,13 @@ export function verifyAdminToken(token: string): { email: string; role: 'admin' 
     if (
       parsed.role !== 'admin' ||
       !parsed.email ||
+      !isSoleAdminEmail(parsed.email) ||
       !parsed.exp ||
       Date.now() > parsed.exp
     ) {
       return null;
     }
-    return { email: parsed.email, role: 'admin' };
+    return { email: normalizeEmail(parsed.email), role: 'admin' };
   } catch {
     return null;
   }
@@ -161,19 +188,18 @@ export function loginAdmin(params: {
   }
 
   const record = adminRecord;
-  const isKnownEmail = email === record.email || record.previousEmails.includes(email);
-  if (!isKnownEmail || !verifyPassword(password, record.passwordSalt, record.passwordHash)) {
+  if (!isSoleAdminEmail(email) || !verifyPassword(password, record.passwordSalt, record.passwordHash)) {
     return {
       ok: false,
       status: 401,
-      error: 'Invalid admin email ID or password. Use Forgot Password to reset via Email OTP.',
+      error: 'Admin access is restricted to the administrator account (supritamone@gmail.com).',
     };
   }
 
   return {
     ok: true,
-    token: createAdminToken(record.email),
-    adminEmail: record.email,
+    token: createAdminToken(email),
+    adminEmail: email,
   };
 }
 
@@ -206,15 +232,11 @@ export async function issueAdminResetOtp(rawEmail: unknown): Promise<
     return { ok: false, status: 400, error: 'Please enter a valid admin email ID.' };
   }
 
-  const record = adminRecord;
-  const matchesKnownAdminEmail =
-    email === record.email || record.previousEmails.includes(email);
-  if (!matchesKnownAdminEmail) {
+  if (!isSoleAdminEmail(email)) {
     return {
       ok: false,
       status: 403,
-      error:
-        'Entered email does not match the registered or previous admin email ID for Chefsbook.',
+      error: 'Admin authority is restricted solely to supritamone@gmail.com.',
     };
   }
 
@@ -282,6 +304,13 @@ export function resetAdminPasswordWithOtp(params: {
   if (!isValidEmail(email)) {
     return { ok: false, status: 400, error: 'Please enter a valid admin email ID.' };
   }
+  if (!isSoleAdminEmail(email)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Admin authority is restricted solely to supritamone@gmail.com.',
+    };
+  }
   if (!/^\d{6}$/.test(otp)) {
     return { ok: false, status: 400, error: 'Please enter the exact 6-digit OTP.' };
   }
@@ -331,8 +360,8 @@ export function resetAdminPasswordWithOtp(params: {
   const newSalt = crypto.randomBytes(16).toString('hex');
   const newHash = hashPassword(newPassword, newSalt);
   const nextRecord: AdminRecord = {
-    email: adminRecord.email,
-    previousEmails: Array.from(new Set([...adminRecord.previousEmails, email, adminRecord.email])),
+    email,
+    previousEmails: Array.from(new Set([...adminRecord.previousEmails, email, ...AUTHORIZED_ADMIN_EMAILS])),
     passwordSalt: newSalt,
     passwordHash: newHash,
     updatedAt: new Date().toISOString(),
@@ -341,7 +370,7 @@ export function resetAdminPasswordWithOtp(params: {
 
   return {
     ok: true,
-    token: createAdminToken(nextRecord.email),
-    adminEmail: nextRecord.email,
+    token: createAdminToken(email),
+    adminEmail: email,
   };
 }
