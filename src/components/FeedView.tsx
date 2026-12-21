@@ -16,12 +16,16 @@ import {
   ExternalLink,
   Eye,
   Flame,
+  Globe,
   Heart,
   Home,
   ImagePlus,
   Images,
+  Link2,
   MessageCircle,
+  MoreHorizontal,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -54,12 +58,95 @@ import { ResilientImage } from './ResilientImage';
 import { SmartVideo } from './SmartVideo';
 
 function safeExternalUrl(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const candidate =
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
-    const parsed = new URL(raw.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return undefined;
+    return parsed.href;
   } catch {
     return undefined;
   }
+}
+
+function getLinkHostname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+const RICH_TOKEN_REGEX =
+  /((?:https?:\/\/|www\.)[^\s<>()]+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi;
+
+function renderRichPostText(text: string): React.ReactNode {
+  if (!text) return null;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let keyIdx = 0;
+  RICH_TOKEN_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = RICH_TOKEN_REGEX.exec(text)) !== null) {
+    const rawMatch = match[0];
+    const start = match.index;
+    if (start > lastIndex) {
+      nodes.push(text.slice(lastIndex, start));
+    }
+
+    // Trim trailing sentence punctuation so links open cleanly
+    let cleanToken = rawMatch;
+    let trailing = '';
+    while (cleanToken.length > 0 && /[.,;:!?)]$/.test(cleanToken)) {
+      trailing = cleanToken.slice(-1) + trailing;
+      cleanToken = cleanToken.slice(0, -1);
+    }
+
+    if (cleanToken.includes('@') && !cleanToken.startsWith('http') && !cleanToken.startsWith('www.')) {
+      nodes.push(
+        <a
+          key={`mail-${keyIdx++}`}
+          href={`mailto:${cleanToken}`}
+          onClick={(e) => e.stopPropagation()}
+          className="text-[#0A66C2] hover:underline font-medium break-all"
+        >
+          {cleanToken}
+        </a>
+      );
+    } else {
+      const safeHref = safeExternalUrl(cleanToken);
+      if (safeHref) {
+        nodes.push(
+          <a
+            key={`lnk-${keyIdx++}`}
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="text-[#0A66C2] hover:underline font-medium break-all"
+          >
+            {cleanToken}
+          </a>
+        );
+      } else {
+        nodes.push(cleanToken);
+      }
+    }
+
+    if (trailing) {
+      nodes.push(trailing);
+    }
+    lastIndex = start + rawMatch.length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
 }
 
 function safeAllowedEmbedUrl(raw?: string): string | undefined {
@@ -153,6 +240,21 @@ interface FeedViewProps {
   onToggleFollowChef: (chef: Chef) => void;
   onOpenPrivateChat: (chef: Chef) => void;
   onCreatePost: (post: CommunityPost) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onUpdatePost?: (
+    postId: string,
+    updates: {
+      title: string;
+      body: string;
+      category: CommunityPost['category'];
+      communityId?: string;
+      communityName?: string;
+      externalUrl?: string | null;
+      image?: string | null;
+      video?: string | null;
+    }
+  ) => Promise<{ ok: boolean; error?: string } | void> | void;
+  onDeletePost?: (postId: string) => Promise<{ ok: boolean; error?: string } | void> | void;
+  canAdminModerate?: boolean;
   onCreateStory: (story: ChefStory) => Promise<{ ok: boolean; error?: string } | void> | void;
   onUploadVideo?: (
     file: File,
@@ -205,6 +307,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
   onToggleFollowChef,
   onOpenPrivateChat,
   onCreatePost,
+  onUpdatePost,
+  onDeletePost,
+  canAdminModerate = false,
   onCreateStory,
   onUploadVideo,
   onDeleteStory,
@@ -235,6 +340,11 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [expandedSocialEmbeds, setExpandedSocialEmbeds] = useState<Record<string, boolean>>({});
   const [openReactionPickerId, setOpenReactionPickerId] = useState<string | null>(null);
   const [openShareMenuId, setOpenShareMenuId] = useState<string | null>(null);
+  const [openPostMenuId, setOpenPostMenuId] = useState<string | null>(null);
+  const [editingPost, setEditingPost] = useState<CommunityPost | null>(null);
+  const [deletingPost, setDeletingPost] = useState<CommunityPost | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [doubleTapHeartId, setDoubleTapHeartId] = useState<string | null>(null);
   const lastTapRef = useRef<Record<string, number>>({});
@@ -446,10 +556,58 @@ export const FeedView: React.FC<FeedViewProps> = ({
     selectedMode: composerMode,
   });
 
+  const resetComposerForm = () => {
+    setEditingPost(null);
+    setTitle('');
+    setBody('');
+    setImageData('');
+    setVideoData('');
+    setVideoPosterData('');
+    setComposerError('');
+    setShareToStoryAlso(false);
+    setJobAdUrl('');
+    setShowJobLinkInput(false);
+    setComposerMode('Auto');
+  };
+
   const openComposerWithPreset = (preset: 'Auto' | PostCategory, enableJobLink = false) => {
+    resetComposerForm();
     setComposerMode(preset);
     setShowJobLinkInput(enableJobLink || preset === 'Job Posting');
     setShowComposerModal(true);
+  };
+
+  const openEditPostModal = (post: CommunityPost) => {
+    setOpenPostMenuId(null);
+    setEditingPost(post);
+    setComposerMode(post.category);
+    setComposerCommunityId(post.communityId || communities[0]?.id || '');
+    setTitle(post.title);
+    setBody(post.body);
+    setImageData(post.image || '');
+    setVideoData(post.video || '');
+    setVideoPosterData('');
+    setJobAdUrl(post.externalUrl || '');
+    setShowJobLinkInput(Boolean(post.externalUrl) || post.category === 'Job Posting');
+    setShareToStoryAlso(false);
+    setComposerError('');
+    setShowComposerModal(true);
+  };
+
+  const handleConfirmDeletePost = async () => {
+    if (!deletingPost || !onDeletePost || deleteSubmitting) return;
+    setDeleteError('');
+    setDeleteSubmitting(true);
+    try {
+      const result = await onDeletePost(deletingPost.id);
+      if (result && result.ok === false) {
+        setDeleteError(result.error || 'Could not delete this post.');
+        return;
+      }
+      setDeletingPost(null);
+    } finally {
+      setDeleteSubmitting(false);
+    }
   };
 
   const handleMediaFile = async (file: File | undefined) => {
@@ -512,10 +670,36 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
     const chosenGroup = communities.find((g) => g.id === composerCommunityId);
     const finalCategory = detectedCategory;
-    const validJobLink = safeExternalUrl(jobAdUrl);
+    const rawLinkTrimmed = jobAdUrl.trim();
+    const validLink = rawLinkTrimmed ? safeExternalUrl(rawLinkTrimmed) : undefined;
+    if (rawLinkTrimmed && !validLink) {
+      setComposerError('Please enter a valid website link (e.g. https://example.com).');
+      setPostSubmitting(false);
+      return;
+    }
     const nowMs = Date.now();
 
     try {
+      if (editingPost && onUpdatePost) {
+        const result = await onUpdatePost(editingPost.id, {
+          title: title.trim(),
+          body: body.trim(),
+          category: finalCategory,
+          communityId: chosenGroup?.id,
+          communityName: chosenGroup?.slug,
+          externalUrl: validLink ?? null,
+          image: imageData ? imageData : null,
+          video: videoData ? videoData : null,
+        });
+        if (result && result.ok === false) {
+          setComposerError(result.error || 'Could not save changes to your post.');
+          return;
+        }
+        resetComposerForm();
+        setShowComposerModal(false);
+        return;
+      }
+
       const result = await onCreatePost({
         id: `post-${nowMs}`,
         communityId: chosenGroup?.id,
@@ -532,7 +716,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         body: body.trim(),
         image: imageData || undefined,
         video: videoData || undefined,
-        externalUrl: validJobLink,
+        externalUrl: validLink,
         isUserPost: true,
         timestamp: 'Just now',
         likes: 1,
@@ -564,7 +748,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
         });
       }
 
-      if (finalCategory === 'Job Posting' && validJobLink && onCreateJobFromPost) {
+      if (finalCategory === 'Job Posting' && validLink && onCreateJobFromPost) {
         onCreateJobFromPost({
           id: `JOB-${Math.floor(400 + Math.random() * 590)}`,
           title: title.trim(),
@@ -579,21 +763,12 @@ export const FeedView: React.FC<FeedViewProps> = ({
           status: 'Open',
           description: body.trim(),
           requirements: ['Shared via Chef Feed', 'Open original ad link to apply'],
-          originalAdUrl: validJobLink,
+          originalAdUrl: validLink,
           sourcePlatform: 'Chef Network Post',
         });
       }
 
-      setTitle('');
-      setBody('');
-      setImageData('');
-      setVideoData('');
-      setVideoPosterData('');
-      setComposerError('');
-      setShareToStoryAlso(false);
-      setJobAdUrl('');
-      setShowJobLinkInput(false);
-      setComposerMode('Auto');
+      resetComposerForm();
       setShowComposerModal(false);
       onChangeFeedFilter({ category: 'All', communityId: 'all', q: '' });
     } finally {
@@ -1281,6 +1456,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   (Boolean(currentChef.email) &&
                     Boolean(postChef.email) &&
                     postChef.email.toLowerCase() === currentChef.email.toLowerCase());
+                const canManagePost =
+                  Boolean(post.isUserPost || !post.isExtracted) &&
+                  (isOwnAuthor || canAdminModerate) &&
+                  Boolean(onUpdatePost || onDeletePost);
                 const isFollowingAuthor = followingIds.includes(postChef.id);
                 const safeJobHref = post.externalUrl ? safeExternalUrl(post.externalUrl) : undefined;
                 const isCommentsOpen = Boolean(openComments[post.id]);
@@ -1348,6 +1527,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                             </div>
                             <p className="text-[11px] text-slate-500 truncate">
                               {post.authorWorkplace || post.city} · {post.timestamp}
+                              {post.editedAtMs ? ' · Edited' : ''}
                             </p>
                           </div>
                         </div>
@@ -1389,6 +1569,55 @@ export const FeedView: React.FC<FeedViewProps> = ({
                           <span className="hidden sm:inline text-[11px] font-semibold text-[#C85814]">
                             {post.category}
                           </span>
+                          {canManagePost && (
+                            <div className="relative">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenPostMenuId((prev) => (prev === post.id ? null : post.id));
+                                }}
+                                aria-label="Post options"
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <MoreHorizontal className="w-4 h-4" />
+                              </button>
+                              {openPostMenuId === post.id && (
+                                <>
+                                  <div
+                                    className="fixed inset-0 z-20"
+                                    onClick={() => setOpenPostMenuId(null)}
+                                  />
+                                  <div className="absolute right-0 mt-1 w-40 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-30">
+                                    {onUpdatePost && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditPostModal(post)}
+                                        className="w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                                        Edit post
+                                      </button>
+                                    )}
+                                    {onDeletePost && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenPostMenuId(null);
+                                          setDeleteError('');
+                                          setDeletingPost(post);
+                                        }}
+                                        className="w-full px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        Delete post
+                                      </button>
+                                    )}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1397,8 +1626,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         <h3 className="font-editorial text-xl font-semibold text-slate-900 leading-snug">
                           {post.title}
                         </h3>
-                        <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                          {post.body}
+                        <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line break-words">
+                          {renderRichPostText(post.body)}
                         </p>
                       </div>
 
@@ -1637,7 +1866,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
                             <span className="font-semibold text-slate-900">{post.title}</span>
                           </p>
                           {post.body && (
-                            <p className="text-slate-600 line-clamp-3 whitespace-pre-line">{post.body}</p>
+                            <p className="text-slate-600 line-clamp-4 whitespace-pre-line break-words">
+                              {renderRichPostText(post.body)}
+                            </p>
                           )}
                         </div>
 
@@ -1671,12 +1902,22 @@ export const FeedView: React.FC<FeedViewProps> = ({
                         )}
 
                       {safeJobHref && (
-                        <div className="mx-3 lg:mx-0 mt-2.5 lg:mt-0 p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs text-slate-600 truncate">
-                            {post.category === 'Job Posting'
-                              ? 'Original Job Advertisement Link'
-                              : `Source: ${post.sourceLabel || post.sourcePlatform || 'External Reference'}`}
-                          </span>
+                        <div className="mx-3 lg:mx-0 mt-2.5 lg:mt-0 p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                              <Globe className="w-4 h-4 text-[#0A66C2]" />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-800 truncate">
+                                {post.category === 'Job Posting'
+                                  ? 'Job Application Link'
+                                  : post.sourceLabel || getLinkHostname(safeJobHref)}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {getLinkHostname(safeJobHref)}
+                              </p>
+                            </div>
+                          </div>
                           <div className="flex items-center gap-2 shrink-0">
                             {post.embedType &&
                               (post.embedType === 'linkedin' || post.embedType === 'instagram') &&
@@ -1704,7 +1945,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
                               rel="noopener noreferrer"
                               className="px-3 py-1.5 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-md inline-flex items-center gap-1"
                             >
-                              {post.category === 'Job Posting' ? 'Open Original Ad' : 'View Source'}
+                              {post.category === 'Job Posting' ? 'Open Original Ad' : 'Open Link'}
                               <ExternalLink className="w-3 h-3" />
                             </a>
                           </div>
@@ -2415,10 +2656,15 @@ export const FeedView: React.FC<FeedViewProps> = ({
             className="w-full max-w-xl bg-white rounded-xl border border-slate-200 p-6 space-y-4 my-8"
           >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="font-editorial text-2xl text-slate-900">Create Chef Post</h2>
+              <h2 className="font-editorial text-2xl text-slate-900">
+                {editingPost ? 'Edit Post' : 'Create Chef Post'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setShowComposerModal(false)}
+                onClick={() => {
+                  resetComposerForm();
+                  setShowComposerModal(false);
+                }}
                 className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2490,13 +2736,40 @@ export const FeedView: React.FC<FeedViewProps> = ({
             />
 
             {(showJobLinkInput || composerMode === 'Job Posting') && (
-              <input
-                type="url"
-                value={jobAdUrl}
-                onChange={(e) => setJobAdUrl(e.target.value)}
-                placeholder="Original job advertisement URL (https://linkedin.com/jobs/...)"
-                className="w-full px-3.5 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50"
-              />
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    value={jobAdUrl}
+                    onChange={(e) => setJobAdUrl(e.target.value)}
+                    placeholder={
+                      composerMode === 'Job Posting'
+                        ? 'Job application URL (https://linkedin.com/jobs/...)'
+                        : 'Add a website, recipe, portfolio, LinkedIn, or video link (https://...)'
+                    }
+                    className="w-full px-3.5 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white"
+                  />
+                  {jobAdUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setJobAdUrl('')}
+                      aria-label="Remove link"
+                      className="p-2 text-slate-500 hover:text-rose-600 bg-slate-100 hover:bg-rose-50 rounded-lg cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {jobAdUrl.trim() && safeExternalUrl(jobAdUrl) && (
+                  <p className="text-[11px] text-[#0A66C2] flex items-center gap-1 truncate">
+                    <Link2 className="w-3 h-3 shrink-0" />
+                    <span className="truncate">
+                      Link attached: {getLinkHostname(safeExternalUrl(jobAdUrl)!)}
+                    </span>
+                  </p>
+                )}
+              </div>
             )}
 
             {imageData && (
@@ -2537,7 +2810,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
               </div>
             )}
 
-            {(imageData || videoData) && (
+            {!editingPost && (imageData || videoData) && (
               <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -2576,20 +2849,85 @@ export const FeedView: React.FC<FeedViewProps> = ({
                   onClick={() => setShowJobLinkInput((prev) => !prev)}
                   className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <ExternalLink className="w-3.5 h-3.5 text-slate-600" />
-                  {showJobLinkInput ? 'Hide Job Link' : 'Add Job Link'}
+                  <Link2 className="w-3.5 h-3.5 text-[#0A66C2]" />
+                  {showJobLinkInput ? 'Hide Link' : 'Add Link'}
                 </button>
               </div>
 
-              <button
-                type="submit"
-                disabled={mediaProcessing || postSubmitting}
-                className="px-5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
-              >
-                {postSubmitting ? 'Publishing...' : 'Publish Post'}
-              </button>
+              <div className="flex items-center gap-2">
+                {editingPost && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetComposerForm();
+                      setShowComposerModal(false);
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer hover:bg-slate-50"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={mediaProcessing || postSubmitting}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {postSubmitting
+                    ? editingPost
+                      ? 'Saving...'
+                      : 'Publishing...'
+                    : editingPost
+                    ? 'Save Changes'
+                    : 'Publish Post'}
+                </button>
+              </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Post Modal */}
+      {deletingPost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-sm bg-white rounded-xl border border-slate-200 p-6 space-y-4 shadow-xl">
+            <div className="space-y-1.5">
+              <h3 className="font-editorial text-xl font-semibold text-slate-900">Delete post?</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This will permanently remove{' '}
+                <span className="font-semibold text-slate-800">
+                  &ldquo;{deletingPost.title.slice(0, 70)}&rdquo;
+                </span>{' '}
+                from the feed. This action cannot be undone.
+              </p>
+            </div>
+            {deleteError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleteSubmitting}
+                onClick={() => {
+                  setDeletingPost(null);
+                  setDeleteError('');
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteSubmitting}
+                onClick={() => void handleConfirmDeletePost()}
+                className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {deleteSubmitting ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

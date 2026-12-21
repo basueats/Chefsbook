@@ -99,7 +99,9 @@ import {
   adminBoostPost,
   chefsbookLoadRouterMiddleware,
   DEFAULT_COMMUNITIES,
+  deleteUserCommunityPost,
   getScaleTopologyReport,
+  getUserCommunityPostById,
   getUserUploadedPosts,
   mutateCommunityPost,
   queryAllPostsForAdmin,
@@ -108,6 +110,7 @@ import {
   resolveFeedMediaFile,
   sendCompressedJson,
   syncChefAvatarInFeedStore,
+  updateUserCommunityPost,
 } from './scaleEngine.ts';
 import {
   addChefStoryInDb,
@@ -2058,6 +2061,16 @@ export function createApiApp(): express.Express {
         ? rawVideo
         : undefined;
 
+    const normalizeSafeLink = (raw: unknown): string | undefined => {
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      const withScheme =
+        /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ? trimmed : `https://${trimmed}`;
+      if (!isSafeHttpUrl(withScheme)) return undefined;
+      return withScheme.slice(0, 500);
+    };
+
     const newPost: CommunityPost = {
       id: cleanText(body.id, 64, `post-${Date.now()}`),
       communityId: cleanText(body.communityId, 64) || DEFAULT_COMMUNITIES[0].id,
@@ -2079,7 +2092,7 @@ export function createApiApp(): express.Express {
       body: textBody,
       image: safePostImage,
       video: safePostVideo,
-      externalUrl: isSafeHttpUrl(body.externalUrl) ? body.externalUrl : undefined,
+      externalUrl: normalizeSafeLink(body.externalUrl),
       isUserPost: true,
       timestamp: 'Just now',
       createdAtMs: Date.now(),
@@ -2122,6 +2135,153 @@ export function createApiApp(): express.Express {
     res.status(201).json({ post: saved });
   });
 
+  const handleEditUserPost = (req: express.Request, res: express.Response) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to edit posts.' });
+      return;
+    }
+    const postId = cleanText(req.params.id, 80);
+    const existing = getUserCommunityPostById(postId);
+    if (!existing) {
+      res.status(404).json({ error: 'Post not found or cannot be edited.' });
+      return;
+    }
+    const isAdmin = Boolean(extractAdminSession(req));
+    if (existing.authorId !== chef.id && !isAdmin) {
+      res.status(403).json({ error: 'You can only edit your own posts.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const allowedCategories = new Set([
+      'Recipe',
+      'Book',
+      'Menu',
+      'Cooking Video',
+      'Photo',
+      'Job Posting',
+      'General',
+    ]);
+
+    const nextTitle =
+      body.title !== undefined ? cleanText(body.title, 180) : existing.title;
+    const nextBody =
+      body.body !== undefined ? cleanText(body.body, 3000) : existing.body;
+    if (!nextTitle || !nextBody) {
+      res.status(400).json({ error: 'Post title and content cannot be empty.' });
+      return;
+    }
+
+    const rawCat = typeof body.category === 'string' ? body.category : existing.category;
+    const nextCategory = (
+      allowedCategories.has(rawCat) ? rawCat : existing.category
+    ) as CommunityPost['category'];
+
+    let nextExternalUrl: string | null | undefined = undefined;
+    if (body.externalUrl !== undefined) {
+      const rawUrl = typeof body.externalUrl === 'string' ? body.externalUrl.trim() : '';
+      if (!rawUrl) {
+        nextExternalUrl = null;
+      } else {
+        const withScheme =
+          /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        if (!isSafeHttpUrl(withScheme)) {
+          res.status(400).json({ error: 'Please enter a valid http:// or https:// link.' });
+          return;
+        }
+        nextExternalUrl = withScheme.slice(0, 500);
+      }
+    }
+
+    let nextImage: string | null | undefined = undefined;
+    if (body.image !== undefined) {
+      const rawImg = typeof body.image === 'string' ? body.image.trim() : '';
+      if (!rawImg) {
+        nextImage = null;
+      } else if (rawImg.length > 7_000_000) {
+        res.status(413).json({ error: 'Photo is too large. Please select a smaller image.' });
+        return;
+      } else if (
+        rawImg.startsWith('data:image/') ||
+        rawImg.startsWith('/api/feed/media/') ||
+        rawImg.startsWith('/assets/aistudio/') ||
+        isSafeHttpUrl(rawImg)
+      ) {
+        nextImage = rawImg;
+      }
+    }
+
+    let nextVideo: string | null | undefined = undefined;
+    if (body.video !== undefined) {
+      const rawVid = typeof body.video === 'string' ? body.video.trim() : '';
+      if (!rawVid) {
+        nextVideo = null;
+      } else if (rawVid.length > 14_000_000) {
+        res.status(413).json({ error: 'Video is too large. Please select a shorter clip.' });
+        return;
+      } else if (
+        rawVid.startsWith('data:video/') ||
+        /^\/api\/chefs\/video\/[a-zA-Z0-9._-]+$/.test(rawVid) ||
+        isSafeHttpUrl(rawVid)
+      ) {
+        nextVideo = rawVid;
+      }
+    }
+
+    const nextCommunityId =
+      typeof body.communityId === 'string' && body.communityId.trim()
+        ? cleanText(body.communityId, 64)
+        : undefined;
+    const nextCommunityName =
+      typeof body.communityName === 'string' && body.communityName.trim()
+        ? cleanText(body.communityName, 64)
+        : undefined;
+
+    const updated = updateUserCommunityPost(postId, {
+      title: nextTitle,
+      body: nextBody,
+      category: nextCategory,
+      communityId: nextCommunityId,
+      communityName: nextCommunityName,
+      externalUrl: nextExternalUrl,
+      image: nextImage,
+      video: nextVideo,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    res.json({ post: updated });
+  };
+
+  app.put('/api/feed/posts/:id', handleEditUserPost);
+
+  app.delete('/api/feed/posts/:id', (req, res) => {
+    const chef = extractBearerChef(req);
+    if (!chef) {
+      res.status(401).json({ error: 'Authentication required to delete posts.' });
+      return;
+    }
+    const postId = cleanText(req.params.id, 80);
+    const existing = getUserCommunityPostById(postId);
+    if (!existing) {
+      res.status(404).json({ error: 'Post not found or cannot be deleted.' });
+      return;
+    }
+    const isAdmin = Boolean(extractAdminSession(req));
+    if (existing.authorId !== chef.id && !isAdmin) {
+      res.status(403).json({ error: 'You can only delete your own posts.' });
+      return;
+    }
+    const ok = deleteUserCommunityPost(postId);
+    if (!ok) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    res.json({ ok: true, id: postId });
+  });
+
   app.patch('/api/feed/posts/:id', (req, res) => {
     const chef = extractBearerChef(req);
     if (!chef) {
@@ -2130,6 +2290,10 @@ export function createApiApp(): express.Express {
     }
     const postId = cleanText(req.params.id, 80);
     const actionType = req.body?.action;
+    if (actionType === 'edit') {
+      handleEditUserPost(req, res);
+      return;
+    }
     let updated: CommunityPost | null = null;
     let commentTextForNotif = '';
 

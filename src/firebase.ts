@@ -872,6 +872,61 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
   }
 }
 
+export async function updateUserPostInFirestore(post: CommunityPost): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const safePostId = post.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safePostId) return;
+  const path = `communityPosts/${safePostId}`;
+  const docRef = doc(db, 'communityPosts', safePostId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) return;
+    const existingData = existingSnap.data() as Record<string, unknown>;
+    const ownerUid = typeof existingData.authorUid === 'string' ? existingData.authorUid : '';
+    if (ownerUid !== user.uid && !isBootstrappedAdminEmail(user.email)) return;
+
+    const safeAvatar = safeAvatarForFirestore(post.authorAvatar, REAL_CHEF_PHOTOS.chefJulian);
+    const safeImage = safePostMediaForFirestore(post.image, '');
+    const safeExternalUrl = safeBlueprintUrl(post.externalUrl, '');
+
+    await updateDoc(docRef, {
+      title: safeMinString(post.title, 1, 180, 'Chef Post'),
+      body: safeMinString(post.body, 1, 3000, 'Shared on Chefsbook'),
+      category: post.category,
+      image: safeImage,
+      authorAvatar: safeAvatar,
+      externalUrl: safeExternalUrl,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserPostFromFirestore(postId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+
+  const safePostId = postId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safePostId) return;
+  const path = `communityPosts/${safePostId}`;
+  const docRef = doc(db, 'communityPosts', safePostId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) return;
+    const existingData = existingSnap.data() as Record<string, unknown>;
+    const ownerUid = typeof existingData.authorUid === 'string' ? existingData.authorUid : '';
+    if (ownerUid !== user.uid && !isBootstrappedAdminEmail(user.email)) return;
+    await deleteDoc(docRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function syncRecoveredPostMediaToFirestore(post: CommunityPost): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;

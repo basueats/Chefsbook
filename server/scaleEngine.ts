@@ -126,6 +126,7 @@ interface PersistedPostInteraction {
 interface PersistedFeedMutations {
   userPosts: CommunityPost[];
   interactions: Record<string, PersistedPostInteraction>;
+  deletedPostIds?: string[];
 }
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -185,7 +186,10 @@ export function resolveFeedMediaFile(filename: string): { filePath: string; cont
   return { filePath: target, contentType };
 }
 
-function mergeSupritamGallerySeed(userPosts: CommunityPost[]): {
+function mergeSupritamGallerySeed(
+  userPosts: CommunityPost[],
+  deletedIds: Set<string> = new Set()
+): {
   posts: CommunityPost[];
   added: number;
 } {
@@ -196,6 +200,9 @@ function mergeSupritamGallerySeed(userPosts: CommunityPost[]): {
   const next = [...userPosts];
   let added = 0;
   for (const seedPost of buildSupritamGalleryPosts()) {
+    if (deletedIds.has(seedPost.id)) {
+      continue;
+    }
     const imgKey = (seedPost.image || '').trim();
     if (existingIds.has(seedPost.id) || (imgKey && existingImages.has(imgKey))) {
       continue;
@@ -211,32 +218,43 @@ function mergeSupritamGallerySeed(userPosts: CommunityPost[]): {
 function loadFeedMutations(): PersistedFeedMutations {
   if (!fs.existsSync(FEED_STORE_FILE)) {
     const seeded = mergeSupritamGallerySeed([]);
-    const initial: PersistedFeedMutations = { userPosts: seeded.posts, interactions: {} };
+    const initial: PersistedFeedMutations = {
+      userPosts: seeded.posts,
+      interactions: {},
+      deletedPostIds: [],
+    };
     safeWriteJsonAtomicSync(FEED_STORE_FILE, initial);
     return initial;
   }
   try {
     const raw = fs.readFileSync(FEED_STORE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedFeedMutations>;
+    const deletedList = Array.isArray(parsed.deletedPostIds)
+      ? parsed.deletedPostIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    const deletedSet = new Set(deletedList);
     let migrated = false;
     const baseUserPosts = Array.isArray(parsed.userPosts)
-      ? parsed.userPosts.map((p) => {
-          const nextImg = persistOversizedBase64ImageToDisk(p.id, p.image);
-          if (nextImg !== p.image) migrated = true;
-          return {
-            ...p,
-            image: nextImg,
-            isUserPost: true,
-            views: typeof p.views === 'number' ? p.views : 1,
-          };
-        })
+      ? parsed.userPosts
+          .filter((p) => p && typeof p.id === 'string' && !deletedSet.has(p.id))
+          .map((p) => {
+            const nextImg = persistOversizedBase64ImageToDisk(p.id, p.image);
+            if (nextImg !== p.image) migrated = true;
+            return {
+              ...p,
+              image: nextImg,
+              isUserPost: true,
+              views: typeof p.views === 'number' ? p.views : 1,
+            };
+          })
       : [];
-    const seeded = mergeSupritamGallerySeed(baseUserPosts);
+    const seeded = mergeSupritamGallerySeed(baseUserPosts, deletedSet);
     if (seeded.added > 0) migrated = true;
     const result: PersistedFeedMutations = {
       userPosts: seeded.posts,
       interactions:
         parsed.interactions && typeof parsed.interactions === 'object' ? parsed.interactions : {},
+      deletedPostIds: Array.from(deletedSet).slice(-1000),
     };
     if (migrated) {
       safeWriteJsonAtomicSync(FEED_STORE_FILE, result);
@@ -244,7 +262,7 @@ function loadFeedMutations(): PersistedFeedMutations {
     return result;
   } catch {
     const seeded = mergeSupritamGallerySeed([]);
-    return { userPosts: seeded.posts, interactions: {} };
+    return { userPosts: seeded.posts, interactions: {}, deletedPostIds: [] };
   }
 }
 
@@ -938,9 +956,85 @@ export function addUserCommunityPost(post: CommunityPost): CommunityPost {
     feedMutations.userPosts.splice(existingIdx, 1);
   }
   feedMutations.userPosts.unshift(stamped);
+  if (Array.isArray(feedMutations.deletedPostIds) && feedMutations.deletedPostIds.includes(stamped.id)) {
+    feedMutations.deletedPostIds = feedMutations.deletedPostIds.filter((id) => id !== stamped.id);
+  }
   invalidateReadCache();
   scheduleFeedPersist(true);
   return applySavedInteractions(stamped);
+}
+
+export function getUserCommunityPostById(postId: string): CommunityPost | undefined {
+  const found = feedMutations.userPosts.find((p) => p.id === postId);
+  return found ? applySavedInteractions({ ...found, isUserPost: true }) : undefined;
+}
+
+export function updateUserCommunityPost(
+  postId: string,
+  patch: {
+    title?: string;
+    body?: string;
+    category?: CommunityPost['category'];
+    communityId?: string;
+    communityName?: string;
+    externalUrl?: string | null;
+    image?: string | null;
+    video?: string | null;
+  }
+): CommunityPost | null {
+  const idx = feedMutations.userPosts.findIndex((p) => p.id === postId);
+  if (idx === -1) return null;
+  const current = feedMutations.userPosts[idx];
+  const nextImage =
+    patch.image === null
+      ? undefined
+      : patch.image !== undefined
+      ? persistOversizedBase64ImageToDisk(postId, patch.image)
+      : current.image;
+  const nextVideo =
+    patch.video === null
+      ? undefined
+      : patch.video !== undefined
+      ? patch.video
+      : current.video;
+  const nextExternalUrl =
+    patch.externalUrl === null
+      ? undefined
+      : patch.externalUrl !== undefined
+      ? patch.externalUrl || undefined
+      : current.externalUrl;
+
+  const updated: CommunityPost = {
+    ...current,
+    title: patch.title !== undefined ? patch.title : current.title,
+    body: patch.body !== undefined ? patch.body : current.body,
+    category: patch.category !== undefined ? patch.category : current.category,
+    communityId: patch.communityId !== undefined ? patch.communityId : current.communityId,
+    communityName: patch.communityName !== undefined ? patch.communityName : current.communityName,
+    externalUrl: nextExternalUrl,
+    image: nextImage,
+    video: nextVideo,
+    isUserPost: true,
+    editedAtMs: Date.now(),
+  };
+
+  feedMutations.userPosts[idx] = updated;
+  invalidateReadCache();
+  scheduleFeedPersist(true);
+  return applySavedInteractions(updated);
+}
+
+export function deleteUserCommunityPost(postId: string): boolean {
+  const idx = feedMutations.userPosts.findIndex((p) => p.id === postId);
+  if (idx === -1) return false;
+  feedMutations.userPosts.splice(idx, 1);
+  delete feedMutations.interactions[postId];
+  const nextDeleted = new Set(feedMutations.deletedPostIds || []);
+  nextDeleted.add(postId);
+  feedMutations.deletedPostIds = Array.from(nextDeleted).slice(-1000);
+  invalidateReadCache();
+  scheduleFeedPersist(true);
+  return true;
 }
 
 function findAnyPostIncludingReels(postId: string): CommunityPost | undefined {

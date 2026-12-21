@@ -192,6 +192,7 @@ export interface CommunityPost {
   verifiedAuthor?: boolean;
   timestamp: string;
   createdAtMs?: number;
+  editedAtMs?: number;
   likes: number;
   views?: number;
   shares?: number;

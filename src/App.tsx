@@ -39,6 +39,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
   deleteStoryFromFirestore,
+  deleteUserPostFromFirestore,
   ensureChefE2EEIdentityInFirestore,
   fetchAllChefsForAdminFromFirestore,
   fetchFollowedChefIdsFromFirestore,
@@ -59,6 +60,7 @@ import {
   syncRecoveredPostMediaToFirestore,
   updateChefPresenceInFirestore,
   updateStoryEngagementInFirestore,
+  updateUserPostInFirestore,
   WEBSITE_PRESENCE_TTL_MS,
 } from './firebase';
 import { AdminRegistryView } from './components/AdminRegistryView';
@@ -3128,6 +3130,164 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleUpdatePost = async (
+    postId: string,
+    updates: {
+      title: string;
+      body: string;
+      category: CommunityPost['category'];
+      communityId?: string;
+      communityName?: string;
+      externalUrl?: string | null;
+      image?: string | null;
+      video?: string | null;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const prevUserPosts = userPostsRef.current;
+    const prevFeedPosts = communityFeedPostsRef.current;
+    const existing =
+      prevUserPosts.find((p) => p.id === postId) ||
+      prevFeedPosts.find((p) => p.id === postId);
+    if (!existing) {
+      return { ok: false, error: 'Post not found.' };
+    }
+
+    const optimistic: CommunityPost = {
+      ...existing,
+      title: updates.title,
+      body: updates.body,
+      category: updates.category,
+      communityId: updates.communityId ?? existing.communityId,
+      communityName: updates.communityName ?? existing.communityName,
+      externalUrl:
+        updates.externalUrl === null
+          ? undefined
+          : updates.externalUrl !== undefined
+          ? updates.externalUrl || undefined
+          : existing.externalUrl,
+      image:
+        updates.image === null
+          ? undefined
+          : updates.image !== undefined
+          ? updates.image || undefined
+          : existing.image,
+      video:
+        updates.video === null
+          ? undefined
+          : updates.video !== undefined
+          ? updates.video || undefined
+          : existing.video,
+      editedAtMs: Date.now(),
+    };
+
+    const applyUpdate = (list: CommunityPost[]) =>
+      list.map((p) => (p.id === postId ? optimistic : p));
+    setUserPosts(applyUpdate);
+    setCommunityFeedPosts(applyUpdate);
+    setSelectedChefProfilePosts(applyUpdate);
+
+    let syncedPost = optimistic;
+    const activeToken = authTokenRef.current || authToken;
+    if (activeToken) {
+      try {
+        const res = await fetch(`/api/feed/posts/${encodeURIComponent(postId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify({
+            action: 'edit',
+            ...updates,
+          }),
+        });
+        const rawText = await res.text();
+        let data: { post?: CommunityPost; error?: string } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as { post?: CommunityPost; error?: string }) : {};
+        } catch {
+          data = {};
+        }
+        if (res.ok && data.post) {
+          syncedPost = { ...optimistic, ...data.post, isUserPost: true };
+          const applyServer = (list: CommunityPost[]) =>
+            list.map((p) => (p.id === postId ? syncedPost : p));
+          setUserPosts(applyServer);
+          setCommunityFeedPosts(applyServer);
+          setSelectedChefProfilePosts(applyServer);
+        } else if (res.status >= 400 && res.status < 500) {
+          setUserPosts(prevUserPosts);
+          setCommunityFeedPosts(prevFeedPosts);
+          return {
+            ok: false,
+            error:
+              res.status === 413
+                ? 'Post media is too large. Please choose a smaller photo or shorter video.'
+                : data.error || 'Could not update this post.',
+          };
+        }
+      } catch {
+        // Keep optimistic state if network temporarily drops
+      }
+    }
+
+    void updateUserPostInFirestore(syncedPost).catch(() => {});
+    return { ok: true };
+  };
+
+  const handleDeletePost = async (
+    postId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const prevUserPosts = userPostsRef.current;
+    const prevFeedPosts = communityFeedPostsRef.current;
+    const existedInUser = prevUserPosts.some((p) => p.id === postId);
+    const existedInFeed = prevFeedPosts.some((p) => p.id === postId);
+
+    setUserPosts((prev) => prev.filter((p) => p.id !== postId));
+    setCommunityFeedPosts((prev) => prev.filter((p) => p.id !== postId));
+    setSelectedChefProfilePosts((prev) => prev.filter((p) => p.id !== postId));
+    if (existedInUser || existedInFeed) {
+      setFeedTotalAll((prev) => Math.max(0, prev - 1));
+      setFeedTotalFiltered((prev) => Math.max(0, prev - 1));
+    }
+
+    const activeToken = authTokenRef.current || authToken;
+    if (activeToken) {
+      try {
+        const res = await fetch(`/api/feed/posts/${encodeURIComponent(postId)}`, {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${activeToken}`,
+          },
+        });
+        const rawText = await res.text();
+        let data: { ok?: boolean; error?: string } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as { ok?: boolean; error?: string }) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok && res.status !== 404 && res.status >= 400 && res.status < 500) {
+          setUserPosts(prevUserPosts);
+          setCommunityFeedPosts(prevFeedPosts);
+          if (existedInUser || existedInFeed) {
+            setFeedTotalAll((prev) => prev + 1);
+            setFeedTotalFiltered((prev) => prev + 1);
+          }
+          return {
+            ok: false,
+            error: data.error || 'Could not delete this post.',
+          };
+        }
+      } catch {
+        // Keep optimistic deletion on network blip
+      }
+    }
+
+    void deleteUserPostFromFirestore(postId).catch(() => {});
+    return { ok: true };
+  };
+
   const handleCreateStory = async (
     story: ChefStory
   ): Promise<{ ok: boolean; error?: string }> => {
@@ -3836,6 +3996,9 @@ export default function App() {
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}
             onCreatePost={handleCreatePost}
+            onUpdatePost={handleUpdatePost}
+            onDeletePost={handleDeletePost}
+            canAdminModerate={isBootstrappedAdminEmail(currentChef.email) || Boolean(adminToken)}
             onCreateStory={handleCreateStory}
             onUploadVideo={uploadChefClipVideo}
             onDeleteStory={handleDeleteStory}
