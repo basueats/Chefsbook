@@ -327,6 +327,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: DeletedChefTombstone (zero PII; blocks deleted-user cloud sync resurrection)
+    function isValidDeletedChef(data) {
+      return data.keys().hasAll(['id', 'isDeleted', 'deletedAt']) &&
+        data.keys().hasOnly(['id', 'firebaseUid', 'isDeleted', 'deletedAt']) &&
+        isValidId(data.id) &&
+        (!('firebaseUid' in data) || isValidId(data.firebaseUid)) &&
+        data.isDeleted is bool && data.isDeleted == true &&
+        data.deletedAt is timestamp;
+    }
+
     // Collection 1: Public Chef Profiles (zero PII; real chefs directory + E2EE public key)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
@@ -605,6 +615,28 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if false;
       allow create, update, delete: if false;
+    }
+
+    // Collection 11: Permanently Deleted Chef Tombstones (admin-managed, zero PII)
+    match /deletedChefs/{chefId} {
+      allow get: if isSignedIn() && isValidId(chefId);
+      allow list: if isSignedIn() && resource.data.isDeleted == true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(chefId) &&
+        isAdmin() &&
+        isValidDeletedChef(incoming()) &&
+        incoming().id == chefId &&
+        incoming().deletedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(chefId) &&
+        isAdmin() &&
+        isValidDeletedChef(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().deletedAt == request.time;
+
+      allow delete: if isVerifiedUser() && isValidId(chefId) && isAdmin();
     }
   }
 }

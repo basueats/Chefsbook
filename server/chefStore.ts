@@ -25,6 +25,7 @@ const __dirname = path.dirname(__filename);
 
 const DB_FILE = resolveDataFilePath('chefs-db.json');
 const FOLLOWS_FILE = resolveDataFilePath('chef-follows.json');
+const DELETED_CHEFS_FILE = resolveDataFilePath('deleted-chefs.json');
 
 const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '..', 'firebase-applet-config.json');
 let FIREBASE_PROJECT_ID = '';
@@ -164,8 +165,13 @@ const followStore: PersistedFollowStore = loadFollowStore();
 let followFlushTimer: NodeJS.Timeout | null = null;
 let followFlushQueued = false;
 
-function persistFollowStore() {
-  if (IS_SERVERLESS) {
+function persistFollowStore(immediate = false) {
+  if (immediate || IS_SERVERLESS) {
+    followFlushQueued = false;
+    if (followFlushTimer) {
+      clearTimeout(followFlushTimer);
+      followFlushTimer = null;
+    }
     safeWriteJsonAtomicSync(FOLLOWS_FILE, followStore);
     return;
   }
@@ -179,6 +185,32 @@ function persistFollowStore() {
       console.error('[ChefStore] Follow store flush failed:', err);
     });
   }, 150);
+}
+
+function cleanupFollowStoreForDeletedChefs(deletedIds: Set<string>) {
+  if (deletedIds.size === 0) return;
+  let changed = false;
+  for (const id of deletedIds) {
+    if (Object.prototype.hasOwnProperty.call(followStore.followingByChef, id)) {
+      delete followStore.followingByChef[id];
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(followStore.followerBoostByChef, id)) {
+      delete followStore.followerBoostByChef[id];
+      changed = true;
+    }
+  }
+  for (const [followerId, list] of Object.entries(followStore.followingByChef)) {
+    if (!Array.isArray(list)) continue;
+    const filtered = list.filter((targetId) => !deletedIds.has(targetId));
+    if (filtered.length !== list.length) {
+      followStore.followingByChef[followerId] = filtered;
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistFollowStore(true);
+  }
 }
 
 function isMissingLocalChefAvatar(raw?: string | null): boolean {
@@ -639,6 +671,135 @@ function sanitizeLoadedChefs(list: Chef[]): { cleaned: Chef[]; changed: boolean 
   return { cleaned, changed };
 }
 
+const AUTHORIZED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
+
+function isProtectedAdminEmail(email: unknown): boolean {
+  return AUTHORIZED_ADMIN_EMAILS.has(normalizeEmail(email));
+}
+
+interface PersistedDeletedChefs {
+  ids: string[];
+  firebaseUids: string[];
+  emails: string[];
+  updatedAt: string;
+}
+
+const deletedChefIdSet = new Set<string>();
+const deletedFirebaseUidSet = new Set<string>();
+const deletedEmailSet = new Set<string>();
+
+function loadDeletedChefsTombstones() {
+  if (!fs.existsSync(DELETED_CHEFS_FILE)) return;
+  try {
+    const raw = fs.readFileSync(DELETED_CHEFS_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedDeletedChefs>;
+    if (Array.isArray(parsed.ids)) {
+      for (const id of parsed.ids) {
+        const clean = typeof id === 'string' ? id.trim() : '';
+        if (clean) deletedChefIdSet.add(clean);
+      }
+    }
+    if (Array.isArray(parsed.firebaseUids)) {
+      for (const uid of parsed.firebaseUids) {
+        const clean = typeof uid === 'string' ? uid.trim() : '';
+        if (clean) deletedFirebaseUidSet.add(clean);
+      }
+    }
+    if (Array.isArray(parsed.emails)) {
+      for (const em of parsed.emails) {
+        const clean = normalizeEmail(em);
+        if (clean && !isProtectedAdminEmail(clean)) {
+          deletedEmailSet.add(clean);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupted tombstone file
+  }
+}
+loadDeletedChefsTombstones();
+
+function persistDeletedChefsTombstonesSync() {
+  const payload: PersistedDeletedChefs = {
+    ids: Array.from(deletedChefIdSet).slice(-10_000),
+    firebaseUids: Array.from(deletedFirebaseUidSet).slice(-10_000),
+    emails: Array.from(deletedEmailSet).slice(-10_000),
+    updatedAt: new Date().toISOString(),
+  };
+  safeWriteJsonAtomicSync(DELETED_CHEFS_FILE, payload);
+}
+
+function recordDeletedChefTombstones(
+  entries: Array<{ id?: string; firebaseUid?: string; email?: string }>
+): boolean {
+  let changed = false;
+  for (const entry of entries) {
+    const cleanEmail = normalizeEmail(entry.email);
+    if (cleanEmail && isProtectedAdminEmail(cleanEmail)) {
+      continue;
+    }
+    const cleanId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const cleanUid = typeof entry.firebaseUid === 'string' ? entry.firebaseUid.trim() : '';
+    if (cleanId && !deletedChefIdSet.has(cleanId)) {
+      deletedChefIdSet.add(cleanId);
+      changed = true;
+    }
+    if (cleanUid && !deletedFirebaseUidSet.has(cleanUid)) {
+      deletedFirebaseUidSet.add(cleanUid);
+      changed = true;
+    }
+    if (cleanEmail && !deletedEmailSet.has(cleanEmail)) {
+      deletedEmailSet.add(cleanEmail);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistDeletedChefsTombstonesSync();
+  }
+  return changed;
+}
+
+function clearDeletedEmailTombstoneOnFreshRegistration(email: string, chefId?: string) {
+  const cleanEmail = normalizeEmail(email);
+  let changed = false;
+  if (cleanEmail && deletedEmailSet.delete(cleanEmail)) {
+    changed = true;
+  }
+  if (chefId && deletedChefIdSet.delete(chefId.trim())) {
+    changed = true;
+  }
+  if (changed) {
+    persistDeletedChefsTombstonesSync();
+  }
+}
+
+export function isChefDeletedTombstone(
+  chefId?: string | null,
+  email?: string | null,
+  firebaseUid?: string | null
+): boolean {
+  const cleanEmail = normalizeEmail(email);
+  if (cleanEmail && isProtectedAdminEmail(cleanEmail)) {
+    return false;
+  }
+  const cleanId = typeof chefId === 'string' ? chefId.trim() : '';
+  if (cleanId && deletedChefIdSet.has(cleanId)) {
+    return true;
+  }
+  const cleanUid = typeof firebaseUid === 'string' ? firebaseUid.trim() : '';
+  if (cleanUid && deletedFirebaseUidSet.has(cleanUid)) {
+    return true;
+  }
+  if (cleanEmail && deletedEmailSet.has(cleanEmail)) {
+    return true;
+  }
+  return false;
+}
+
+export function getDeletedChefIds(): Set<string> {
+  return new Set(deletedChefIdSet);
+}
+
 function ensureDbInitialized(): Chef[] {
   if (!fs.existsSync(DB_FILE)) {
     safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
@@ -649,10 +810,13 @@ function ensureDbInitialized(): Chef[] {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       const { cleaned, changed } = sanitizeLoadedChefs(parsed as Chef[]);
-      if (changed) {
-        safeWriteJsonAtomicSync(DB_FILE, cleaned);
+      const withoutDeleted = cleaned.filter(
+        (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
+      );
+      if (changed || withoutDeleted.length !== cleaned.length) {
+        safeWriteJsonAtomicSync(DB_FILE, withoutDeleted);
       }
-      return cleaned;
+      return withoutDeleted;
     }
   } catch {
     // Fallback to empty real-only DB if file was corrupted
@@ -686,11 +850,16 @@ async function flushDbNow() {
   await safeWriteJsonAtomicAsync(DB_FILE, chefsDb);
 }
 
-function saveDb(nextChefs: Chef[]) {
+function saveDb(nextChefs: Chef[], opts?: { immediate?: boolean }) {
   chefsDb = nextChefs;
   rebuildChefIndexes();
   invalidateReadCache();
-  if (IS_SERVERLESS) {
+  if (opts?.immediate || IS_SERVERLESS) {
+    dbFlushQueued = false;
+    if (dbFlushTimer) {
+      clearTimeout(dbFlushTimer);
+      dbFlushTimer = null;
+    }
     safeWriteJsonAtomicSync(DB_FILE, chefsDb);
     return;
   }
@@ -704,12 +873,6 @@ function saveDb(nextChefs: Chef[]) {
       console.error('[ChefStore] Async DB flush failed:', err);
     });
   }, 150);
-}
-
-const AUTHORIZED_ADMIN_EMAILS = new Set(['supritamone@gmail.com']);
-
-function isProtectedAdminEmail(email: unknown): boolean {
-  return AUTHORIZED_ADMIN_EMAILS.has(normalizeEmail(email));
 }
 
 function isHiddenOrBlockedChefRecord(c: Chef): boolean {
@@ -945,6 +1108,10 @@ export function mergeCloudChefIntoDb(
   const allowPrivateFields = Boolean(options?.allowPrivateFields);
   const allowOverwriteComplete = Boolean(options?.allowOverwriteComplete);
   const normalizedEmail = allowPrivateFields ? normalizeEmail(incoming.email) : '';
+  const incomingUid = typeof incoming.firebaseUid === 'string' ? incoming.firebaseUid.trim() : '';
+  if (isChefDeletedTombstone(cleanId, normalizedEmail, incomingUid)) {
+    return null;
+  }
   const cleanNameLower = cleanName.toLowerCase();
   const cleanWorkplaceLower =
     typeof incoming.currentWorkplace === 'string' ? incoming.currentWorkplace.trim().toLowerCase() : '';
@@ -1114,6 +1281,7 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
   const incomingById = new Map<string, Chef>();
   for (const raw of incomingChefs) {
     if (!raw || !raw.id || !raw.name) continue;
+    if (isChefDeletedTombstone(raw.id, raw.email, raw.firebaseUid)) continue;
     incomingById.set(raw.id, raw);
     if (
       typeof raw.followersCount === 'number' &&
@@ -1390,29 +1558,75 @@ export function adminUpdateChefInDb(
   return { ok: true, chef: enrichChefWithFollows(updatedChef) };
 }
 
+export interface DeletedChefTargetMeta {
+  id: string;
+  firebaseUid?: string;
+  email?: string;
+}
+
 export function adminDeleteChefInDb(
-  chefId: string
-): { ok: true; deletedId: string } | { ok: false; status: number; error: string } {
+  chefId: string,
+  hints?: { firebaseUid?: string; email?: string }
+):
+  | { ok: true; deletedId: string; deletedTarget: DeletedChefTargetMeta }
+  | { ok: false; status: number; error: string } {
   const cleanId = chefId.trim();
-  const target = chefsById.get(cleanId);
-  if (!target) {
-    return { ok: false, status: 404, error: 'Chef account not found.' };
+  if (!cleanId) {
+    return { ok: false, status: 400, error: 'Invalid chef ID.' };
   }
-  if (isProtectedAdminEmail(target.email)) {
+  const target = chefsById.get(cleanId);
+  const candidateEmail = target?.email || (typeof hints?.email === 'string' ? hints.email.trim() : '');
+  const candidateUid =
+    target?.firebaseUid || (typeof hints?.firebaseUid === 'string' ? hints.firebaseUid.trim() : '');
+
+  if (isProtectedAdminEmail(candidateEmail)) {
     return {
       ok: false,
       status: 403,
       error: 'Administrator accounts cannot be deleted.',
     };
   }
-  markChefPresenceOnline(target, false);
-  saveDb(chefsDb.filter((c) => c.id !== cleanId));
-  return { ok: true, deletedId: cleanId };
+
+  recordDeletedChefTombstones([
+    {
+      id: cleanId,
+      firebaseUid: candidateUid || undefined,
+      email: candidateEmail || undefined,
+    },
+  ]);
+
+  if (target) {
+    markChefPresenceOnline(target, false);
+  } else {
+    markChefPresenceOnline({ id: cleanId }, false);
+  }
+
+  cleanupFollowStoreForDeletedChefs(new Set([cleanId]));
+  const nextDb = chefsDb.filter((c) => c.id !== cleanId);
+  if (nextDb.length !== chefsDb.length) {
+    saveDb(nextDb, { immediate: true });
+  } else {
+    invalidateReadCache();
+  }
+
+  return {
+    ok: true,
+    deletedId: cleanId,
+    deletedTarget: {
+      id: cleanId,
+      firebaseUid: candidateUid || undefined,
+      email: candidateEmail || undefined,
+    },
+  };
 }
 
-export function adminBulkDeleteChefsInDb(chefIds: string[]): {
+export function adminBulkDeleteChefsInDb(
+  chefIds: string[],
+  hintsById?: Record<string, { firebaseUid?: string; email?: string }>
+): {
   ok: true;
   deletedIds: string[];
+  deletedTargets: DeletedChefTargetMeta[];
   skippedProtectedIds: string[];
   notFoundIds: string[];
   deletedCount: number;
@@ -1426,35 +1640,90 @@ export function adminBulkDeleteChefsInDb(chefIds: string[]): {
   ).slice(0, 500);
 
   const deletedSet = new Set<string>();
+  const deletedTargets: DeletedChefTargetMeta[] = [];
   const skippedProtectedIds: string[] = [];
   const notFoundIds: string[] = [];
 
   for (const id of uniqueIds) {
     const target = chefsById.get(id);
-    if (!target) {
-      notFoundIds.push(id);
-      continue;
-    }
-    if (isProtectedAdminEmail(target.email)) {
+    const hint = hintsById?.[id];
+    const candidateEmail =
+      target?.email || (typeof hint?.email === 'string' ? hint.email.trim() : '');
+    const candidateUid =
+      target?.firebaseUid || (typeof hint?.firebaseUid === 'string' ? hint.firebaseUid.trim() : '');
+
+    if (isProtectedAdminEmail(candidateEmail)) {
       skippedProtectedIds.push(id);
       continue;
     }
-    markChefPresenceOnline(target, false);
+
+    if (target) {
+      markChefPresenceOnline(target, false);
+    } else {
+      markChefPresenceOnline({ id }, false);
+      notFoundIds.push(id);
+    }
+
     deletedSet.add(id);
+    deletedTargets.push({
+      id,
+      firebaseUid: candidateUid || undefined,
+      email: candidateEmail || undefined,
+    });
   }
 
-  if (deletedSet.size > 0) {
-    saveDb(chefsDb.filter((c) => !deletedSet.has(c.id)));
+  if (deletedTargets.length > 0) {
+    recordDeletedChefTombstones(deletedTargets);
+    cleanupFollowStoreForDeletedChefs(deletedSet);
+    const nextDb = chefsDb.filter((c) => !deletedSet.has(c.id));
+    if (nextDb.length !== chefsDb.length) {
+      saveDb(nextDb, { immediate: true });
+    } else {
+      invalidateReadCache();
+    }
   }
 
   const deletedIds = Array.from(deletedSet);
   return {
     ok: true,
     deletedIds,
+    deletedTargets,
     skippedProtectedIds,
     notFoundIds,
     deletedCount: deletedIds.length,
   };
+}
+
+export function syncDeletedChefTombstonesFromCloud(
+  items: Array<{ id?: string; firebaseUid?: string; email?: string }>
+): number {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const normalized: Array<{ id?: string; firebaseUid?: string; email?: string }> = [];
+  for (const raw of items.slice(0, 1000)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const firebaseUid = typeof raw.firebaseUid === 'string' ? raw.firebaseUid.trim() : '';
+    const email = normalizeEmail(raw.email);
+    if (email && isProtectedAdminEmail(email)) continue;
+    if (id || firebaseUid || email) {
+      normalized.push({ id: id || undefined, firebaseUid: firebaseUid || undefined, email: email || undefined });
+    }
+  }
+  if (normalized.length === 0) return 0;
+  recordDeletedChefTombstones(normalized);
+  const removedIds = new Set<string>();
+  const nextDb = chefsDb.filter((c) => {
+    if (isChefDeletedTombstone(c.id, c.email, c.firebaseUid)) {
+      removedIds.add(c.id);
+      return false;
+    }
+    return true;
+  });
+  if (removedIds.size > 0) {
+    cleanupFollowStoreForDeletedChefs(removedIds);
+    saveDb(nextDb, { immediate: true });
+  }
+  return removedIds.size;
 }
 
 export function isValidE2EEPublicKeyJwk(raw: unknown): raw is string {
@@ -2414,6 +2683,9 @@ export function verifySessionTokenWithMeta(
       remembered?: boolean;
     };
     if (!parsed.chefId || !parsed.exp || Date.now() > parsed.exp) return null;
+    if (isChefDeletedTombstone(parsed.chefId, parsed.email)) {
+      return null;
+    }
     const found = findChefById(parsed.chefId) || (parsed.email ? findChefByEmail(parsed.email) : undefined);
     if (found) {
       if (isChefBlocked(found.id, found.email)) {
@@ -2604,7 +2876,8 @@ export function verifyEmailOtpAndAuthenticate(params: {
       bio: record.registrationData.bio,
       languages: ['English'],
     };
-    saveDb([newChef, ...chefsDb]);
+    clearDeletedEmailTombstoneOnFreshRegistration(record.registrationData.email, newChefId);
+    saveDb([newChef, ...chefsDb], { immediate: true });
     const enrichedNew = enrichChefWithFollows(newChef);
     const session = createSessionToken(enrichedNew, rememberFor30Days);
     return {
@@ -3127,6 +3400,9 @@ export function updateChefProfileInDb(params: {
   | { ok: true; chef: Chef; token: string; exp: number; remembered: boolean }
   | { ok: false; status: number; error: string } {
   const lockedEmail = normalizeEmail(params.chef.email);
+  if (isChefDeletedTombstone(params.chef.id, lockedEmail, params.chef.firebaseUid)) {
+    return { ok: false, status: 401, error: 'This account has been deleted by the administrator.' };
+  }
   const existing = findChefById(params.chef.id) || (lockedEmail ? findChefByEmail(lockedEmail) : undefined);
   const current = existing || params.chef;
 

@@ -16,6 +16,14 @@ export function registerHiddenStoryChefIdsProvider(fn: () => Set<string>) {
   hiddenStoryChefIdsProvider = fn;
 }
 
+let deletedStoryChefIdsProvider: (() => Set<string>) | null = null;
+export function registerDeletedStoryChefIdsProvider(fn: () => Set<string>) {
+  deletedStoryChefIdsProvider = fn;
+}
+function getDeletedStoryChefsSet(): Set<string> {
+  return deletedStoryChefIdsProvider ? deletedStoryChefIdsProvider() : new Set<string>();
+}
+
 interface StoredChefStory extends ChefStory {
   likes: number;
   likedByIds: string[];
@@ -265,8 +273,9 @@ export function getActiveChefStories(nowMs = Date.now(), viewerChefId?: string):
     scheduleStoriesPersist(false);
   }
   const hiddenIds = hiddenStoryChefIdsProvider ? hiddenStoryChefIdsProvider() : new Set<string>();
+  const deletedIds = getDeletedStoryChefsSet();
   return sortStoriesForDisplay(storiesDb)
-    .filter((s) => !hiddenIds.has(s.chefId) || s.chefId === viewerChefId)
+    .filter((s) => !deletedIds.has(s.chefId) && (!hiddenIds.has(s.chefId) || s.chefId === viewerChefId))
     .map((s) => toClientStory(s, nowMs, viewerChefId));
 }
 
@@ -281,7 +290,8 @@ export function queryAllStoriesForAdmin(opts?: { q?: string }): {
     scheduleStoriesPersist(false);
   }
   const q = (opts?.q || '').trim().toLowerCase();
-  const sorted = sortStoriesForDisplay(storiesDb);
+  const deletedIds = getDeletedStoryChefsSet();
+  const sorted = sortStoriesForDisplay(storiesDb).filter((s) => !deletedIds.has(s.chefId));
   const filtered = q
     ? sorted.filter(
         (s) =>
@@ -554,15 +564,29 @@ export function deleteChefStoryInDb(
   return { ok: true };
 }
 
+export function deleteStoriesByChefIdsInDb(chefIds: string[]): number {
+  const targetSet = new Set(chefIds.map((id) => id.trim()).filter(Boolean));
+  if (targetSet.size === 0) return 0;
+  const before = storiesDb.length;
+  storiesDb = storiesDb.filter((s) => !targetSet.has(s.chefId));
+  const removedCount = before - storiesDb.length;
+  invalidateReadCache();
+  if (removedCount > 0) {
+    scheduleStoriesPersist(true);
+  }
+  return removedCount;
+}
+
 export function mergeCloudStoriesIntoDb(
   incoming: ChefStory[],
   viewerChefId?: string
 ): ChefStory[] {
   const nowMs = Date.now();
   pruneExpiredStoriesNow(nowMs);
+  const deletedIds = getDeletedStoryChefsSet();
   let changed = false;
   for (const item of incoming.slice(0, 200)) {
-    if (!isActiveStory(item, nowMs)) continue;
+    if (!isActiveStory(item, nowMs) || deletedIds.has(item.chefId)) continue;
     const idx = storiesDb.findIndex((s) => s.id === item.id);
     if (idx === -1) {
       const nextImg = persistOversizedBase64ImageToDisk(`story-${item.id}`, item.mediaImage);
@@ -636,8 +660,9 @@ export function syncExternalStoriesIntoDb(
     .sort((a, b) => Number(b?.createdAtMs || 0) - Number(a?.createdAtMs || 0))
     .slice(0, 160);
 
+  const deletedIds = getDeletedStoryChefsSet();
   for (const item of newestFirst) {
-    if (!item?.id || !item?.chef?.id || !item?.title?.trim()) continue;
+    if (!item?.id || !item?.chef?.id || deletedIds.has(item.chef.id) || !item?.title?.trim()) continue;
     const createdAtMs = Number(item.createdAtMs);
     if (
       !Number.isFinite(createdAtMs) ||

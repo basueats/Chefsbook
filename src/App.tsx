@@ -43,6 +43,7 @@ import {
   deleteUserPostFromFirestore,
   ensureChefE2EEIdentityInFirestore,
   fetchAllChefsForAdminFromFirestore,
+  fetchDeletedChefsFromFirestore,
   fetchFollowedChefIdsFromFirestore,
   fetchPeerE2EEPublicKeyFromFirestore,
   fetchRealChefsFromFirestore,
@@ -1116,6 +1117,7 @@ export default function App() {
         });
         const res = await fetch(`/api/admin/chefs?${qs.toString()}`, {
           headers: { Authorization: `Bearer ${activeToken}` },
+          cache: 'no-store',
         });
         if (res.ok) {
           const data = (await res.json()) as ChefsPageResponse;
@@ -2302,17 +2304,27 @@ export default function App() {
       try {
         const fbUser = auth.currentUser;
         const isAdminCloudUser = Boolean(fbUser?.emailVerified && isBootstrappedAdminEmail(fbUser.email));
-        const cloudChefs = isAdminCloudUser
-          ? await fetchAllChefsForAdminFromFirestore()
-          : await fetchRealChefsFromFirestore();
+        const [cloudChefs, deletedInfo] = await Promise.all([
+          isAdminCloudUser
+            ? fetchAllChefsForAdminFromFirestore()
+            : fetchRealChefsFromFirestore(),
+          fetchDeletedChefsFromFirestore(),
+        ]);
 
-        if (!cancelled && cloudChefs.length > 0) {
+        if (!cancelled && (cloudChefs.length > 0 || deletedInfo.ids.size > 0)) {
           const isCustomPortrait = (src?: string) =>
             Boolean(src && (src.startsWith('data:image/') || src.startsWith('/api/feed/media/')));
 
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
-            for (const c of prev) byKey.set(c.id, c);
+            for (const c of prev) {
+              const isDeletedLocally =
+                deletedInfo.ids.has(c.id) ||
+                Boolean(c.firebaseUid && deletedInfo.firebaseUids.has(c.firebaseUid));
+              if (!isDeletedLocally) {
+                byKey.set(c.id, c);
+              }
+            }
             for (const c of cloudChefs) {
               const existing = byKey.get(c.id);
               if (!existing) {
@@ -2374,7 +2386,10 @@ export default function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${effectiveAdminToken || authToken}`,
             },
-            body: JSON.stringify({ chefs: cloudChefs }),
+            body: JSON.stringify({
+              chefs: cloudChefs,
+              deletedChefs: deletedInfo.entries,
+            }),
           }).catch(() => null);
 
           if (!cancelled && syncRes?.ok && effectiveAdminToken) {
@@ -2893,35 +2908,88 @@ export default function App() {
     void fetchSharedStories();
   };
 
-  const handleAdminChefDeleted = (deletedChefId: string) => {
+  const handleAdminChefDeleted = async (
+    deletedChefId: string,
+    targetMeta?: {
+      id: string;
+      firebaseUid?: string;
+      email?: string;
+      registeredCount?: number;
+      totalEmailVerified?: number;
+    }
+  ) => {
     const matched =
       adminChefs.find((c) => c.id === deletedChefId) || chefs.find((c) => c.id === deletedChefId);
-    if (matched) {
-      void adminDeleteChefsFromFirestore([matched]);
-    }
+    const firestoreTarget = {
+      id: deletedChefId,
+      firebaseUid: targetMeta?.firebaseUid ?? matched?.firebaseUid,
+      email: targetMeta?.email ?? matched?.email,
+    };
     setAdminChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
     setChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
-    setAdminRegisteredCount((c) => Math.max(0, c - 1));
+    if (typeof targetMeta?.registeredCount === 'number') {
+      setAdminRegisteredCount(targetMeta.registeredCount);
+    } else {
+      setAdminRegisteredCount((c) => Math.max(0, c - 1));
+    }
+    if (typeof targetMeta?.totalEmailVerified === 'number') {
+      setAdminEmailVerifiedCount(targetMeta.totalEmailVerified);
+    }
     setAdminTotalCount((c) => Math.max(0, c - 1));
     setUserPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
     setCommunityFeedPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
     setRawStories((prev) => prev.filter((s) => s.chefId !== deletedChefId));
+    if (selectedChefId === deletedChefId) {
+      setSelectedChefId(null);
+      setSelectedChefDetail(null);
+    }
+    await adminDeleteChefsFromFirestore([firestoreTarget]).catch(() => 0);
   };
 
-  const handleAdminChefsBulkDeleted = (deletedChefIds: string[]) => {
+  const handleAdminChefsBulkDeleted = async (
+    deletedChefIds: string[],
+    targetsMeta?: Array<{ id: string; firebaseUid?: string; email?: string }>,
+    serverCounts?: { registeredCount?: number; totalEmailVerified?: number }
+  ) => {
     if (deletedChefIds.length === 0) return;
     const deletedSet = new Set(deletedChefIds);
-    const matchedTargets = [...adminChefs, ...chefs].filter((c) => deletedSet.has(c.id));
-    if (matchedTargets.length > 0) {
-      void adminDeleteChefsFromFirestore(matchedTargets);
+    const byId = new Map<string, { id: string; firebaseUid?: string; email?: string }>();
+    for (const c of [...adminChefs, ...chefs]) {
+      if (deletedSet.has(c.id)) {
+        byId.set(c.id, { id: c.id, firebaseUid: c.firebaseUid, email: c.email });
+      }
+    }
+    for (const t of targetsMeta || []) {
+      if (!t.id) continue;
+      const prev = byId.get(t.id);
+      byId.set(t.id, {
+        id: t.id,
+        firebaseUid: t.firebaseUid ?? prev?.firebaseUid,
+        email: t.email ?? prev?.email,
+      });
+    }
+    for (const id of deletedChefIds) {
+      if (!byId.has(id)) byId.set(id, { id });
     }
     setAdminChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
     setChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
-    setAdminRegisteredCount((c) => Math.max(0, c - deletedChefIds.length));
+    if (typeof serverCounts?.registeredCount === 'number') {
+      setAdminRegisteredCount(serverCounts.registeredCount);
+    } else {
+      setAdminRegisteredCount((c) => Math.max(0, c - deletedChefIds.length));
+    }
+    if (typeof serverCounts?.totalEmailVerified === 'number') {
+      setAdminEmailVerifiedCount(serverCounts.totalEmailVerified);
+    }
     setAdminTotalCount((c) => Math.max(0, c - deletedChefIds.length));
     setUserPosts((prev) => prev.filter((p) => !deletedSet.has(p.authorId)));
     setCommunityFeedPosts((prev) => prev.filter((p) => !deletedSet.has(p.authorId)));
     setRawStories((prev) => prev.filter((s) => !deletedSet.has(s.chefId)));
+    if (selectedChefId && deletedSet.has(selectedChefId)) {
+      setSelectedChefId(null);
+      setSelectedChefDetail(null);
+    }
+    await adminDeleteChefsFromFirestore(Array.from(byId.values())).catch(() => 0);
   };
 
   // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger

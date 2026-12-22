@@ -23,6 +23,7 @@ import {
   getAllChefsAdmin,
   getAllRegisteredChefIds,
   getChefPresenceSnapshot,
+  getDeletedChefIds,
   getFollowCountsForChefId,
   getFollowerIdsForChef,
   getFollowingIdsForChef,
@@ -45,6 +46,7 @@ import {
   resolveChefVideoFile,
   saveChefE2EEPublicKeyInDb,
   saveUploadedChefVideo,
+  syncDeletedChefTombstonesFromCloud,
   toggleChefVerifiedInDb,
   toggleFollowChefInDb,
   updateChefProfileInDb,
@@ -111,6 +113,7 @@ import {
   adminBoostPost,
   chefsbookLoadRouterMiddleware,
   DEFAULT_COMMUNITIES,
+  deletePostsByAuthorIdsInDb,
   deleteUserCommunityPost,
   getScaleTopologyReport,
   getUserCommunityPostById,
@@ -119,6 +122,7 @@ import {
   queryAllPostsForAdmin,
   queryChefProfilePosts,
   queryCommunityFeed,
+  registerDeletedAuthorIdsProvider,
   registerHiddenAuthorIdsProvider,
   resolveFeedMediaFile,
   sendCompressedJson,
@@ -130,10 +134,12 @@ import {
   adminBoostChefStoryInDb,
   adminBulkBoostChefStoriesInDb,
   deleteChefStoryInDb,
+  deleteStoriesByChefIdsInDb,
   getActiveChefStories,
   mergeCloudStoriesIntoDb,
   mutateChefStoryInDb,
   queryAllStoriesForAdmin,
+  registerDeletedStoryChefIdsProvider,
   registerHiddenStoryChefIdsProvider,
 } from './storiesStore.ts';
 
@@ -890,6 +896,8 @@ function extractAdminSession(req: express.Request): { email: string; role: 'admi
 export function createApiApp(): express.Express {
   registerHiddenAuthorIdsProvider(() => getHiddenOrBlockedChefIds());
   registerHiddenStoryChefIdsProvider(() => getHiddenOrBlockedChefIds());
+  registerDeletedAuthorIdsProvider(() => getDeletedChefIds());
+  registerDeletedStoryChefIdsProvider(() => getDeletedChefIds());
   initGrondaFromCache();
   initExternalCreatorsFromCache();
   const app = express();
@@ -1793,6 +1801,15 @@ export function createApiApp(): express.Express {
     }
     const callerEmail = (chef?.email || admin?.email || '').trim().toLowerCase();
     const isAdminCaller = Boolean(admin) || BOOTSTRAPPED_ADMIN_EMAILS.has(callerEmail);
+    const deletedCloudList = Array.isArray(req.body?.deletedChefs) ? req.body.deletedChefs : [];
+    if (deletedCloudList.length > 0) {
+      const purgedCount = syncDeletedChefTombstonesFromCloud(deletedCloudList);
+      if (purgedCount > 0) {
+        const deletedIds = Array.from(getDeletedChefIds());
+        deletePostsByAuthorIdsInDb(deletedIds);
+        deleteStoriesByChefIdsInDb(deletedIds);
+      }
+    }
     const list = Array.isArray(req.body?.chefs) ? req.body.chefs : [];
     const maxBatch = isAdminCaller ? 2000 : 200;
     let mergedCount = 0;
@@ -2727,6 +2744,7 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
@@ -2993,20 +3011,42 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
-    if (rawIds.length === 0) {
+    const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
+    const hintsById: Record<string, { firebaseUid?: string; email?: string }> = {};
+    const collectedIds: string[] = [];
+    for (const item of rawIds) {
+      if (typeof item === 'string') {
+        const clean = cleanText(item, 128);
+        if (clean) collectedIds.push(clean);
+      }
+    }
+    for (const t of rawTargets) {
+      if (!t || typeof t !== 'object') continue;
+      const obj = t as Record<string, unknown>;
+      const id = typeof obj.id === 'string' ? cleanText(obj.id, 128) : '';
+      if (!id) continue;
+      if (!collectedIds.includes(id)) collectedIds.push(id);
+      hintsById[id] = {
+        firebaseUid: typeof obj.firebaseUid === 'string' ? cleanText(obj.firebaseUid, 128) : undefined,
+        email: typeof obj.email === 'string' ? cleanText(obj.email, 160) : undefined,
+      };
+    }
+    if (collectedIds.length === 0) {
       res.status(400).json({ error: 'Select at least one chef account to delete.' });
       return;
     }
-    const ids = rawIds
-      .map((item: unknown) => (typeof item === 'string' ? cleanText(item, 128) : ''))
-      .filter(Boolean);
-    const result = adminBulkDeleteChefsInDb(ids);
-    const stats = queryChefsPaginated({ page: 1, limit: 1, includePrivate: true });
+    const result = adminBulkDeleteChefsInDb(collectedIds, hintsById);
+    if (result.deletedIds.length > 0) {
+      deletePostsByAuthorIdsInDb(result.deletedIds);
+      deleteStoriesByChefIdsInDb(result.deletedIds);
+    }
+    const regChefs = getAllChefsAdmin();
     res.json({
       ...result,
-      registeredCount: stats.registeredCount,
-      totalEmailVerified: stats.totalEmailVerified,
+      registeredCount: regChefs.length,
+      totalEmailVerified: regChefs.filter((c) => c.emailVerified).length,
     });
   });
 
@@ -3016,13 +3056,34 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const chefId = cleanText(req.params.id, 128);
-    const result = adminDeleteChefInDb(chefId);
+    const bodyObj = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const hintEmail =
+      typeof bodyObj.email === 'string'
+        ? cleanText(bodyObj.email, 160)
+        : typeof req.query.email === 'string'
+        ? cleanText(req.query.email, 160)
+        : undefined;
+    const hintUid =
+      typeof bodyObj.firebaseUid === 'string'
+        ? cleanText(bodyObj.firebaseUid, 128)
+        : typeof req.query.firebaseUid === 'string'
+        ? cleanText(req.query.firebaseUid, 128)
+        : undefined;
+    const result = adminDeleteChefInDb(chefId, { email: hintEmail, firebaseUid: hintUid });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    res.json(result);
+    deletePostsByAuthorIdsInDb([result.deletedId]);
+    deleteStoriesByChefIdsInDb([result.deletedId]);
+    const regChefs = getAllChefsAdmin();
+    res.json({
+      ...result,
+      registeredCount: regChefs.length,
+      totalEmailVerified: regChefs.filter((c) => c.emailVerified).length,
+    });
   });
 
   app.patch('/api/admin/chefs/:id/verify', (req, res) => {

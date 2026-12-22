@@ -740,16 +740,64 @@ function mapFirestorePublicChef(
   };
 }
 
+function toSafeFirestoreDocId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+}
+
+export async function fetchDeletedChefsFromFirestore(): Promise<{
+  ids: Set<string>;
+  firebaseUids: Set<string>;
+  entries: Array<{ id: string; firebaseUid?: string }>;
+}> {
+  const empty = {
+    ids: new Set<string>(),
+    firebaseUids: new Set<string>(),
+    entries: [] as Array<{ id: string; firebaseUid?: string }>,
+  };
+  if (!auth.currentUser) return empty;
+  try {
+    const q = query(collection(db, 'deletedChefs'), where('isDeleted', '==', true), limit(500));
+    const snap = await getDocs(q);
+    const ids = new Set<string>();
+    const firebaseUids = new Set<string>();
+    const entries: Array<{ id: string; firebaseUid?: string }> = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const id = typeof d.id === 'string' && d.id.trim() ? d.id.trim() : docSnap.id;
+      const uid =
+        typeof d.firebaseUid === 'string' && d.firebaseUid.trim()
+          ? d.firebaseUid.trim()
+          : undefined;
+      if (id) ids.add(id);
+      if (uid) firebaseUids.add(uid);
+      if (id) entries.push({ id, firebaseUid: uid });
+    });
+    return { ids, firebaseUids, entries };
+  } catch {
+    return empty;
+  }
+}
+
 // Fetch all real chefs persisted in Cloud Firestore (zero fake accounts).
 export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
   if (!auth.currentUser) return [];
   const path = 'chefsPublic';
   try {
     const q = query(collection(db, path), where('isPublic', '==', true), limit(200));
-    const snap = await getDocs(q);
+    const [snap, deleted] = await Promise.all([
+      getDocs(q),
+      fetchDeletedChefsFromFirestore(),
+    ]);
     const results: Chef[] = [];
     snap.forEach((docSnap) => {
-      results.push(mapFirestorePublicChef(docSnap.id, docSnap.data() as Record<string, unknown>));
+      const mapped = mapFirestorePublicChef(docSnap.id, docSnap.data() as Record<string, unknown>);
+      if (
+        !isBootstrappedAdminEmail(mapped.email) &&
+        (deleted.ids.has(mapped.id) || (mapped.firebaseUid && deleted.firebaseUids.has(mapped.firebaseUid)))
+      ) {
+        return;
+      }
+      results.push(mapped);
     });
     return results;
   } catch (err) {
@@ -765,6 +813,7 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
     return [];
   }
 
+  const deleted = await fetchDeletedChefsFromFirestore();
   const byId = new Map<string, Chef>();
   try {
     const allPrivEntries: Array<{ uid: string; priv: Record<string, unknown> }> = [];
@@ -798,6 +847,12 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
     );
 
     for (const chef of joined) {
+      if (
+        !isBootstrappedAdminEmail(chef.email) &&
+        (deleted.ids.has(chef.id) || (chef.firebaseUid && deleted.firebaseUids.has(chef.firebaseUid)))
+      ) {
+        continue;
+      }
       byId.set(chef.id, chef);
     }
   } catch (err) {
@@ -807,6 +862,12 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
   try {
     const publicChefs = await fetchRealChefsFromFirestore();
     for (const c of publicChefs) {
+      if (
+        !isBootstrappedAdminEmail(c.email) &&
+        (deleted.ids.has(c.id) || (c.firebaseUid && deleted.firebaseUids.has(c.firebaseUid)))
+      ) {
+        continue;
+      }
       if (!byId.has(c.id)) {
         byId.set(c.id, c);
       }
@@ -827,28 +888,102 @@ export async function adminDeleteChefsFromFirestore(
   }
 
   const uidSet = new Set<string>();
+  const targetChefIds = new Set<string>();
+  const tombstoneByChefId = new Map<string, string | undefined>();
+
   for (const item of targets) {
     if (item.email && isBootstrappedAdminEmail(item.email)) continue;
-    const rawUid = (item.firebaseUid || '').trim();
-    if (rawUid && /^[a-zA-Z0-9_-]{4,128}$/.test(rawUid)) {
+    const cleanChefId = toSafeFirestoreDocId(item.id || '');
+    const rawUid = toSafeFirestoreDocId(item.firebaseUid || '');
+    if (rawUid && rawUid.length >= 4) {
       uidSet.add(rawUid);
+    } else if (item.email && item.email.includes('@')) {
+      try {
+        const lowerEmail = item.email.trim().toLowerCase();
+        const privQ = query(
+          collection(db, 'chefsPrivate'),
+          where('email', '==', lowerEmail),
+          limit(10)
+        );
+        const privSnap = await getDocs(privQ);
+        privSnap.forEach((docSnap) => {
+          if (docSnap.id) uidSet.add(docSnap.id);
+        });
+      } catch {
+        // continue with best-effort cleanup
+      }
+    }
+    if (cleanChefId) {
+      targetChefIds.add(cleanChefId);
+      tombstoneByChefId.set(cleanChefId, rawUid || undefined);
     }
   }
 
-  if (uidSet.size === 0) return 0;
-
   let deleted = 0;
+
+  // 1. Write Firestore tombstones first so no concurrent client sync can restore them
+  for (const [safeChefId, firebaseUid] of tombstoneByChefId.entries()) {
+    try {
+      const payload: Record<string, unknown> = {
+        id: safeChefId,
+        isDeleted: true,
+        deletedAt: serverTimestamp(),
+      };
+      if (firebaseUid) {
+        payload.firebaseUid = firebaseUid;
+      }
+      await setDoc(doc(db, 'deletedChefs', safeChefId), payload);
+    } catch {
+      // ignore if offline
+    }
+  }
+
+  // 2. Delete profile, presence, posts, stories, and broadcasts for resolved Firebase UIDs
   for (const uid of uidSet) {
     try {
       await Promise.allSettled([
         deleteDoc(doc(db, 'chefsPublic', uid)),
         deleteDoc(doc(db, 'chefsPrivate', uid)),
+        deleteDoc(doc(db, 'chefPresence', uid)),
       ]);
+      const [postsSnap, storiesSnap, broadcastsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'communityPosts'), where('authorUid', '==', uid), limit(100))).catch(
+          () => null
+        ),
+        getDocs(query(collection(db, 'chefStories'), where('authorUid', '==', uid), limit(100))).catch(
+          () => null
+        ),
+        getDocs(query(collection(db, 'feedBroadcasts'), where('authorUid', '==', uid), limit(100))).catch(
+          () => null
+        ),
+      ]);
+      const extraDeletes: Promise<void>[] = [];
+      postsSnap?.forEach((d) => extraDeletes.push(deleteDoc(d.ref)));
+      storiesSnap?.forEach((d) => extraDeletes.push(deleteDoc(d.ref)));
+      broadcastsSnap?.forEach((d) => extraDeletes.push(deleteDoc(d.ref)));
+      if (extraDeletes.length > 0) {
+        await Promise.allSettled(extraDeletes);
+      }
       deleted += 1;
     } catch {
       // ignore missing/offline docs; server DB already deleted
     }
   }
+
+  // 3. Also delete any stories matching target chefId
+  for (const chefId of targetChefIds) {
+    try {
+      const storiesByChefSnap = await getDocs(
+        query(collection(db, 'chefStories'), where('chefId', '==', chefId), limit(100))
+      );
+      if (!storiesByChefSnap.empty) {
+        await Promise.allSettled(storiesByChefSnap.docs.map((d) => deleteDoc(d.ref)));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return deleted;
 }
 
@@ -1024,16 +1159,24 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
       where('visibility', '==', 'public'),
       limit(100)
     );
-    const snap = await getDocs(q);
+    const [snap, deleted] = await Promise.all([
+      getDocs(q),
+      fetchDeletedChefsFromFirestore(),
+    ]);
     const rows: { createdMs: number; post: CommunityPost }[] = [];
     snap.forEach((docSnap) => {
       const d = docSnap.data();
+      const authorUid = String(d.authorUid || '');
+      const authorId = `chef-g-${authorUid.slice(0, 24)}`;
+      if (deleted.ids.has(authorId) || (authorUid && deleted.firebaseUids.has(authorUid))) {
+        return;
+      }
       const createdMs = d.createdAt instanceof Timestamp ? d.createdAt.toMillis() : Date.now();
       rows.push({
         createdMs,
         post: {
           id: String(d.id || docSnap.id),
-          authorId: `chef-g-${String(d.authorUid || '').slice(0, 24)}`,
+          authorId,
           authorName: String(d.authorName || 'Chef'),
           authorRole: String(d.authorRole || 'Chef'),
           authorWorkplace: String(d.authorWorkplace || ''),

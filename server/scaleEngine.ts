@@ -30,6 +30,14 @@ function getHiddenAuthorsSet(): Set<string> {
   return hiddenAuthorIdsProvider ? hiddenAuthorIdsProvider() : new Set<string>();
 }
 
+let deletedAuthorIdsProvider: (() => Set<string>) | null = null;
+export function registerDeletedAuthorIdsProvider(fn: () => Set<string>) {
+  deletedAuthorIdsProvider = fn;
+}
+function getDeletedAuthorsSet(): Set<string> {
+  return deletedAuthorIdsProvider ? deletedAuthorIdsProvider() : new Set<string>();
+}
+
 function sanitizeMissingLocalPostAvatar(raw?: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
   if (!s.startsWith('/api/chefs/avatar/')) return s;
@@ -615,7 +623,10 @@ function buildLiveRealFeedPosts(): CommunityPost[] {
     }
   }
 
-  const merged = [...recentUserPosts, ...embeddedStream].map(applySavedInteractions);
+  const deletedAuthors = getDeletedAuthorsSet();
+  const merged = [...recentUserPosts, ...embeddedStream]
+    .filter((p) => !deletedAuthors.has(p.authorId))
+    .map(applySavedInteractions);
   cachedLivePosts = merged;
   cachedLivePostsExpiresAt = now + LIVE_POSTS_CACHE_TTL_MS;
   return merged;
@@ -1050,6 +1061,31 @@ export function deleteUserCommunityPost(postId: string): boolean {
   return true;
 }
 
+export function deletePostsByAuthorIdsInDb(authorIds: string[]): number {
+  const targetSet = new Set(authorIds.map((id) => id.trim()).filter(Boolean));
+  if (targetSet.size === 0) return 0;
+  const removedPostIds: string[] = [];
+  const nextUserPosts = feedMutations.userPosts.filter((p) => {
+    if (targetSet.has(p.authorId)) {
+      removedPostIds.push(p.id);
+      delete feedMutations.interactions[p.id];
+      return false;
+    }
+    return true;
+  });
+  if (removedPostIds.length > 0) {
+    feedMutations.userPosts = nextUserPosts;
+    const nextDeleted = new Set(feedMutations.deletedPostIds || []);
+    for (const id of removedPostIds) nextDeleted.add(id);
+    feedMutations.deletedPostIds = Array.from(nextDeleted).slice(-1000);
+    invalidateReadCache();
+    scheduleFeedPersist(true);
+  } else {
+    invalidateReadCache();
+  }
+  return removedPostIds.length;
+}
+
 function findAnyPostIncludingReels(postId: string): CommunityPost | undefined {
   const inFeed = buildLiveRealFeedPosts().find((p) => p.id === postId);
   if (inFeed) return inFeed;
@@ -1337,14 +1373,19 @@ export function adminBoostMultiplePosts(params: {
 
 export function getUserUploadedPosts(): CommunityPost[] {
   const hiddenAuthors = getHiddenAuthorsSet();
+  const deletedAuthors = getDeletedAuthorsSet();
   return [...feedMutations.userPosts]
-    .filter((p) => !hiddenAuthors.has(p.authorId))
+    .filter((p) => !deletedAuthors.has(p.authorId) && !hiddenAuthors.has(p.authorId))
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
     .map(applySavedInteractions);
 }
 
 export function queryChefProfilePosts(chefId: string, chefName?: string): CommunityPost[] {
   const cleanId = chefId.trim();
+  const deletedAuthors = getDeletedAuthorsSet();
+  if (!cleanId || deletedAuthors.has(cleanId)) {
+    return [];
+  }
   const cleanName = (chefName || '').trim().toLowerCase();
   const nowMs = Date.now();
   const byId = new Map<string, CommunityPost>();

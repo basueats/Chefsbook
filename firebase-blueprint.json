@@ -780,6 +780,33 @@
         }
       },
       "required": ["uid", "role"]
+    },
+    "DeletedChefTombstone": {
+      "title": "DeletedChefTombstone",
+      "description": "Permanently deleted chef profile tombstone preventing cloud sync resurrection (zero PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firebaseUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isDeleted": {
+          "type": "boolean"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "isDeleted", "deletedAt"]
     }
   },
   "firestore": {
@@ -822,6 +849,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Trusted admin role registry (read-only for self/admin, no client writes)."
+    },
+    "/deletedChefs/{chefId}": {
+      "schema": { "$ref": "#/entities/DeletedChefTombstone" },
+      "description": "Tombstone records of admin-deleted chef accounts (zero PII) so cloud sync never resurrects deleted profiles."
     }
   }
 }

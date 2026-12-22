@@ -43,7 +43,10 @@ import {
   computeChefProfileCompleteness,
   PROFILE_MINIMUM_COMPLETION_PCT,
 } from '../utils/profileCompleteness';
-import { fetchAllChefsForAdminFromFirestore } from '../firebase';
+import {
+  fetchAllChefsForAdminFromFirestore,
+  fetchDeletedChefsFromFirestore,
+} from '../firebase';
 import { ResilientImage } from './ResilientImage';
 
 const SOLE_ADMIN_EMAIL = 'supritamone@gmail.com';
@@ -145,11 +148,24 @@ interface AdminRegistryViewProps {
   loading?: boolean;
   onAdminAuthenticated: (payload: { token: string; adminEmail: string }) => void;
   onAdminLogout: () => void;
-  onRefreshDatabase: () => void;
+  onRefreshDatabase: () => Promise<void> | void;
   onToggleChefVerified: (chefId: string) => void;
   onChefUpdated?: (chef: Chef) => void;
-  onChefDeleted?: (chefId: string) => void;
-  onChefsBulkDeleted?: (chefIds: string[]) => void;
+  onChefDeleted?: (
+    chefId: string,
+    meta?: {
+      id: string;
+      firebaseUid?: string;
+      email?: string;
+      registeredCount?: number;
+      totalEmailVerified?: number;
+    }
+  ) => Promise<void> | void;
+  onChefsBulkDeleted?: (
+    chefIds: string[],
+    targets?: Array<{ id: string; firebaseUid?: string; email?: string }>,
+    counts?: { registeredCount?: number; totalEmailVerified?: number }
+  ) => Promise<void> | void;
   onSelectChef: (chef: Chef) => void;
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
@@ -298,6 +314,8 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [chefEditError, setChefEditError] = useState('');
   const [deletingChef, setDeletingChef] = useState<Chef | null>(null);
   const [deletingChefBusy, setDeletingChefBusy] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState('');
+  const [bulkDeleteModalError, setBulkDeleteModalError] = useState('');
 
   // Activity & Public Comms Tab state
   const [activitySearch, setActivitySearch] = useState('');
@@ -736,34 +754,64 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
 
   const handleConfirmDeleteChef = async () => {
     if (!adminToken || !deletingChef) return;
+    const target = deletingChef;
     setDeletingChefBusy(true);
+    setDeleteModalError('');
     setBoostNotice('');
     try {
-      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(deletingChef.id)}`, {
+      const res = await fetch(`/api/admin/chefs/${encodeURIComponent(target.id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          email: target.email || undefined,
+          firebaseUid: target.firebaseUid || undefined,
+        }),
       });
       const data = await parseJsonSafely(res);
       if (res.ok) {
-        const deletedName = deletingChef.name;
-        const deletedId = deletingChef.id;
+        const deletedName = target.name;
+        const deletedId =
+          typeof data.deletedId === 'string' && data.deletedId.trim()
+            ? data.deletedId.trim()
+            : target.id;
+        const serverTarget =
+          data.deletedTarget && typeof data.deletedTarget === 'object'
+            ? (data.deletedTarget as { id?: string; firebaseUid?: string; email?: string })
+            : undefined;
+        await onChefDeleted?.(deletedId, {
+          id: deletedId,
+          firebaseUid: serverTarget?.firebaseUid || target.firebaseUid,
+          email: serverTarget?.email || target.email,
+          registeredCount:
+            typeof data.registeredCount === 'number' ? data.registeredCount : undefined,
+          totalEmailVerified:
+            typeof data.totalEmailVerified === 'number' ? data.totalEmailVerified : undefined,
+        });
         setDeletingChef(null);
+        setDeleteModalError('');
         setSelectedChefIds((prev) => {
-          if (!prev.has(deletedId)) return prev;
+          if (!prev.has(deletedId) && !prev.has(target.id)) return prev;
           const next = new Set(prev);
           next.delete(deletedId);
+          next.delete(target.id);
           return next;
         });
-        onChefDeleted?.(deletedId);
-        onRefreshDatabase();
+        await onRefreshDatabase();
         void fetchEmailSummaryStats();
         if (consoleTab === 'activity') void fetchAdminActivity();
-        setBoostNotice(`Removed user account "${deletedName}".`);
+        setBoostNotice(`Permanently deleted "${deletedName}" and cleared their posts & stories.`);
       } else {
-        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not delete user.');
+        const errMsg = typeof data.error === 'string' ? data.error : 'Could not delete user.';
+        setDeleteModalError(errMsg);
+        setBoostNotice(errMsg);
       }
     } catch {
-      setBoostNotice('Network error while deleting user.');
+      const errMsg = 'Network error while deleting user. Please try again.';
+      setDeleteModalError(errMsg);
+      setBoostNotice(errMsg);
     } finally {
       setDeletingChefBusy(false);
     }
@@ -772,39 +820,63 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const handleConfirmBulkDeleteChefs = async () => {
     if (!adminToken || selectedChefIds.size === 0) return;
     setBulkDeletingBusy(true);
+    setBulkDeleteModalError('');
     setBoostNotice('');
     try {
       const ids = Array.from(selectedChefIds);
+      const selectedById = new Map(filteredChefs.map((c) => [c.id, c]));
+      const selectedTargets = ids.map((id) => {
+        const c = selectedById.get(id);
+        return {
+          id,
+          firebaseUid: c?.firebaseUid,
+          email: c?.email,
+        };
+      });
       const res = await fetch('/api/admin/chefs/bulk-delete', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids, targets: selectedTargets }),
       });
       const data = await parseJsonSafely(res);
       if (res.ok) {
         const deletedIds = Array.isArray(data.deletedIds)
           ? (data.deletedIds as string[])
           : ids;
+        const deletedTargets = Array.isArray(data.deletedTargets)
+          ? (data.deletedTargets as Array<{ id: string; firebaseUid?: string; email?: string }>)
+          : selectedTargets;
         const skippedCount = Array.isArray(data.skippedProtectedIds)
           ? data.skippedProtectedIds.length
           : 0;
+        await onChefsBulkDeleted?.(deletedIds, deletedTargets, {
+          registeredCount:
+            typeof data.registeredCount === 'number' ? data.registeredCount : undefined,
+          totalEmailVerified:
+            typeof data.totalEmailVerified === 'number' ? data.totalEmailVerified : undefined,
+        });
         setSelectedChefIds(new Set());
         setConfirmBulkDeleteOpen(false);
-        onChefsBulkDeleted?.(deletedIds);
-        onRefreshDatabase();
+        setBulkDeleteModalError('');
+        await onRefreshDatabase();
         void fetchEmailSummaryStats();
         if (consoleTab === 'activity') void fetchAdminActivity();
         setBoostNotice(
-          `Deleted ${deletedIds.length.toLocaleString()} selected chef account${deletedIds.length === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}.`
+          `Permanently deleted ${deletedIds.length.toLocaleString()} selected chef account${deletedIds.length === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}.`
         );
       } else {
-        setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not delete selected chefs.');
+        const errMsg =
+          typeof data.error === 'string' ? data.error : 'Could not delete selected chefs.';
+        setBulkDeleteModalError(errMsg);
+        setBoostNotice(errMsg);
       }
     } catch {
-      setBoostNotice('Network error while deleting selected chefs.');
+      const errMsg = 'Network error while deleting selected chefs. Please try again.';
+      setBulkDeleteModalError(errMsg);
+      setBoostNotice(errMsg);
     } finally {
       setBulkDeletingBusy(false);
     }
@@ -1233,15 +1305,21 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const syncCloudEmailsBeforeExport = async () => {
     if (!adminToken) return;
     try {
-      const cloudChefs = await fetchAllChefsForAdminFromFirestore();
-      if (cloudChefs.length > 0) {
+      const [cloudChefs, deletedInfo] = await Promise.all([
+        fetchAllChefsForAdminFromFirestore(),
+        fetchDeletedChefsFromFirestore(),
+      ]);
+      if (cloudChefs.length > 0 || deletedInfo.entries.length > 0) {
         await fetch('/api/chefs/sync-cloud', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${adminToken}`,
           },
-          body: JSON.stringify({ chefs: cloudChefs }),
+          body: JSON.stringify({
+            chefs: cloudChefs,
+            deletedChefs: deletedInfo.entries,
+          }),
         });
       }
     } catch {
@@ -2455,6 +2533,22 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
 
             return (
               <>
+                {boostNotice && (
+                  <div className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      {boostNotice}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBoostNotice('')}
+                      className="text-emerald-700 hover:text-emerald-950 font-semibold cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
                 <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5 text-xs">
                     <button
@@ -2471,7 +2565,10 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => setConfirmBulkDeleteOpen(true)}
+                          onClick={() => {
+                            setBulkDeleteModalError('');
+                            setConfirmBulkDeleteOpen(true);
+                          }}
                           className="px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2769,7 +2866,10 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={() => setDeletingChef(chef)}
+                                onClick={() => {
+                                  setDeleteModalError('');
+                                  setDeletingChef(chef);
+                                }}
                                 aria-label={`Delete ${chef.name}`}
                                 className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-md cursor-pointer"
                               >
@@ -3220,14 +3320,22 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-slate-900">Delete Member Account?</h3>
               <p className="text-xs text-slate-600">
-                Remove <strong>{deletingChef.name}</strong> ({deletingChef.email || deletingChef.id}) from the Chefsbook registry and hide their posts? This action cannot be undone.
+                Permanently remove <strong>{deletingChef.name}</strong> ({deletingChef.email || deletingChef.id}) from the Chefsbook registry and delete their posts &amp; stories? This action cannot be undone.
               </p>
             </div>
+            {deleteModalError && (
+              <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                {deleteModalError}
+              </div>
+            )}
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={deletingChefBusy}
-                onClick={() => setDeletingChef(null)}
+                onClick={() => {
+                  setDeleteModalError('');
+                  setDeletingChef(null);
+                }}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
               >
                 Cancel
@@ -3261,11 +3369,19 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
                 This permanently removes the selected chef accounts from the Chefsbook registry and removes their posts and stories. Administrator accounts are protected and skipped automatically.
               </p>
             </div>
+            {bulkDeleteModalError && (
+              <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                {bulkDeleteModalError}
+              </div>
+            )}
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={bulkDeletingBusy}
-                onClick={() => setConfirmBulkDeleteOpen(false)}
+                onClick={() => {
+                  setBulkDeleteModalError('');
+                  setConfirmBulkDeleteOpen(false);
+                }}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
               >
                 Cancel
