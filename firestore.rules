@@ -55,7 +55,7 @@ service cloud.firestore {
           'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'verified', 'bio',
           'languages', 'headline', 'certifications', 'learning', 'skills', 'awards',
           'availability', 'websiteUrl', 'introVideoUrl', 'introVideoDurationSec',
-          'introVideoTitle', 'e2eePublicKey', 'createdAt', 'updatedAt'
+          'introVideoTitle', 'e2eePublicKey', 'followersCount', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.isPublic is bool && data.isPublic == true &&
@@ -84,6 +84,7 @@ service cloud.firestore {
         (!('introVideoDurationSec' in data) || (data.introVideoDurationSec is number && data.introVideoDurationSec >= 0 && data.introVideoDurationSec <= 120)) &&
         (!('introVideoTitle' in data) || (data.introVideoTitle is string && data.introVideoTitle.size() <= 140)) &&
         (!('e2eePublicKey' in data) || (data.e2eePublicKey is string && data.e2eePublicKey.size() <= 600)) &&
+        (!('followersCount' in data) || (data.followersCount is number && data.followersCount >= 0 && data.followersCount <= 50000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -348,6 +349,7 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         uid == request.auth.uid &&
         incoming().verified == false &&
+        (!('followersCount' in incoming()) || incoming().followersCount == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -360,6 +362,7 @@ service cloud.firestore {
           (
             isOwner(uid) &&
             incoming().verified == existing().verified &&
+            (!('followersCount' in existing()) || incoming().followersCount == existing().followersCount) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'isPublic', 'name', 'title', 'currentWorkplace', 'city', 'country',
               'avatar', 'avatarLocked', 'cuisines', 'experienceYears', 'bio', 'languages',
@@ -370,7 +373,7 @@ service cloud.firestore {
           ) ||
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'followersCount', 'updatedAt'])
           )
         );
 

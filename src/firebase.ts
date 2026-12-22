@@ -676,6 +676,11 @@ export function isBootstrappedAdminEmail(email?: string | null): boolean {
   return BOOTSTRAPPED_ADMIN_EMAILS.has(email.trim().toLowerCase());
 }
 
+export function isGoogleAdminSessionActive(): boolean {
+  const user = auth.currentUser;
+  return Boolean(user && user.emailVerified && isBootstrappedAdminEmail(user.email));
+}
+
 function mapFirestorePublicChef(
   uid: string,
   pub: Record<string, unknown> | undefined,
@@ -737,6 +742,12 @@ function mapFirestorePublicChef(
       typeof pub?.e2eePublicKey === 'string' && isValidPublicKeyJwkString(pub.e2eePublicKey)
         ? pub.e2eePublicKey
         : undefined,
+    followersCount:
+      typeof pub?.followersCount === 'number' &&
+      Number.isFinite(pub.followersCount) &&
+      pub.followersCount >= 0
+        ? Math.round(pub.followersCount)
+        : undefined,
   };
 }
 
@@ -744,22 +755,49 @@ function toSafeFirestoreDocId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
 }
 
-export async function fetchDeletedChefsFromFirestore(): Promise<{
+export interface DeletedChefsTombstoneSnapshot {
   ids: Set<string>;
   firebaseUids: Set<string>;
+  uidPrefixes: Set<string>;
   entries: Array<{ id: string; firebaseUid?: string }>;
-}> {
-  const empty = {
+}
+
+export function isChefMatchedByDeletedTombstones(
+  deleted: Pick<DeletedChefsTombstoneSnapshot, 'ids' | 'firebaseUids' | 'uidPrefixes'>,
+  chef: { id?: string; firebaseUid?: string; email?: string }
+): boolean {
+  if (chef.email && isBootstrappedAdminEmail(chef.email)) return false;
+  const id = (chef.id || '').trim();
+  const uid = (chef.firebaseUid || '').trim();
+  if (id && deleted.ids.has(id)) return true;
+  if (id.startsWith('chef-g-') && id.length > 7) {
+    const prefix = id.slice(7, 31);
+    if (prefix && deleted.uidPrefixes.has(prefix)) return true;
+  }
+  if (uid) {
+    if (deleted.firebaseUids.has(uid)) return true;
+    const prefix = uid.slice(0, 24);
+    if (prefix && (deleted.uidPrefixes.has(prefix) || deleted.ids.has(`chef-g-${prefix}`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function fetchDeletedChefsFromFirestore(): Promise<DeletedChefsTombstoneSnapshot> {
+  const empty: DeletedChefsTombstoneSnapshot = {
     ids: new Set<string>(),
     firebaseUids: new Set<string>(),
-    entries: [] as Array<{ id: string; firebaseUid?: string }>,
+    uidPrefixes: new Set<string>(),
+    entries: [],
   };
   if (!auth.currentUser) return empty;
   try {
-    const q = query(collection(db, 'deletedChefs'), where('isDeleted', '==', true), limit(500));
+    const q = query(collection(db, 'deletedChefs'), where('isDeleted', '==', true), limit(2000));
     const snap = await getDocs(q);
     const ids = new Set<string>();
     const firebaseUids = new Set<string>();
+    const uidPrefixes = new Set<string>();
     const entries: Array<{ id: string; firebaseUid?: string }> = [];
     snap.forEach((docSnap) => {
       const d = docSnap.data() as Record<string, unknown>;
@@ -768,11 +806,20 @@ export async function fetchDeletedChefsFromFirestore(): Promise<{
         typeof d.firebaseUid === 'string' && d.firebaseUid.trim()
           ? d.firebaseUid.trim()
           : undefined;
-      if (id) ids.add(id);
-      if (uid) firebaseUids.add(uid);
+      if (id) {
+        ids.add(id);
+        if (id.startsWith('chef-g-') && id.length > 7) {
+          uidPrefixes.add(id.slice(7, 31));
+        }
+      }
+      if (uid) {
+        firebaseUids.add(uid);
+        uidPrefixes.add(uid.slice(0, 24));
+        ids.add(`chef-g-${uid.slice(0, 24)}`);
+      }
       if (id) entries.push({ id, firebaseUid: uid });
     });
-    return { ids, firebaseUids, entries };
+    return { ids, firebaseUids, uidPrefixes, entries };
   } catch {
     return empty;
   }
@@ -791,10 +838,7 @@ export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
     const results: Chef[] = [];
     snap.forEach((docSnap) => {
       const mapped = mapFirestorePublicChef(docSnap.id, docSnap.data() as Record<string, unknown>);
-      if (
-        !isBootstrappedAdminEmail(mapped.email) &&
-        (deleted.ids.has(mapped.id) || (mapped.firebaseUid && deleted.firebaseUids.has(mapped.firebaseUid)))
-      ) {
+      if (isChefMatchedByDeletedTombstones(deleted, mapped)) {
         return;
       }
       results.push(mapped);
@@ -834,8 +878,17 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
       cursor = privSnap.docs[privSnap.docs.length - 1] ?? null;
     }
 
+    const activePrivEntries = allPrivEntries.filter(({ uid, priv }) => {
+      const email = typeof priv?.email === 'string' ? priv.email.trim().toLowerCase() : '';
+      return !isChefMatchedByDeletedTombstones(deleted, {
+        id: `chef-g-${uid.slice(0, 24)}`,
+        firebaseUid: uid,
+        email,
+      });
+    });
+
     const joined = await Promise.all(
-      allPrivEntries.map(async ({ uid, priv }) => {
+      activePrivEntries.map(async ({ uid, priv }) => {
         try {
           const pubSnap = await getDoc(doc(db, 'chefsPublic', uid));
           const pub = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : undefined;
@@ -847,10 +900,7 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
     );
 
     for (const chef of joined) {
-      if (
-        !isBootstrappedAdminEmail(chef.email) &&
-        (deleted.ids.has(chef.id) || (chef.firebaseUid && deleted.firebaseUids.has(chef.firebaseUid)))
-      ) {
+      if (isChefMatchedByDeletedTombstones(deleted, chef)) {
         continue;
       }
       byId.set(chef.id, chef);
@@ -862,10 +912,7 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
   try {
     const publicChefs = await fetchRealChefsFromFirestore();
     for (const c of publicChefs) {
-      if (
-        !isBootstrappedAdminEmail(c.email) &&
-        (deleted.ids.has(c.id) || (c.firebaseUid && deleted.firebaseUids.has(c.firebaseUid)))
-      ) {
+      if (isChefMatchedByDeletedTombstones(deleted, c)) {
         continue;
       }
       if (!byId.has(c.id)) {
@@ -879,12 +926,21 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
   return Array.from(byId.values());
 }
 
+export interface AdminFirestoreDeleteResult {
+  deletedCount: number;
+  cloudSynced: boolean;
+  reason?: 'not-google-admin' | 'offline' | 'error';
+}
+
 export async function adminDeleteChefsFromFirestore(
   targets: Array<{ id: string; firebaseUid?: string; email?: string }>
-): Promise<number> {
+): Promise<AdminFirestoreDeleteResult> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified || !isBootstrappedAdminEmail(user.email)) {
-    return 0;
+    return { deletedCount: 0, cloudSynced: false, reason: 'not-google-admin' };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { deletedCount: 0, cloudSynced: false, reason: 'offline' };
   }
 
   const uidSet = new Set<string>();
@@ -895,8 +951,11 @@ export async function adminDeleteChefsFromFirestore(
     if (item.email && isBootstrappedAdminEmail(item.email)) continue;
     const cleanChefId = toSafeFirestoreDocId(item.id || '');
     const rawUid = toSafeFirestoreDocId(item.firebaseUid || '');
+    const resolvedUidsForItem: string[] = [];
+
     if (rawUid && rawUid.length >= 4) {
       uidSet.add(rawUid);
+      resolvedUidsForItem.push(rawUid);
     } else if (item.email && item.email.includes('@')) {
       try {
         const lowerEmail = item.email.trim().toLowerCase();
@@ -907,19 +966,40 @@ export async function adminDeleteChefsFromFirestore(
         );
         const privSnap = await getDocs(privQ);
         privSnap.forEach((docSnap) => {
-          if (docSnap.id) uidSet.add(docSnap.id);
+          const resolvedUid = toSafeFirestoreDocId(docSnap.id || '');
+          if (resolvedUid) {
+            uidSet.add(resolvedUid);
+            resolvedUidsForItem.push(resolvedUid);
+          }
         });
       } catch {
         // continue with best-effort cleanup
       }
     }
+
+    const primaryUid = resolvedUidsForItem[0] || undefined;
     if (cleanChefId) {
       targetChefIds.add(cleanChefId);
-      tombstoneByChefId.set(cleanChefId, rawUid || undefined);
+      tombstoneByChefId.set(cleanChefId, primaryUid);
+    }
+    for (const rUid of resolvedUidsForItem) {
+      const detId = toSafeFirestoreDocId(`chef-g-${rUid.slice(0, 24)}`);
+      if (detId) {
+        targetChefIds.add(detId);
+        tombstoneByChefId.set(detId, rUid);
+      }
+      if (!cleanChefId && !detId) {
+        const fallbackTombId = toSafeFirestoreDocId(`uid-${rUid}`);
+        if (fallbackTombId) {
+          targetChefIds.add(fallbackTombId);
+          tombstoneByChefId.set(fallbackTombId, rUid);
+        }
+      }
     }
   }
 
-  let deleted = 0;
+  let tombstoneWrites = 0;
+  let tombstoneFailures = 0;
 
   // 1. Write Firestore tombstones first so no concurrent client sync can restore them
   for (const [safeChefId, firebaseUid] of tombstoneByChefId.entries()) {
@@ -933,10 +1013,13 @@ export async function adminDeleteChefsFromFirestore(
         payload.firebaseUid = firebaseUid;
       }
       await setDoc(doc(db, 'deletedChefs', safeChefId), payload);
+      tombstoneWrites += 1;
     } catch {
-      // ignore if offline
+      tombstoneFailures += 1;
     }
   }
+
+  let deleted = 0;
 
   // 2. Delete profile, presence, posts, stories, and broadcasts for resolved Firebase UIDs
   for (const uid of uidSet) {
@@ -984,7 +1067,62 @@ export async function adminDeleteChefsFromFirestore(
     }
   }
 
-  return deleted;
+  const cloudSynced =
+    tombstoneByChefId.size === 0 || (tombstoneWrites > 0 && tombstoneFailures === 0);
+  return {
+    deletedCount: Math.max(deleted, tombstoneWrites),
+    cloudSynced,
+    reason: cloudSynced ? undefined : 'error',
+  };
+}
+
+export async function adminUpdateFollowersInFirestore(target: {
+  id: string;
+  firebaseUid?: string;
+  email?: string;
+  followersCount: number;
+}): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !isBootstrappedAdminEmail(user.email)) {
+    return false;
+  }
+  const safeCount = Math.max(0, Math.min(50_000_000, Math.round(Number(target.followersCount) || 0)));
+  const uidSet = new Set<string>();
+  const rawUid = toSafeFirestoreDocId(target.firebaseUid || '');
+  if (rawUid && rawUid.length >= 4) {
+    uidSet.add(rawUid);
+  } else if (target.email && target.email.includes('@')) {
+    try {
+      const lowerEmail = target.email.trim().toLowerCase();
+      const privSnap = await getDocs(
+        query(collection(db, 'chefsPrivate'), where('email', '==', lowerEmail), limit(5))
+      );
+      privSnap.forEach((docSnap) => {
+        const resolved = toSafeFirestoreDocId(docSnap.id || '');
+        if (resolved) uidSet.add(resolved);
+      });
+    } catch {
+      // ignore lookup failures
+    }
+  }
+
+  let updated = false;
+  for (const uid of uidSet) {
+    try {
+      const pubRef = doc(db, 'chefsPublic', uid);
+      const snap = await getDoc(pubRef);
+      if (snap.exists()) {
+        await updateDoc(pubRef, {
+          followersCount: safeCount,
+          updatedAt: serverTimestamp(),
+        });
+        updated = true;
+      }
+    } catch {
+      // non-fatal best-effort cloud follower sync
+    }
+  }
+  return updated;
 }
 
 // Permanently save a real chef's published Feed post to Cloud Firestore including compressed/server photo & engagement counts.
@@ -1168,7 +1306,7 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
       const d = docSnap.data();
       const authorUid = String(d.authorUid || '');
       const authorId = `chef-g-${authorUid.slice(0, 24)}`;
-      if (deleted.ids.has(authorId) || (authorUid && deleted.firebaseUids.has(authorUid))) {
+      if (isChefMatchedByDeletedTombstones(deleted, { id: authorId, firebaseUid: authorUid })) {
         return;
       }
       const createdMs = d.createdAt instanceof Timestamp ? d.createdAt.toMillis() : Date.now();

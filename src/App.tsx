@@ -38,6 +38,7 @@ import { WhatsAppChatView } from './components/WhatsAppChatView';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   adminDeleteChefsFromFirestore,
+  adminUpdateFollowersInFirestore,
   auth,
   deleteStoryFromFirestore,
   deleteUserPostFromFirestore,
@@ -49,6 +50,8 @@ import {
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
   isBootstrappedAdminEmail,
+  isChefMatchedByDeletedTombstones,
+  isGoogleAdminSessionActive,
   markFirestoreMessagesRead,
   publishFeedBroadcastToFirestore,
   saveChefFollowToFirestore,
@@ -56,6 +59,7 @@ import {
   saveDirectMessageToFirestore,
   saveStoryToFirestore,
   saveUserPostToFirestore,
+  signInChefWithGoogle,
   signOutFirebaseChef,
   subscribeActiveStoriesFromFirestore,
   subscribeChefPresenceFromFirestore,
@@ -203,6 +207,74 @@ export default function App() {
   const [adminScope, setAdminScope] = useState<'registered' | 'all'>('registered');
   const [adminSearch, setAdminSearch] = useState<string>('');
   const [adminLoading, setAdminLoading] = useState(false);
+
+  const [pendingCloudDeletes, setPendingCloudDeletes] = usePersistedState<
+    Array<{ id: string; firebaseUid?: string; email?: string }>
+  >('chefsbook_pending_cloud_deletes_v1', []);
+  const pendingCloudDeletesRef = useRef(pendingCloudDeletes);
+  pendingCloudDeletesRef.current = pendingCloudDeletes;
+
+  const isChefLocallyDeleted = useCallback((chef: { id?: string; firebaseUid?: string; email?: string }) => {
+    const queue = pendingCloudDeletesRef.current;
+    if (!queue || queue.length === 0) return false;
+    const emailLower = (chef.email || '').trim().toLowerCase();
+    if (emailLower && isBootstrappedAdminEmail(emailLower)) return false;
+    const id = (chef.id || '').trim();
+    const uid = (chef.firebaseUid || '').trim();
+    const detId = uid ? `chef-g-${uid.slice(0, 24)}` : '';
+    return queue.some((item) => {
+      if (item.email && isBootstrappedAdminEmail(item.email)) return false;
+      if (id && item.id === id) return true;
+      if (detId && item.id === detId) return true;
+      if (uid && item.firebaseUid === uid) return true;
+      if (item.firebaseUid && id === `chef-g-${item.firebaseUid.slice(0, 24)}`) return true;
+      if (emailLower && item.email && item.email.trim().toLowerCase() === emailLower) return true;
+      return false;
+    });
+  }, []);
+
+  const queuePendingCloudDeletes = useCallback(
+    (targets: Array<{ id: string; firebaseUid?: string; email?: string }>) => {
+      if (!targets || targets.length === 0) return;
+      setPendingCloudDeletes((prev) => {
+        const byKey = new Map<string, { id: string; firebaseUid?: string; email?: string }>();
+        for (const item of prev) {
+          if (item.id) byKey.set(item.id, item);
+        }
+        for (const t of targets) {
+          if (!t.id) continue;
+          if (t.email && isBootstrappedAdminEmail(t.email)) continue;
+          const existing = byKey.get(t.id);
+          byKey.set(t.id, {
+            id: t.id,
+            firebaseUid: t.firebaseUid ?? existing?.firebaseUid,
+            email: t.email ?? existing?.email,
+          });
+        }
+        return Array.from(byKey.values()).slice(-1000);
+      });
+    },
+    [setPendingCloudDeletes]
+  );
+
+  const clearPendingCloudDeletes = useCallback(
+    (targets: Array<{ id: string; firebaseUid?: string; email?: string }>) => {
+      const idSet = new Set(targets.map((t) => t.id));
+      const uidSet = new Set(targets.map((t) => t.firebaseUid).filter((v): v is string => Boolean(v)));
+      const emailSet = new Set(
+        targets.map((t) => t.email?.trim().toLowerCase()).filter((v): v is string => Boolean(v))
+      );
+      setPendingCloudDeletes((prev) =>
+        prev.filter((item) => {
+          if (idSet.has(item.id)) return false;
+          if (item.firebaseUid && uidSet.has(item.firebaseUid)) return false;
+          if (item.email && emailSet.has(item.email.trim().toLowerCase())) return false;
+          return true;
+        })
+      );
+    },
+    [setPendingCloudDeletes]
+  );
 
   const [activeSection, setActiveSection] = useState<NavSection>(() => {
     if (typeof window === 'undefined') return 'feed';
@@ -969,6 +1041,7 @@ export default function App() {
         });
         const res = await fetch(`/api/chefs?${qs.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
         });
         if (!res.ok) return;
         const data = (await res.json()) as ChefsPageResponse;
@@ -977,9 +1050,10 @@ export default function App() {
           const selfHasValidAvatar = Boolean(
             activeSelf?.avatar && !activeSelf.avatar.startsWith('/api/chefs/avatar/')
           );
+          const visibleChefs = data.chefs.filter((c) => !isChefLocallyDeleted(c));
           const patchedChefs =
             activeSelf && selfHasValidAvatar
-              ? data.chefs.map((c) => {
+              ? visibleChefs.map((c) => {
                   if (c.id !== activeSelf.id) return c;
                   const cHasInline = Boolean(c.avatar && c.avatar.startsWith('data:image/'));
                   const selfHasInline = activeSelf.avatar.startsWith('data:image/');
@@ -990,7 +1064,7 @@ export default function App() {
                     ? { ...c, avatar: activeSelf.avatar, avatarLocked: Boolean(activeSelf.avatarLocked || selfHasInline) }
                     : c;
                 })
-              : data.chefs;
+              : visibleChefs;
           setChefs(patchedChefs);
           setTotalChefsCount(data.total);
           setChefsPage(data.page);
@@ -1000,7 +1074,7 @@ export default function App() {
         setChefsLoading(false);
       }
     },
-    [authToken]
+    [authToken, isChefLocallyDeleted]
   );
 
   useEffect(() => {
@@ -1122,7 +1196,7 @@ export default function App() {
         if (res.ok) {
           const data = (await res.json()) as ChefsPageResponse;
           if (Array.isArray(data.chefs)) {
-            setAdminChefs(data.chefs);
+            setAdminChefs(data.chefs.filter((c) => !isChefLocallyDeleted(c)));
             setAdminTotalCount(data.total);
             setAdminRegisteredCount(data.registeredCount ?? data.total);
             setAdminEmailVerifiedCount(data.totalEmailVerified ?? 0);
@@ -1882,6 +1956,7 @@ export default function App() {
       const [followsRes, uploadsRes] = await Promise.all([
         fetch('/api/chefs/follows', {
           headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
         }).catch(() => null),
         fetch('/api/feed/user-uploads').catch(() => null),
       ]);
@@ -1889,22 +1964,55 @@ export default function App() {
       if (followsRes?.ok) {
         const followData = (await followsRes.json()) as {
           followingIds?: string[];
+          countsByChefId?: Record<string, { followersCount: number; followingCount: number }>;
           followersCount?: number;
           followingCount?: number;
+          myFollowersCount?: number;
+          myFollowingCount?: number;
         };
         if (Array.isArray(followData.followingIds)) {
           setFollowingIds(followData.followingIds);
         }
-        if (
-          typeof followData.followersCount === 'number' ||
-          typeof followData.followingCount === 'number'
-        ) {
+        const countsMap = followData.countsByChefId || {};
+        if (Object.keys(countsMap).length > 0) {
+          setChefs((prev) =>
+            prev.map((c) => {
+              const entry = countsMap[c.id];
+              return entry
+                ? { ...c, followersCount: entry.followersCount, followingCount: entry.followingCount }
+                : c;
+            })
+          );
+          setSelectedChefDetail((prev) => {
+            if (!prev) return prev;
+            const entry = countsMap[prev.id];
+            return entry
+              ? { ...prev, followersCount: entry.followersCount, followingCount: entry.followingCount }
+              : prev;
+          });
+        }
+        const selfId = currentChefRef.current?.id;
+        const selfCounts = selfId ? countsMap[selfId] : undefined;
+        const resolvedFollowers =
+          typeof followData.myFollowersCount === 'number'
+            ? followData.myFollowersCount
+            : typeof followData.followersCount === 'number'
+            ? followData.followersCount
+            : selfCounts?.followersCount;
+        const resolvedFollowing =
+          typeof followData.myFollowingCount === 'number'
+            ? followData.myFollowingCount
+            : typeof followData.followingCount === 'number'
+            ? followData.followingCount
+            : selfCounts?.followingCount;
+
+        if (typeof resolvedFollowers === 'number' || typeof resolvedFollowing === 'number') {
           setCurrentChef((prev) =>
             prev
               ? {
                   ...prev,
-                  followersCount: followData.followersCount ?? prev.followersCount,
-                  followingCount: followData.followingCount ?? prev.followingCount,
+                  followersCount: resolvedFollowers ?? prev.followersCount,
+                  followingCount: resolvedFollowing ?? prev.followingCount,
                 }
               : prev
           );
@@ -2302,16 +2410,40 @@ export default function App() {
         .catch(() => {});
 
       try {
+        // Flush any queued admin deletions to Cloud Firestore FIRST before pulling cloud records
+        const pendingQueue = pendingCloudDeletesRef.current;
+        if (isGoogleAdminSessionActive() && pendingQueue.length > 0) {
+          const flushRes = await adminDeleteChefsFromFirestore(pendingQueue).catch(() => ({
+            deletedCount: 0,
+            cloudSynced: false,
+          }));
+          if (flushRes.cloudSynced) {
+            clearPendingCloudDeletes(pendingQueue);
+          }
+        }
+
         const fbUser = auth.currentUser;
         const isAdminCloudUser = Boolean(fbUser?.emailVerified && isBootstrappedAdminEmail(fbUser.email));
-        const [cloudChefs, deletedInfo] = await Promise.all([
+        const [cloudChefsRaw, deletedInfo] = await Promise.all([
           isAdminCloudUser
             ? fetchAllChefsForAdminFromFirestore()
             : fetchRealChefsFromFirestore(),
           fetchDeletedChefsFromFirestore(),
         ]);
 
-        if (!cancelled && (cloudChefs.length > 0 || deletedInfo.ids.size > 0)) {
+        const safeCloudChefs = cloudChefsRaw.filter(
+          (c) => !isChefMatchedByDeletedTombstones(deletedInfo, c) && !isChefLocallyDeleted(c)
+        );
+        const combinedDeletedEntries = [
+          ...deletedInfo.entries,
+          ...pendingCloudDeletesRef.current.map((p) => ({
+            id: p.id,
+            firebaseUid: p.firebaseUid,
+            email: p.email,
+          })),
+        ];
+
+        if (!cancelled && (safeCloudChefs.length > 0 || combinedDeletedEntries.length > 0)) {
           const isCustomPortrait = (src?: string) =>
             Boolean(src && (src.startsWith('data:image/') || src.startsWith('/api/feed/media/')));
 
@@ -2319,13 +2451,12 @@ export default function App() {
             const byKey = new Map<string, Chef>();
             for (const c of prev) {
               const isDeletedLocally =
-                deletedInfo.ids.has(c.id) ||
-                Boolean(c.firebaseUid && deletedInfo.firebaseUids.has(c.firebaseUid));
+                isChefMatchedByDeletedTombstones(deletedInfo, c) || isChefLocallyDeleted(c);
               if (!isDeletedLocally) {
                 byKey.set(c.id, c);
               }
             }
-            for (const c of cloudChefs) {
+            for (const c of safeCloudChefs) {
               const existing = byKey.get(c.id);
               if (!existing) {
                 byKey.set(c.id, c);
@@ -2352,6 +2483,7 @@ export default function App() {
                   phone: existing.phone || c.phone,
                   firebaseUid: existing.firebaseUid || c.firebaseUid,
                   e2eePublicKey: c.e2eePublicKey || existing.e2eePublicKey,
+                  followersCount: Math.max(existing.followersCount ?? 0, c.followersCount ?? 0),
                 });
               }
             }
@@ -2360,24 +2492,36 @@ export default function App() {
             return merged;
           });
 
-          const myCloudMatch = cloudChefs.find(
+          const myCloudMatch = safeCloudChefs.find(
             (c) =>
               c.id === activeChef.id ||
               (activeChef.email && c.email?.toLowerCase() === activeChef.email.toLowerCase())
           );
-          if (
-            myCloudMatch &&
-            isCustomPortrait(myCloudMatch.avatar) &&
-            !isCustomPortrait(activeChef.avatar)
-          ) {
-            setCurrentChef((prev) =>
-              prev ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true } : prev
-            );
-            setSelectedChefDetail((prev) =>
-              prev && prev.id === activeChef.id
-                ? { ...prev, avatar: myCloudMatch.avatar, avatarLocked: true }
-                : prev
-            );
+          if (myCloudMatch) {
+            const needAvatar =
+              isCustomPortrait(myCloudMatch.avatar) && !isCustomPortrait(activeChef.avatar);
+            const cloudFollowers = myCloudMatch.followersCount ?? 0;
+            const needFollowers = cloudFollowers > (activeChef.followersCount ?? 0);
+            if (needAvatar || needFollowers) {
+              setCurrentChef((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...(needAvatar ? { avatar: myCloudMatch.avatar, avatarLocked: true } : {}),
+                      ...(needFollowers ? { followersCount: cloudFollowers } : {}),
+                    }
+                  : prev
+              );
+              setSelectedChefDetail((prev) =>
+                prev && prev.id === activeChef.id
+                  ? {
+                      ...prev,
+                      ...(needAvatar ? { avatar: myCloudMatch.avatar, avatarLocked: true } : {}),
+                      ...(needFollowers ? { followersCount: cloudFollowers } : {}),
+                    }
+                  : prev
+              );
+            }
           }
 
           const syncRes = await fetch('/api/chefs/sync-cloud', {
@@ -2387,8 +2531,8 @@ export default function App() {
               Authorization: `Bearer ${effectiveAdminToken || authToken}`,
             },
             body: JSON.stringify({
-              chefs: cloudChefs,
-              deletedChefs: deletedInfo.entries,
+              chefs: safeCloudChefs,
+              deletedChefs: combinedDeletedEntries,
             }),
           }).catch(() => null);
 
@@ -2887,6 +3031,31 @@ export default function App() {
     setChefs((prev) =>
       prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c))
     );
+    setAdminChefs((prev) =>
+      prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c))
+    );
+    setCurrentChef((prev) =>
+      prev && byId.has(prev.id)
+        ? { ...prev, followersCount: byId.get(prev.id)!.followersCount }
+        : prev
+    );
+    setSelectedChefDetail((prev) =>
+      prev && byId.has(prev.id)
+        ? { ...prev, followersCount: byId.get(prev.id)!.followersCount }
+        : prev
+    );
+    if (isGoogleAdminSessionActive()) {
+      for (const c of updatedChefs) {
+        if (typeof c.followersCount === 'number') {
+          void adminUpdateFollowersInFirestore({
+            id: c.id,
+            firebaseUid: c.firebaseUid,
+            email: c.email,
+            followersCount: c.followersCount,
+          }).catch(() => false);
+        }
+      }
+    }
   };
 
   const handleAdminChefUpdated = (updatedChef: Chef) => {
@@ -2914,10 +3083,11 @@ export default function App() {
       id: string;
       firebaseUid?: string;
       email?: string;
+      deletedIds?: string[];
       registeredCount?: number;
       totalEmailVerified?: number;
     }
-  ) => {
+  ): Promise<{ cloudSynced: boolean; pendingCount: number }> => {
     const matched =
       adminChefs.find((c) => c.id === deletedChefId) || chefs.find((c) => c.id === deletedChefId);
     const firestoreTarget = {
@@ -2925,8 +3095,26 @@ export default function App() {
       firebaseUid: targetMeta?.firebaseUid ?? matched?.firebaseUid,
       email: targetMeta?.email ?? matched?.email,
     };
-    setAdminChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
-    setChefs((prev) => prev.filter((c) => c.id !== deletedChefId));
+    const removedSet = new Set<string>([
+      deletedChefId,
+      ...(targetMeta?.deletedIds || []),
+      ...(firestoreTarget.firebaseUid
+        ? [`chef-g-${firestoreTarget.firebaseUid.slice(0, 24)}`]
+        : []),
+    ]);
+    const isMatched = (c: { id?: string; firebaseUid?: string; email?: string }) =>
+      (c.id && removedSet.has(c.id)) ||
+      Boolean(firestoreTarget.firebaseUid && c.firebaseUid === firestoreTarget.firebaseUid) ||
+      Boolean(
+        firestoreTarget.email &&
+          c.email &&
+          !isBootstrappedAdminEmail(c.email) &&
+          c.email.trim().toLowerCase() === firestoreTarget.email.trim().toLowerCase()
+      );
+
+    queuePendingCloudDeletes([firestoreTarget]);
+    setAdminChefs((prev) => prev.filter((c) => !isMatched(c)));
+    setChefs((prev) => prev.filter((c) => !isMatched(c)));
     if (typeof targetMeta?.registeredCount === 'number') {
       setAdminRegisteredCount(targetMeta.registeredCount);
     } else {
@@ -2936,31 +3124,46 @@ export default function App() {
       setAdminEmailVerifiedCount(targetMeta.totalEmailVerified);
     }
     setAdminTotalCount((c) => Math.max(0, c - 1));
-    setUserPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
-    setCommunityFeedPosts((prev) => prev.filter((p) => p.authorId !== deletedChefId));
-    setRawStories((prev) => prev.filter((s) => s.chefId !== deletedChefId));
-    if (selectedChefId === deletedChefId) {
+    setUserPosts((prev) => prev.filter((p) => !removedSet.has(p.authorId)));
+    setCommunityFeedPosts((prev) => prev.filter((p) => !removedSet.has(p.authorId)));
+    setRawStories((prev) => prev.filter((s) => !removedSet.has(s.chefId)));
+    if (selectedChefId && removedSet.has(selectedChefId)) {
       setSelectedChefId(null);
       setSelectedChefDetail(null);
     }
-    await adminDeleteChefsFromFirestore([firestoreTarget]).catch(() => 0);
+
+    const cloudRes = await adminDeleteChefsFromFirestore([firestoreTarget]).catch(() => ({
+      deletedCount: 0,
+      cloudSynced: false,
+      reason: 'error' as const,
+    }));
+    if (cloudRes.cloudSynced) {
+      clearPendingCloudDeletes([firestoreTarget]);
+    }
+    return {
+      cloudSynced: cloudRes.cloudSynced,
+      pendingCount: cloudRes.cloudSynced ? 0 : Math.max(1, pendingCloudDeletesRef.current.length),
+    };
   };
 
   const handleAdminChefsBulkDeleted = async (
     deletedChefIds: string[],
     targetsMeta?: Array<{ id: string; firebaseUid?: string; email?: string }>,
     serverCounts?: { registeredCount?: number; totalEmailVerified?: number }
-  ) => {
-    if (deletedChefIds.length === 0) return;
+  ): Promise<{ cloudSynced: boolean; pendingCount: number }> => {
+    if (deletedChefIds.length === 0) return { cloudSynced: true, pendingCount: 0 };
     const deletedSet = new Set(deletedChefIds);
     const byId = new Map<string, { id: string; firebaseUid?: string; email?: string }>();
     for (const c of [...adminChefs, ...chefs]) {
       if (deletedSet.has(c.id)) {
         byId.set(c.id, { id: c.id, firebaseUid: c.firebaseUid, email: c.email });
+        if (c.firebaseUid) deletedSet.add(`chef-g-${c.firebaseUid.slice(0, 24)}`);
       }
     }
     for (const t of targetsMeta || []) {
       if (!t.id) continue;
+      deletedSet.add(t.id);
+      if (t.firebaseUid) deletedSet.add(`chef-g-${t.firebaseUid.slice(0, 24)}`);
       const prev = byId.get(t.id);
       byId.set(t.id, {
         id: t.id,
@@ -2971,6 +3174,8 @@ export default function App() {
     for (const id of deletedChefIds) {
       if (!byId.has(id)) byId.set(id, { id });
     }
+    const targetList = Array.from(byId.values());
+    queuePendingCloudDeletes(targetList);
     setAdminChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
     setChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
     if (typeof serverCounts?.registeredCount === 'number') {
@@ -2989,7 +3194,65 @@ export default function App() {
       setSelectedChefId(null);
       setSelectedChefDetail(null);
     }
-    await adminDeleteChefsFromFirestore(Array.from(byId.values())).catch(() => 0);
+
+    const cloudRes = await adminDeleteChefsFromFirestore(targetList).catch(() => ({
+      deletedCount: 0,
+      cloudSynced: false,
+      reason: 'error' as const,
+    }));
+    if (cloudRes.cloudSynced) {
+      clearPendingCloudDeletes(targetList);
+    }
+    return {
+      cloudSynced: cloudRes.cloudSynced,
+      pendingCount: cloudRes.cloudSynced ? 0 : Math.max(targetList.length, pendingCloudDeletesRef.current.length),
+    };
+  };
+
+  const handleConnectGoogleCloudSync = async (): Promise<{
+    ok: boolean;
+    syncedCount?: number;
+    error?: string;
+  }> => {
+    try {
+      const googleAuth = await signInChefWithGoogle();
+      if (!isBootstrappedAdminEmail(googleAuth.email)) {
+        return {
+          ok: false,
+          error: `Signed in as ${googleAuth.email || 'another account'}. Please choose supritamone@gmail.com to sync Cloud Firestore deletions.`,
+        };
+      }
+      const pending = pendingCloudDeletesRef.current;
+      let syncedCount = 0;
+      if (pending.length > 0) {
+        const res = await adminDeleteChefsFromFirestore(pending);
+        syncedCount = res.deletedCount;
+        if (res.cloudSynced) {
+          clearPendingCloudDeletes(pending);
+        }
+      }
+      const deletedInfo = await fetchDeletedChefsFromFirestore();
+      if (effectiveAdminToken && deletedInfo.entries.length > 0) {
+        await fetch('/api/chefs/sync-cloud', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${effectiveAdminToken}`,
+          },
+          body: JSON.stringify({
+            chefs: [],
+            deletedChefs: deletedInfo.entries,
+          }),
+        }).catch(() => null);
+      }
+      await fetchAdminDatabase();
+      return { ok: true, syncedCount };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Google cloud sync could not be completed.',
+      };
+    }
   };
 
   // Merge real-time website-only presence onto every chef profile passed to Feed, Directory & Messenger
@@ -3130,6 +3393,9 @@ export default function App() {
               onStoryBoosted={handleStoryBoosted}
               onBulkStoriesBoosted={handleBulkStoriesBoosted}
               onFollowersBoosted={handleFollowersBoosted}
+              pendingCloudDeletesCount={pendingCloudDeletes.length}
+              isGoogleCloudAdmin={isGoogleAdminSessionActive()}
+              onConnectGoogleCloudSync={handleConnectGoogleCloudSync}
               onBackToApp={() => navigateAdminRoute(false)}
             />
           )}
@@ -3164,7 +3430,15 @@ export default function App() {
     (selectedChefId === currentChef.id ? currentChefWithPresence : null);
   const selectedChef =
     selectedChefBase && selectedChefDetail && selectedChefDetail.id === selectedChefBase.id
-      ? { ...selectedChefDetail, ...selectedChefBase, ...selectedChefDetail }
+      ? {
+          ...selectedChefDetail,
+          ...selectedChefBase,
+          ...selectedChefDetail,
+          followersCount:
+            selectedChefBase.followersCount ?? selectedChefDetail.followersCount ?? 0,
+          followingCount:
+            selectedChefBase.followingCount ?? selectedChefDetail.followingCount ?? 0,
+        }
       : selectedChefBase;
   const unreadMessagesCount = threads.filter((t) => t.unread).length;
 
@@ -3783,6 +4057,8 @@ export default function App() {
     const currentlyFollowing = followingIds.includes(targetChef.id);
     const nextFollowing = !currentlyFollowing;
     const followerDelta = nextFollowing ? 1 : -1;
+    const optimisticFollowers = Math.max(0, (targetChef.followersCount ?? 0) + followerDelta);
+    const optimisticFollowing = Math.max(0, (currentChef.followingCount ?? 0) + followerDelta);
 
     setFollowingIds((prev) =>
       nextFollowing
@@ -3792,16 +4068,30 @@ export default function App() {
     setChefs((prev) =>
       prev.map((c) =>
         c.id === targetChef.id
-          ? { ...c, followersCount: Math.max(0, (c.followersCount ?? 0) + followerDelta) }
+          ? { ...c, followersCount: optimisticFollowers }
           : c.id === currentChef.id
-          ? { ...c, followingCount: Math.max(0, (c.followingCount ?? 0) + followerDelta) }
+          ? { ...c, followingCount: optimisticFollowing }
           : c
       )
     );
-    setCurrentChef((prev) =>
-      prev
-        ? { ...prev, followingCount: Math.max(0, (prev.followingCount ?? 0) + followerDelta) }
+    setAdminChefs((prev) =>
+      prev.map((c) =>
+        c.id === targetChef.id
+          ? { ...c, followersCount: optimisticFollowers }
+          : c.id === currentChef.id
+          ? { ...c, followingCount: optimisticFollowing }
+          : c
+      )
+    );
+    setSelectedChefDetail((prev) =>
+      prev && prev.id === targetChef.id
+        ? { ...prev, followersCount: optimisticFollowers }
+        : prev && prev.id === currentChef.id
+        ? { ...prev, followingCount: optimisticFollowing }
         : prev
+    );
+    setCurrentChef((prev) =>
+      prev ? { ...prev, followingCount: optimisticFollowing } : prev
     );
 
     void saveChefFollowToFirestore(targetChef.id, nextFollowing);
@@ -3829,6 +4119,16 @@ export default function App() {
               prev.map((c) =>
                 c.id === targetChef.id ? { ...c, followersCount: data.followersCount } : c
               )
+            );
+            setAdminChefs((prev) =>
+              prev.map((c) =>
+                c.id === targetChef.id ? { ...c, followersCount: data.followersCount } : c
+              )
+            );
+            setSelectedChefDetail((prev) =>
+              prev && prev.id === targetChef.id
+                ? { ...prev, followersCount: data.followersCount }
+                : prev
             );
           }
           if (typeof data.myFollowingCount === 'number') {
@@ -4401,6 +4701,9 @@ export default function App() {
             onStoryBoosted={handleStoryBoosted}
             onBulkStoriesBoosted={handleBulkStoriesBoosted}
             onFollowersBoosted={handleFollowersBoosted}
+            pendingCloudDeletesCount={pendingCloudDeletes.length}
+            isGoogleCloudAdmin={isGoogleAdminSessionActive()}
+            onConnectGoogleCloudSync={handleConnectGoogleCloudSync}
           />
         )}
       </div>

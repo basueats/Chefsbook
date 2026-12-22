@@ -127,6 +127,10 @@
           "maxLength": 600,
           "description": "ECDH P-256 public key JWK string used by peers to encrypt 1-on-1 private chat messages."
         },
+        "followersCount": {
+          "type": "number",
+          "description": "Optional admin-boosted or persisted follower count (admin-managed)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

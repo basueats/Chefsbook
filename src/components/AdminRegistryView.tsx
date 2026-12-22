@@ -157,21 +157,25 @@ interface AdminRegistryViewProps {
       id: string;
       firebaseUid?: string;
       email?: string;
+      deletedIds?: string[];
       registeredCount?: number;
       totalEmailVerified?: number;
     }
-  ) => Promise<void> | void;
+  ) => Promise<{ cloudSynced: boolean; pendingCount: number } | void> | void;
   onChefsBulkDeleted?: (
     chefIds: string[],
     targets?: Array<{ id: string; firebaseUid?: string; email?: string }>,
     counts?: { registeredCount?: number; totalEmailVerified?: number }
-  ) => Promise<void> | void;
+  ) => Promise<{ cloudSynced: boolean; pendingCount: number } | void> | void;
   onSelectChef: (chef: Chef) => void;
   onPostBoosted?: (post: CommunityPost) => void;
   onBulkBoosted?: () => void;
   onStoryBoosted?: (story: ChefStory) => void;
   onBulkStoriesBoosted?: () => void;
   onFollowersBoosted?: (chefs: Chef[]) => void;
+  pendingCloudDeletesCount?: number;
+  isGoogleCloudAdmin?: boolean;
+  onConnectGoogleCloudSync?: () => Promise<{ ok: boolean; syncedCount?: number; error?: string }>;
   onBackToApp?: () => void;
 }
 
@@ -243,6 +247,9 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   onStoryBoosted,
   onBulkStoriesBoosted,
   onFollowersBoosted,
+  pendingCloudDeletesCount = 0,
+  isGoogleCloudAdmin = false,
+  onConnectGoogleCloudSync,
   onBackToApp,
 }) => {
   // Active console tab: Posts/Reels Boost, Stories/Status Boost, Chefs Control, or Activity & Public Comms
@@ -298,6 +305,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   const [selectedChefIds, setSelectedChefIds] = useState<Set<string>>(() => new Set());
   const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
   const [bulkDeletingBusy, setBulkDeletingBusy] = useState(false);
+  const [syncingGoogleCloud, setSyncingGoogleCloud] = useState(false);
   const [editingChef, setEditingChef] = useState<Chef | null>(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
@@ -598,7 +606,12 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
   };
 
   const handleBoostChefFollowers = async (chefId: string, addFollowers: number) => {
-    if (!adminToken || addFollowers <= 0) return;
+    if (!adminToken) return;
+    const safeAdd = Math.round(Number(addFollowers) || 0);
+    if (safeAdd <= 0) {
+      setBoostNotice('Please enter a follower count greater than 0.');
+      return;
+    }
     setBoostingChefId(chefId);
     setBoostNotice('');
     try {
@@ -608,15 +621,31 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({ addFollowers }),
+        cache: 'no-store',
+        body: JSON.stringify({ addFollowers: safeAdd }),
       });
       const data = await parseJsonSafely(res);
       if (res.ok) {
-        onRefreshDatabase();
-        if (Array.isArray(data.chefs)) {
-          onFollowersBoosted?.(data.chefs as Chef[]);
+        const nextCount = typeof data.followersCount === 'number' ? data.followersCount : undefined;
+        const targetFromState = chefs.find((c) => c.id === chefId);
+        const updatedChefsList: Chef[] =
+          Array.isArray(data.chefs) && data.chefs.length > 0
+            ? (data.chefs as Chef[])
+            : data.chef && typeof data.chef === 'object'
+            ? [data.chef as Chef]
+            : targetFromState && typeof nextCount === 'number'
+            ? [{ ...targetFromState, followersCount: nextCount }]
+            : [];
+        if (updatedChefsList.length > 0) {
+          onFollowersBoosted?.(updatedChefsList);
         }
-        setBoostNotice(`Added +${addFollowers.toLocaleString()} followers to chef profile.`);
+        await onRefreshDatabase();
+        if (consoleTab === 'activity') void fetchAdminActivity();
+        setBoostNotice(
+          typeof nextCount === 'number'
+            ? `Added +${safeAdd.toLocaleString()} followers (now ${nextCount.toLocaleString()} total).`
+            : `Added +${safeAdd.toLocaleString()} followers to chef profile.`
+        );
       } else {
         setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not add followers.');
       }
@@ -781,10 +810,14 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
           data.deletedTarget && typeof data.deletedTarget === 'object'
             ? (data.deletedTarget as { id?: string; firebaseUid?: string; email?: string })
             : undefined;
-        await onChefDeleted?.(deletedId, {
+        const serverDeletedIds = Array.isArray(data.deletedIds)
+          ? (data.deletedIds as string[])
+          : undefined;
+        const deleteOutcome = await onChefDeleted?.(deletedId, {
           id: deletedId,
           firebaseUid: serverTarget?.firebaseUid || target.firebaseUid,
           email: serverTarget?.email || target.email,
+          deletedIds: serverDeletedIds,
           registeredCount:
             typeof data.registeredCount === 'number' ? data.registeredCount : undefined,
           totalEmailVerified:
@@ -802,7 +835,13 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         await onRefreshDatabase();
         void fetchEmailSummaryStats();
         if (consoleTab === 'activity') void fetchAdminActivity();
-        setBoostNotice(`Permanently deleted "${deletedName}" and cleared their posts & stories.`);
+        if (deleteOutcome && !deleteOutcome.cloudSynced) {
+          setBoostNotice(
+            `Deleted "${deletedName}" from server database and queued cloud tombstone. Click "Sync Cloud Deletions" with ${SOLE_ADMIN_EMAIL} Google sign-in to erase from Cloud Firestore.`
+          );
+        } else {
+          setBoostNotice(`Permanently deleted "${deletedName}" across server and Cloud Firestore.`);
+        }
       } else {
         const errMsg = typeof data.error === 'string' ? data.error : 'Could not delete user.';
         setDeleteModalError(errMsg);
@@ -852,7 +891,7 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         const skippedCount = Array.isArray(data.skippedProtectedIds)
           ? data.skippedProtectedIds.length
           : 0;
-        await onChefsBulkDeleted?.(deletedIds, deletedTargets, {
+        const bulkOutcome = await onChefsBulkDeleted?.(deletedIds, deletedTargets, {
           registeredCount:
             typeof data.registeredCount === 'number' ? data.registeredCount : undefined,
           totalEmailVerified:
@@ -864,9 +903,15 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
         await onRefreshDatabase();
         void fetchEmailSummaryStats();
         if (consoleTab === 'activity') void fetchAdminActivity();
-        setBoostNotice(
-          `Permanently deleted ${deletedIds.length.toLocaleString()} selected chef account${deletedIds.length === 1 ? '' : 's'}${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}.`
-        );
+        if (bulkOutcome && !bulkOutcome.cloudSynced) {
+          setBoostNotice(
+            `Deleted ${deletedIds.length.toLocaleString()} chef account${deletedIds.length === 1 ? '' : 's'} from server database and queued cloud cleanup. Click "Sync Cloud Deletions" with ${SOLE_ADMIN_EMAIL} Google sign-in to erase from Cloud Firestore.${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}`
+          );
+        } else {
+          setBoostNotice(
+            `Permanently deleted ${deletedIds.length.toLocaleString()} selected chef account${deletedIds.length === 1 ? '' : 's'} across server and Cloud Firestore.${skippedCount > 0 ? ` (${skippedCount} protected admin kept)` : ''}`
+          );
+        }
       } else {
         const errMsg =
           typeof data.error === 'string' ? data.error : 'Could not delete selected chefs.';
@@ -2533,6 +2578,38 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
 
             return (
               <>
+                {(pendingCloudDeletesCount > 0 || !isGoogleCloudAdmin) && onConnectGoogleCloudSync && (
+                  <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <ShieldCheck className="w-4 h-4 text-[#C85814] shrink-0" />
+                      {pendingCloudDeletesCount > 0
+                        ? `${pendingCloudDeletesCount} deleted profile${pendingCloudDeletesCount === 1 ? '' : 's'} waiting for Google Cloud Firestore sync (${SOLE_ADMIN_EMAIL}).`
+                        : `Connect ${SOLE_ADMIN_EMAIL} via Google once so profile deletions & follower boosts also update Cloud Firestore directly.`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={syncingGoogleCloud}
+                      onClick={async () => {
+                        setSyncingGoogleCloud(true);
+                        const res = await onConnectGoogleCloudSync();
+                        setSyncingGoogleCloud(false);
+                        if (res.ok) {
+                          setBoostNotice(
+                            res.syncedCount && res.syncedCount > 0
+                              ? `Synced ${res.syncedCount} permanent cloud deletion${res.syncedCount === 1 ? '' : 's'} to Firestore.`
+                              : `Google Cloud Admin (${SOLE_ADMIN_EMAIL}) connected for permanent deletions & follower sync.`
+                          );
+                        } else if (res.error) {
+                          setBoostNotice(res.error);
+                        }
+                      }}
+                      className="px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-60 shrink-0"
+                    >
+                      {syncingGoogleCloud ? 'Connecting Google...' : 'Sync Cloud Deletions via Google'}
+                    </button>
+                  </div>
+                )}
+
                 {boostNotice && (
                   <div className="px-5 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-2">

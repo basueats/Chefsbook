@@ -1387,6 +1387,7 @@ export function createApiApp(): express.Express {
       includePrivate: false,
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     const cacheKey = `chefs:${page}:${limit}:${q}:${cuisine}:${shardFilter ?? 'all'}`;
     sendCompressedJson(req, res, result, cacheKey);
   });
@@ -1496,7 +1497,14 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    res.json(getFollowSummaryForChef(chef.id));
+    res.setHeader('Cache-Control', 'no-store');
+    const summary = getFollowSummaryForChef(chef.id);
+    const myCounts = getFollowCountsForChefId(chef.id);
+    res.json({
+      ...summary,
+      myFollowersCount: myCounts.followersCount,
+      myFollowingCount: myCounts.followingCount,
+    });
   });
 
   app.post('/api/chefs/:id/follow', (req, res) => {
@@ -1511,6 +1519,7 @@ export function createApiApp(): express.Express {
       });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const targetId = cleanText(req.params.id, 128);
     const result = toggleFollowChefInDb(chef.id, targetId);
     if (!result.ok) {
@@ -1539,6 +1548,7 @@ export function createApiApp(): express.Express {
       followersCount: result.followersCount,
       followingCount: result.followingCount,
       followingIds: result.followingIds,
+      myFollowersCount: getFollowCountsForChefId(chef.id).followersCount,
       myFollowingCount: result.followingIds.length,
     });
   });
@@ -2752,13 +2762,14 @@ export function createApiApp(): express.Express {
 
     if (scope === 'registered') {
       const regChefs = getAllChefsAdmin();
+      const qLower = q.toLowerCase();
       const filtered = q
         ? regChefs.filter(
             (c) =>
-              c.name.toLowerCase().includes(q.toLowerCase()) ||
-              c.email.toLowerCase().includes(q.toLowerCase()) ||
-              c.phone.toLowerCase().includes(q.toLowerCase()) ||
-              c.currentWorkplace.toLowerCase().includes(q.toLowerCase())
+              (c.name || '').toLowerCase().includes(qLower) ||
+              (c.email || '').toLowerCase().includes(qLower) ||
+              (c.phone || '').toLowerCase().includes(qLower) ||
+              (c.currentWorkplace || '').toLowerCase().includes(qLower)
           )
         : regChefs;
       sendCompressedJson(req, res, {
@@ -3076,8 +3087,8 @@ export function createApiApp(): express.Express {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    deletePostsByAuthorIdsInDb([result.deletedId]);
-    deleteStoriesByChefIdsInDb([result.deletedId]);
+    deletePostsByAuthorIdsInDb(result.deletedIds);
+    deleteStoriesByChefIdsInDb(result.deletedIds);
     const regChefs = getAllChefsAdmin();
     res.json({
       ...result,
@@ -3106,13 +3117,20 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
     const chefId = cleanText(req.params.id, 128);
     const addFollowers =
       typeof req.body?.addFollowers === 'number' ? req.body.addFollowers : undefined;
     const setFollowers =
       typeof req.body?.setFollowers === 'number' ? req.body.setFollowers : undefined;
     const result = boostChefFollowersInDb(chefId, { addFollowers, setFollowers });
-    res.json(result);
+    res.json({
+      ok: true,
+      chefId: result.chefId,
+      followersCount: result.followersCount,
+      chef: result.chef,
+      chefs: result.chef ? [result.chef] : [],
+    });
   });
 
   // Admin Campaign: Send direct message + notification exclusively to chefs under 60% profile completeness
