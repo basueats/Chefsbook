@@ -134,13 +134,14 @@ service cloud.firestore {
           'image', 'externalUrl', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'authorUid', 'visibility', 'authorName', 'authorRole', 'authorWorkplace',
+          'id', 'authorUid', 'authorChefId', 'visibility', 'authorName', 'authorRole', 'authorWorkplace',
           'authorExperienceYears', 'authorAvatar', 'city', 'category', 'title', 'body',
-          'image', 'externalUrl', 'likes', 'views', 'boostScore', 'isBoosted',
+          'image', 'video', 'externalUrl', 'likes', 'views', 'boostScore', 'isBoosted',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidId(data.authorUid) &&
+        (!('authorChefId' in data) || isValidId(data.authorChefId)) &&
         data.visibility == 'public' &&
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
         data.authorRole is string && data.authorRole.size() <= 100 &&
@@ -152,6 +153,7 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 3000 &&
         data.image is string && data.image.size() <= 450000 &&
+        (!('video' in data) || (data.video is string && data.video.size() <= 500)) &&
         data.externalUrl is string && data.externalUrl.size() <= 500 &&
         (!('likes' in data) || (data.likes is number && data.likes >= 0 && data.likes <= 10000000)) &&
         (!('views' in data) || (data.views is number && data.views >= 0 && data.views <= 100000000)) &&
@@ -338,6 +340,17 @@ service cloud.firestore {
         data.deletedAt is timestamp;
     }
 
+    // Validation Blueprint: ChefFollowerBoost (admin-managed persistent follower overrides, zero PII)
+    function isValidChefFollowerBoost(data) {
+      return data.keys().hasAll(['chefId', 'followersCount', 'visibility', 'updatedAt']) &&
+        data.keys().hasOnly(['chefId', 'firebaseUid', 'followersCount', 'visibility', 'updatedAt']) &&
+        isValidId(data.chefId) &&
+        (!('firebaseUid' in data) || isValidId(data.firebaseUid)) &&
+        data.followersCount is number && data.followersCount >= 0 && data.followersCount <= 50000000 &&
+        data.visibility == 'public' &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection 1: Public Chef Profiles (zero PII; real chefs directory + E2EE public key)
     match /chefsPublic/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
@@ -440,7 +453,7 @@ service cloud.firestore {
           (
             isOwner(existing().authorUid) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'body', 'category', 'image', 'authorAvatar', 'externalUrl', 'updatedAt'
+              'title', 'body', 'category', 'image', 'video', 'authorAvatar', 'externalUrl', 'updatedAt'
             ])
           ) ||
           isAdmin()
@@ -638,6 +651,28 @@ service cloud.firestore {
         isValidDeletedChef(incoming()) &&
         incoming().id == existing().id &&
         incoming().deletedAt == request.time;
+
+      allow delete: if isVerifiedUser() && isValidId(chefId) && isAdmin();
+    }
+
+    // Collection 12: Persistent Admin-Boosted Follower Counts (zero PII)
+    match /chefFollowerBoosts/{chefId} {
+      allow get: if isSignedIn() && isValidId(chefId);
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isVerifiedUser() &&
+        isValidId(chefId) &&
+        isAdmin() &&
+        isValidChefFollowerBoost(incoming()) &&
+        incoming().chefId == chefId &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(chefId) &&
+        isAdmin() &&
+        isValidChefFollowerBoost(incoming()) &&
+        incoming().chefId == existing().chefId &&
+        incoming().updatedAt == request.time;
 
       allow delete: if isVerifiedUser() && isValidId(chefId) && isAdmin();
     }

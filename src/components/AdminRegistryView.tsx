@@ -172,7 +172,7 @@ interface AdminRegistryViewProps {
   onBulkBoosted?: () => void;
   onStoryBoosted?: (story: ChefStory) => void;
   onBulkStoriesBoosted?: () => void;
-  onFollowersBoosted?: (chefs: Chef[]) => void;
+  onFollowersBoosted?: (chefs: Chef[]) => Promise<boolean> | boolean | void;
   pendingCloudDeletesCount?: number;
   isGoogleCloudAdmin?: boolean;
   onConnectGoogleCloudSync?: () => Promise<{ ok: boolean; syncedCount?: number; error?: string }>;
@@ -636,15 +636,21 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             : targetFromState && typeof nextCount === 'number'
             ? [{ ...targetFromState, followersCount: nextCount }]
             : [];
-        if (updatedChefsList.length > 0) {
-          onFollowersBoosted?.(updatedChefsList);
+        let cloudSaved = false;
+        if (updatedChefsList.length > 0 && onFollowersBoosted) {
+          cloudSaved = Boolean(await Promise.resolve(onFollowersBoosted(updatedChefsList)));
         }
         await onRefreshDatabase();
         if (consoleTab === 'activity') void fetchAdminActivity();
+        const cloudNote = cloudSaved
+          ? ' Saved to Cloud Firestore.'
+          : isGoogleCloudAdmin
+          ? ''
+          : ' Sign in via Google Admin Cloud Sync to persist across server restarts.';
         setBoostNotice(
           typeof nextCount === 'number'
-            ? `Added +${safeAdd.toLocaleString()} followers (now ${nextCount.toLocaleString()} total).`
-            : `Added +${safeAdd.toLocaleString()} followers to chef profile.`
+            ? `Added +${safeAdd.toLocaleString()} followers (now ${nextCount.toLocaleString()} total).${cloudNote}`
+            : `Added +${safeAdd.toLocaleString()} followers to chef profile.${cloudNote}`
         );
       } else {
         setBoostNotice(typeof data.error === 'string' ? data.error : 'Could not add followers.');

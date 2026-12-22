@@ -342,7 +342,7 @@ export async function compressFeedImageForCloud(file: File): Promise<string> {
   let result = '';
   for (const [dim, quality] of passes) {
     result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
-    if (result.length <= 380_000) {
+    if (result.length <= 350_000) {
       return result;
     }
   }

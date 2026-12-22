@@ -427,6 +427,47 @@ export function boostChefFollowersInDb(
   return { chefId: cleanTarget, followersCount: totalFollowers, chef: updatedChef };
 }
 
+export function applyFollowerBoostsMapFromCloud(
+  boostMap: Record<string, number>,
+  options?: { allowedChefId?: string; isAdmin?: boolean }
+): number {
+  if (!boostMap || typeof boostMap !== 'object') return 0;
+  let updated = 0;
+  let dbDirty = false;
+  const nextDb = [...chefsDb];
+  for (const [rawId, rawCount] of Object.entries(boostMap)) {
+    const cleanId = rawId.trim();
+    const count = Math.round(Number(rawCount) || 0);
+    if (!cleanId || !Number.isFinite(count) || count <= 0) continue;
+    if (!options?.isAdmin && options?.allowedChefId && cleanId !== options.allowedChefId) continue;
+    if (isChefDeletedTombstone(cleanId)) continue;
+    let directFollowers = 0;
+    for (const list of Object.values(followStore.followingByChef)) {
+      if (Array.isArray(list) && list.includes(cleanId)) directFollowers += 1;
+    }
+    const desiredBoost = Math.max(0, Math.min(50_000_000, count - directFollowers));
+    const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[cleanId]) || 0);
+    if (desiredBoost > currentBoost) {
+      followStore.followerBoostByChef[cleanId] = desiredBoost;
+      updated += 1;
+    }
+    const idx = nextDb.findIndex((c) => c.id === cleanId);
+    if (idx !== -1 && (nextDb[idx].followersCount ?? 0) < count) {
+      nextDb[idx] = { ...nextDb[idx], followersCount: count };
+      dbDirty = true;
+    }
+  }
+  if (updated > 0) {
+    persistFollowStore(true);
+  }
+  if (dbDirty) {
+    saveDb(nextDb, { immediate: true });
+  } else if (updated > 0) {
+    invalidateReadCache();
+  }
+  return updated;
+}
+
 export function getFollowerIdsForChef(targetChefId: string): string[] {
   const cleanTarget = targetChefId.trim();
   if (!cleanTarget) return [];
@@ -1200,8 +1241,38 @@ export function mergeCloudChefIntoDb(
     }
   }
 
-  // Never let an unprivileged cloud sync overwrite an already-complete real chef profile
-  if (existing && isChefProfileComplete(existing) && !allowOverwriteComplete) {
+  const isPlaceholderTitle = (v?: string) => {
+    const s = (v || '').trim();
+    return !s || s === 'Chef' || s === 'Chef Member' || s === 'Executive Chef';
+  };
+  const isPlaceholderWorkplace = (v?: string) => {
+    const s = (v || '').trim();
+    return !s || s === 'Independent Kitchen' || s === 'Independent Culinary Studio';
+  };
+  const isPlaceholderCity = (v?: string) => {
+    const s = (v || '').trim();
+    return !s || s === 'Global';
+  };
+  const isPlaceholderCountry = (v?: string) => {
+    const s = (v || '').trim();
+    return !s || s === 'International';
+  };
+  const isPlaceholderBio = (v?: string) => {
+    const s = (v || '').trim();
+    return !s || /^Chef .+ on Chefsbook\.?$/i.test(s);
+  };
+  const isPlaceholderCuisines = (arr?: string[]) =>
+    !Array.isArray(arr) ||
+    arr.length === 0 ||
+    (arr.length === 1 && String(arr[0]).trim() === 'International');
+  const isPlaceholderLanguages = (arr?: string[]) =>
+    !Array.isArray(arr) ||
+    arr.length === 0 ||
+    (arr.length === 1 && String(arr[0]).trim() === 'English');
+
+  // If unprivileged caller syncs an already-complete chef, only allow safe enrichment of missing/placeholder fields
+  const existingHasAddedDetails = existing ? hasAddedProfileDetails(existing) : false;
+  if (existing && isChefProfileComplete(existing) && !allowOverwriteComplete && existingHasAddedDetails) {
     return enrichChefWithFollows(existing);
   }
 
@@ -1229,59 +1300,102 @@ export function mergeCloudChefIntoDb(
       ? incoming.phone.trim().slice(0, 30)
       : '';
 
+  const pickBetterText = (
+    incVal: unknown,
+    extVal: string | undefined,
+    isPlaceholder: (s?: string) => boolean,
+    maxLen: number,
+    fallback: string
+  ) => {
+    const incClean = typeof incVal === 'string' ? incVal.trim().slice(0, maxLen) : '';
+    const extClean = typeof extVal === 'string' ? extVal.trim().slice(0, maxLen) : '';
+    if (!allowOverwriteComplete && extClean && !isPlaceholder(extClean)) {
+      return extClean;
+    }
+    if (incClean && !isPlaceholder(incClean)) return incClean;
+    if (extClean && !isPlaceholder(extClean)) return extClean;
+    return incClean || extClean || fallback;
+  };
+
+  const incomingCuisines = Array.isArray(incoming.cuisines)
+    ? incoming.cuisines.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
+    : [];
+  const nextCuisines =
+    !isPlaceholderCuisines(incomingCuisines)
+      ? incomingCuisines
+      : existing?.cuisines && !isPlaceholderCuisines(existing.cuisines)
+      ? existing.cuisines
+      : incomingCuisines.length > 0
+      ? incomingCuisines
+      : existing?.cuisines?.length
+      ? existing.cuisines
+      : ['International'];
+
+  const incomingLanguages = Array.isArray(incoming.languages)
+    ? incoming.languages.map((l) => String(l).trim()).filter(Boolean).slice(0, 10)
+    : [];
+  const nextLanguages =
+    !isPlaceholderLanguages(incomingLanguages)
+      ? incomingLanguages
+      : existing?.languages && !isPlaceholderLanguages(existing.languages)
+      ? existing.languages
+      : incomingLanguages.length > 0
+      ? incomingLanguages
+      : existing?.languages?.length
+      ? existing.languages
+      : ['English'];
+
+  const incomingExp =
+    typeof incoming.experienceYears === 'number' &&
+    Number.isFinite(incoming.experienceYears) &&
+    incoming.experienceYears >= 0 &&
+    incoming.experienceYears <= 60
+      ? Math.round(incoming.experienceYears)
+      : 0;
+  const existingExp =
+    typeof existing?.experienceYears === 'number' &&
+    Number.isFinite(existing.experienceYears) &&
+    existing.experienceYears >= 0
+      ? Math.round(existing.experienceYears)
+      : 0;
+
   const merged: Chef = {
     id: existing?.id || cleanId,
     name: cleanName.slice(0, 80) || existing?.name || 'Chef',
     email: normalizedEmail || existing?.email || '',
     phone: incomingPhone || existing?.phone || '',
-    currentWorkplace:
-      typeof incoming.currentWorkplace === 'string' && incoming.currentWorkplace.trim()
-        ? incoming.currentWorkplace.trim().slice(0, 120)
-        : existing?.currentWorkplace || 'Independent Culinary Studio',
-    title:
-      typeof incoming.title === 'string' && incoming.title.trim()
-        ? incoming.title.trim().slice(0, 100)
-        : existing?.title || 'Chef',
-    city:
-      typeof incoming.city === 'string' && incoming.city.trim()
-        ? incoming.city.trim().slice(0, 60)
-        : existing?.city || 'Global',
-    country:
-      typeof incoming.country === 'string' && incoming.country.trim()
-        ? incoming.country.trim().slice(0, 60)
-        : existing?.country || 'International',
+    currentWorkplace: pickBetterText(
+      incoming.currentWorkplace,
+      existing?.currentWorkplace,
+      isPlaceholderWorkplace,
+      120,
+      'Independent Culinary Studio'
+    ),
+    title: pickBetterText(incoming.title, existing?.title, isPlaceholderTitle, 100, 'Chef'),
+    city: pickBetterText(incoming.city, existing?.city, isPlaceholderCity, 60, 'Global'),
+    country: pickBetterText(
+      incoming.country,
+      existing?.country,
+      isPlaceholderCountry,
+      60,
+      'International'
+    ),
     avatar: safeAvatar,
     avatarLocked: chosenAvatar.avatarLocked || Boolean(existing?.avatarLocked),
-    cuisines:
-      Array.isArray(incoming.cuisines) && incoming.cuisines.length > 0
-        ? incoming.cuisines.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
-        : existing?.cuisines?.length
-        ? existing.cuisines
-        : ['International'],
+    cuisines: nextCuisines,
     experienceYears:
-      typeof incoming.experienceYears === 'number' &&
-      Number.isFinite(incoming.experienceYears) &&
-      incoming.experienceYears >= 0 &&
-      incoming.experienceYears <= 60
-        ? Math.round(incoming.experienceYears)
-        : typeof existing?.experienceYears === 'number' && existing.experienceYears >= 0
-        ? existing.experienceYears
-        : 0,
+      !allowOverwriteComplete && existingExp > 0
+        ? existingExp
+        : incomingExp > 0
+        ? incomingExp
+        : existingExp,
     verified: Boolean(existing?.verified || incoming.verified),
     emailVerified: Boolean(existing?.emailVerified ?? incoming.emailVerified ?? true),
     profileCompleted: true,
     registeredAt: existing?.registeredAt || incoming.registeredAt || nowIso,
     lastLoginAt: existing?.lastLoginAt || incoming.lastLoginAt || nowIso,
-    bio:
-      typeof incoming.bio === 'string' && incoming.bio.trim()
-        ? incoming.bio.trim().slice(0, 1200)
-        : existing?.bio || '',
-    languages:
-      Array.isArray(incoming.languages) && incoming.languages.length > 0
-        ? incoming.languages.map((l) => String(l).trim()).filter(Boolean).slice(0, 10)
-        : existing?.languages?.length
-        ? existing.languages
-        : ['English'],
+    bio: pickBetterText(incoming.bio, existing?.bio, isPlaceholderBio, 1200, ''),
+    languages: nextLanguages,
     headline:
       typeof incoming.headline === 'string' && incoming.headline.trim()
         ? incoming.headline.trim().slice(0, 140)
@@ -1328,6 +1442,12 @@ export function mergeCloudChefIntoDb(
       typeof incoming.e2eePublicKey === 'string' && incoming.e2eePublicKey.trim().length <= 600
         ? incoming.e2eePublicKey.trim()
         : existing?.e2eePublicKey,
+    followersCount: Math.max(
+      existing?.followersCount ?? 0,
+      typeof incoming.followersCount === 'number' && Number.isFinite(incoming.followersCount)
+        ? Math.round(incoming.followersCount)
+        : 0
+    ),
     accountStatus: existing?.accountStatus,
     moderationReason: existing?.moderationReason,
     moderatedAt: existing?.moderatedAt,
@@ -2083,8 +2203,9 @@ export function persistChefAvatarDataUrl(chefId: string, dataUrl: string): strin
     compact
   );
   if (!match) return dataUrl;
-  // Keep portraits up to 500KB inline in JSON & Firestore so they NEVER disappear across container restarts or preview/prod switches
-  if (compact.length <= 500_000) {
+  // Keep portraits inline in JSON & Firestore (up to 650KB on serverless, 500KB local) so they NEVER disappear across container restarts
+  const maxInlineAvatarLen = IS_SERVERLESS ? 650_000 : 500_000;
+  if (compact.length <= maxInlineAvatarLen) {
     return compact;
   }
   const rawSubtype = match[1].toLowerCase();
@@ -3199,7 +3320,8 @@ async function fetchChefProfileFromFirestoreRest(params: {
   };
 
   try {
-    const [pubRes, privRes] = await Promise.all([
+    const deterministicId = `chef-g-${params.uid.slice(0, 24)}`;
+    const [pubRes, privRes, boostRes] = await Promise.all([
       fetch(`${baseUrl}/chefsPublic/${encodeURIComponent(params.uid)}`, {
         headers,
         signal: AbortSignal.timeout(7000),
@@ -3208,14 +3330,21 @@ async function fetchChefProfileFromFirestoreRest(params: {
         headers,
         signal: AbortSignal.timeout(7000),
       }),
+      fetch(`${baseUrl}/chefFollowerBoosts/${encodeURIComponent(deterministicId)}`, {
+        headers,
+        signal: AbortSignal.timeout(7000),
+      }).catch(() => null),
     ]);
 
     const pubDoc = pubRes.ok ? ((await pubRes.json()) as FirestoreRestDocument) : null;
     const privDoc = privRes.ok ? ((await privRes.json()) as FirestoreRestDocument) : null;
+    const boostDoc =
+      boostRes && boostRes.ok ? ((await boostRes.json()) as FirestoreRestDocument) : null;
     const pub = pubDoc?.fields;
     const priv = privDoc?.fields;
+    const boostFields = boostDoc?.fields;
 
-    if (!pub && !priv) return null;
+    if (!pub && !priv && !boostFields) return null;
 
     const restoredName = readFsString(pub, 'name') || params.fallbackName;
     const restoredEmail = normalizeEmail(readFsString(priv, 'email')) || params.email;
@@ -3229,7 +3358,7 @@ async function fetchChefProfileFromFirestoreRest(params: {
       rawFsAvatar && !isMissingLocalChefAvatar(rawFsAvatar) ? rawFsAvatar : '';
     const restoredAvatar =
       (usableFsAvatar && usableFsAvatar.startsWith('data:image/')
-        ? persistChefAvatarDataUrl(`chef-g-${params.uid.slice(0, 24)}`, usableFsAvatar)
+        ? persistChefAvatarDataUrl(deterministicId, usableFsAvatar)
         : usableFsAvatar) ||
       params.fallbackPhoto ||
       '';
@@ -3248,9 +3377,11 @@ async function fetchChefProfileFromFirestoreRest(params: {
     const restoredIntroDuration = readFsNumber(pub, 'introVideoDurationSec');
     const restoredIntroVideoTitle = readFsString(pub, 'introVideoTitle');
     const restoredCreatedAt = readFsString(pub, 'createdAt') || readFsString(priv, 'createdAt') || params.nowIso;
+    const pubFollowers = Math.max(0, Math.round(readFsNumber(pub, 'followersCount')));
+    const boostFollowers = Math.max(0, Math.round(readFsNumber(boostFields, 'followersCount')));
 
     const restoredChef: Chef = {
-      id: `chef-g-${params.uid.slice(0, 24)}`,
+      id: deterministicId,
       firebaseUid: params.uid,
       name: restoredName.slice(0, 80),
       email: restoredEmail,
@@ -3283,12 +3414,44 @@ async function fetchChefProfileFromFirestoreRest(params: {
           ? Math.round(restoredIntroDuration)
           : undefined,
       introVideoTitle: restoredIntroVideoTitle ? restoredIntroVideoTitle.slice(0, 140) : undefined,
-      followersCount: Math.max(0, Math.round(readFsNumber(pub, 'followersCount'))),
+      followersCount: Math.max(pubFollowers, boostFollowers),
     };
     restoredChef.profileCompleted = isChefProfileComplete(restoredChef);
     return restoredChef;
   } catch (err) {
     console.warn('[Firestore Profile Restore Warning]', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function hydrateChefFollowerBoostFromFirestoreRest(params: {
+  chefId: string;
+  idToken: string;
+}): Promise<number | null> {
+  if (!FIREBASE_PROJECT_ID || !params.chefId || !params.idToken) return null;
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents`;
+  try {
+    const res = await fetch(
+      `${baseUrl}/chefFollowerBoosts/${encodeURIComponent(params.chefId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${params.idToken}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!res.ok) return null;
+    const docJson = (await res.json()) as FirestoreRestDocument;
+    const count = Math.max(0, Math.round(readFsNumber(docJson.fields, 'followersCount')));
+    if (count > 0) {
+      applyFollowerBoostsMapFromCloud({ [params.chefId]: count }, { isAdmin: true });
+      return count;
+    }
+    return null;
+  } catch {
     return null;
   }
 }
@@ -3379,9 +3542,9 @@ export async function authenticateWithFirebaseGoogle(params: {
       };
     }
 
-    // Always attempt Cloud Firestore profile recovery if missing locally or incomplete locally
+    // Always restore Cloud Firestore profile & boosts on Google sign-in so cold-container defaults never mask saved profiles
     let cloudRestored: Chef | null = null;
-    if (firebaseUid && (!existing || !isChefProfileComplete(existing))) {
+    if (firebaseUid) {
       cloudRestored = await fetchChefProfileFromFirestoreRest({
         uid: firebaseUid,
         idToken,
@@ -3408,34 +3571,85 @@ export async function authenticateWithFirebaseGoogle(params: {
       const nextLoginCount = existing
         ? Math.max(1, Number(existing.loginCount) || 1) + 1
         : 2;
+
+      const isPlaceholderTitleG = (v?: string) => {
+        const s = (v || '').trim();
+        return !s || s === 'Chef' || s === 'Chef Member' || s === 'Executive Chef';
+      };
+      const isPlaceholderWorkplaceG = (v?: string) => {
+        const s = (v || '').trim();
+        return !s || s === 'Independent Kitchen' || s === 'Independent Culinary Studio';
+      };
+      const isPlaceholderCityG = (v?: string) => {
+        const s = (v || '').trim();
+        return !s || s === 'Global';
+      };
+      const isPlaceholderCountryG = (v?: string) => {
+        const s = (v || '').trim();
+        return !s || s === 'International';
+      };
+      const isPlaceholderBioG = (v?: string) => {
+        const s = (v || '').trim();
+        return !s || /^Chef .+ on Chefsbook\.?$/i.test(s);
+      };
+      const isPlaceholderCuisinesG = (arr?: string[]) =>
+        !Array.isArray(arr) || arr.length === 0 || (arr.length === 1 && String(arr[0]).trim() === 'International');
+      const isPlaceholderLanguagesG = (arr?: string[]) =>
+        !Array.isArray(arr) || arr.length === 0 || (arr.length === 1 && String(arr[0]).trim() === 'English');
+
+      const pickNonPlaceholderG = (
+        a: string | undefined,
+        b: string | undefined,
+        isPl: (v?: string) => boolean,
+        fallback: string
+      ) => {
+        if (!isPl(a)) return a!.trim();
+        if (!isPl(b)) return b!.trim();
+        return (a || '').trim() || (b || '').trim() || fallback;
+      };
+
+      const existingExpG =
+        typeof existing?.experienceYears === 'number' && existing.experienceYears >= 0
+          ? existing.experienceYears
+          : 0;
+      const cloudExpG =
+        typeof cloudRestored?.experienceYears === 'number' && cloudRestored.experienceYears >= 0
+          ? cloudRestored.experienceYears
+          : 0;
+
       const mergedChef: Chef = {
         id: existing?.id || cloudRestored?.id || deterministicId,
         name: existing?.name?.trim() || cloudRestored?.name?.trim() || displayName,
         email,
         phone: existing?.phone?.trim() || cloudRestored?.phone?.trim() || '',
-        currentWorkplace:
-          existing?.currentWorkplace?.trim() ||
-          cloudRestored?.currentWorkplace?.trim() ||
-          'Independent Kitchen',
-        title: existing?.title?.trim() || cloudRestored?.title?.trim() || 'Chef',
-        city: existing?.city?.trim() || cloudRestored?.city?.trim() || 'Global',
-        country: existing?.country?.trim() || cloudRestored?.country?.trim() || 'International',
+        currentWorkplace: pickNonPlaceholderG(
+          existing?.currentWorkplace,
+          cloudRestored?.currentWorkplace,
+          isPlaceholderWorkplaceG,
+          'Independent Kitchen'
+        ),
+        title: pickNonPlaceholderG(existing?.title, cloudRestored?.title, isPlaceholderTitleG, 'Chef'),
+        city: pickNonPlaceholderG(existing?.city, cloudRestored?.city, isPlaceholderCityG, 'Global'),
+        country: pickNonPlaceholderG(
+          existing?.country,
+          cloudRestored?.country,
+          isPlaceholderCountryG,
+          'International'
+        ),
         avatar: chosenAvatar.avatar,
         avatarLocked:
           chosenAvatar.avatarLocked ||
           Boolean(existing?.avatarLocked || cloudRestored?.avatarLocked),
-        cuisines:
-          existing?.cuisines && existing.cuisines.length > 0
-            ? existing.cuisines
-            : cloudRestored?.cuisines && cloudRestored.cuisines.length > 0
-            ? cloudRestored.cuisines
-            : ['International'],
-        experienceYears:
-          typeof existing?.experienceYears === 'number' && existing.experienceYears >= 0
-            ? existing.experienceYears
-            : typeof cloudRestored?.experienceYears === 'number' && cloudRestored.experienceYears >= 0
-            ? cloudRestored.experienceYears
-            : 0,
+        cuisines: !isPlaceholderCuisinesG(existing?.cuisines)
+          ? existing!.cuisines
+          : !isPlaceholderCuisinesG(cloudRestored?.cuisines)
+          ? cloudRestored!.cuisines
+          : existing?.cuisines?.length
+          ? existing.cuisines
+          : cloudRestored?.cuisines?.length
+          ? cloudRestored.cuisines
+          : ['International'],
+        experienceYears: Math.max(existingExpG, cloudExpG),
         verified: true,
         emailVerified: true,
         profileCompleted: true,
@@ -3443,16 +3657,21 @@ export async function authenticateWithFirebaseGoogle(params: {
         emailVerifiedAt: base.emailVerifiedAt || nowIso,
         registeredAt: base.registeredAt || nowIso,
         lastLoginAt: nowIso,
-        bio:
-          existing?.bio?.trim() ||
-          cloudRestored?.bio?.trim() ||
-          `Chef ${displayName} on Chefsbook.`,
-        languages:
-          existing?.languages?.length
-            ? existing.languages
-            : cloudRestored?.languages?.length
-            ? cloudRestored.languages
-            : ['English'],
+        bio: pickNonPlaceholderG(
+          existing?.bio,
+          cloudRestored?.bio,
+          isPlaceholderBioG,
+          `Chef ${displayName} on Chefsbook.`
+        ),
+        languages: !isPlaceholderLanguagesG(existing?.languages)
+          ? existing!.languages
+          : !isPlaceholderLanguagesG(cloudRestored?.languages)
+          ? cloudRestored!.languages
+          : existing?.languages?.length
+          ? existing.languages
+          : cloudRestored?.languages?.length
+          ? cloudRestored.languages
+          : ['English'],
         headline: existing?.headline || cloudRestored?.headline,
         certifications: existing?.certifications?.length
           ? existing.certifications

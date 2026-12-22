@@ -397,7 +397,8 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
           chefs: Array.isArray(data.chefs) ? (data.chefs as Chef[]) : [],
           totalChefsCapacity:
             typeof data.totalChefsCapacity === 'number' ? data.totalChefsCapacity : undefined,
-          uploadedAvatarDataUrl,
+          uploadedAvatarDataUrl:
+            uploadedAvatarDataUrl || (avatar.startsWith('data:image/') ? avatar : undefined),
         })
       );
     } catch {

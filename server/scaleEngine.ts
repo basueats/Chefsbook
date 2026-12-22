@@ -160,9 +160,9 @@ export function persistOversizedBase64ImageToDisk(
   if (!rawImage || typeof rawImage !== 'string') return rawImage;
   const trimmed = rawImage.trim();
   if (!trimmed.startsWith('data:image/')) return trimmed;
-  // Keep compact <= 360KB compressed images inline so Firestore + browser caches always have them,
-  // and extract multi-megabyte legacy images (like early raw uploads) to fast disk-served media files.
-  if (trimmed.length <= 360_000) return trimmed;
+  // Keep compact compressed images inline (up to 650KB on serverless, 450KB local) so Firestore + cold containers always keep them
+  const maxInlineBytes = IS_SERVERLESS ? 650_000 : 450_000;
+  if (trimmed.length <= maxInlineBytes) return trimmed;
   const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed);
   if (!match) return trimmed;
   try {
@@ -986,6 +986,105 @@ export function addUserCommunityPost(post: CommunityPost): CommunityPost {
   invalidateReadCache();
   scheduleFeedPersist(true);
   return applySavedInteractions(stamped);
+}
+
+export function mergeCloudPostsIntoDb(
+  incomingPosts: CommunityPost[],
+  options?: { allowedAuthorId?: string; isAdmin?: boolean }
+): { inserted: number; updated: number } {
+  if (!Array.isArray(incomingPosts) || incomingPosts.length === 0) {
+    return { inserted: 0, updated: 0 };
+  }
+  const deletedPostIds = new Set(feedMutations.deletedPostIds || []);
+  const deletedAuthors = getDeletedAuthorsSet();
+  const byId = new Map<string, number>();
+  feedMutations.userPosts.forEach((p, idx) => byId.set(p.id, idx));
+
+  let inserted = 0;
+  let updated = 0;
+  for (const raw of incomingPosts.slice(0, 250)) {
+    if (!raw || typeof raw.id !== 'string' || typeof raw.authorId !== 'string') continue;
+    const id = raw.id.trim().slice(0, 120);
+    const authorId = raw.authorId.trim().slice(0, 128);
+    const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 180) : '';
+    const body = typeof raw.body === 'string' ? raw.body.trim().slice(0, 3000) : '';
+    if (!id || !authorId || !title || !body) continue;
+    if (deletedPostIds.has(id) || deletedAuthors.has(authorId)) continue;
+    if (!options?.isAdmin && options?.allowedAuthorId && authorId !== options.allowedAuthorId) {
+      continue;
+    }
+
+    const safeImage = persistOversizedBase64ImageToDisk(id, typeof raw.image === 'string' ? raw.image : undefined);
+    const safeVideo = typeof raw.video === 'string' && raw.video.trim() ? raw.video.trim().slice(0, 500) : undefined;
+    const existingIdx = byId.get(id);
+    if (existingIdx !== undefined) {
+      const existing = feedMutations.userPosts[existingIdx];
+      const existingMissingImage = !existing.image || existing.image.startsWith('/api/feed/media/');
+      const nextImage =
+        safeImage && (!existing.image || (existingMissingImage && safeImage.startsWith('data:image/')))
+          ? safeImage
+          : existing.image;
+      const nextVideo = existing.video || safeVideo;
+      const nextLikes = Math.max(existing.likes ?? 0, Number(raw.likes) || 0);
+      const nextViews = Math.max(existing.views ?? 0, Number(raw.views) || 0);
+      const nextBoost = Math.max(existing.boostScore ?? 0, Number(raw.boostScore) || 0);
+      const nextIsBoosted = Boolean(existing.isBoosted || raw.isBoosted);
+      if (
+        nextImage !== existing.image ||
+        nextVideo !== existing.video ||
+        nextLikes !== (existing.likes ?? 0) ||
+        nextViews !== (existing.views ?? 0) ||
+        nextBoost !== (existing.boostScore ?? 0) ||
+        nextIsBoosted !== Boolean(existing.isBoosted)
+      ) {
+        feedMutations.userPosts[existingIdx] = {
+          ...existing,
+          image: nextImage,
+          video: nextVideo,
+          likes: nextLikes,
+          views: nextViews,
+          boostScore: nextBoost,
+          isBoosted: nextIsBoosted,
+        };
+        updated += 1;
+      }
+    } else {
+      const stamped: CommunityPost = {
+        ...raw,
+        id,
+        authorId,
+        title,
+        body,
+        image: safeImage,
+        video: safeVideo,
+        isUserPost: true,
+        createdAtMs:
+          typeof raw.createdAtMs === 'number' && Number.isFinite(raw.createdAtMs)
+            ? raw.createdAtMs
+            : Date.now(),
+        likes: Math.max(0, Math.round(Number(raw.likes) || 1)),
+        views: Math.max(1, Math.round(Number(raw.views) || 12)),
+        shares: Math.max(0, Math.round(Number(raw.shares) || 0)),
+        boostScore: Math.max(0, Math.round(Number(raw.boostScore) || 0)),
+        isBoosted: Boolean(raw.isBoosted),
+        comments: Array.isArray(raw.comments) ? raw.comments : [],
+        upvotes: Math.max(1, Math.round(Number(raw.upvotes) || 1)),
+        userVote: raw.userVote === -1 || raw.userVote === 1 ? raw.userVote : 0,
+        likedByMe: Boolean(raw.likedByMe),
+        savedByMe: Boolean(raw.savedByMe),
+      };
+      feedMutations.userPosts.push(stamped);
+      byId.set(id, feedMutations.userPosts.length - 1);
+      inserted += 1;
+    }
+  }
+
+  if (inserted > 0 || updated > 0) {
+    feedMutations.userPosts.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    invalidateReadCache();
+    scheduleFeedPersist(true);
+  }
+  return { inserted, updated };
 }
 
 export function getUserCommunityPostById(postId: string): CommunityPost | undefined {

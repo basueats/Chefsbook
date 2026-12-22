@@ -469,11 +469,57 @@ function withFirestoreTimeout<T>(promise: Promise<T>, ms = 15_000): Promise<T> {
   });
 }
 
+function isPlaceholderChefTitle(v: unknown): boolean {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return !s || s === 'Chef' || s === 'Chef Member' || s === 'Executive Chef';
+}
+
+function isPlaceholderChefWorkplace(v: unknown): boolean {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return !s || s === 'Independent Kitchen' || s === 'Independent Culinary Studio';
+}
+
+function isPlaceholderChefCity(v: unknown): boolean {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return !s || s === 'Global';
+}
+
+function isPlaceholderChefCountry(v: unknown): boolean {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return !s || s === 'International';
+}
+
+function isPlaceholderChefBio(v: unknown): boolean {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return !s || /^Chef .+ on Chefsbook\.?$/i.test(s);
+}
+
+function isPlaceholderCuisineList(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length === 0) return true;
+  return raw.length === 1 && String(raw[0]).trim() === 'International';
+}
+
+function isPlaceholderLanguageList(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length === 0) return true;
+  return raw.length === 1 && String(raw[0]).trim() === 'English';
+}
+
 // Permanently persist the signed-in Google chef's profile in Cloud Firestore so backend restarts/redeploys NEVER wipe chef profiles.
 export function saveChefProfileToFirestore(
   chef: Chef,
-  uploadedAvatarDataUrl?: string
+  uploadedAvatarOrOptions?:
+    | string
+    | { uploadedAvatarDataUrl?: string; forceOverwrite?: boolean }
 ): Promise<void> {
+  const uploadedAvatarDataUrl =
+    typeof uploadedAvatarOrOptions === 'string'
+      ? uploadedAvatarOrOptions
+      : uploadedAvatarOrOptions?.uploadedAvatarDataUrl;
+  const forceOverwrite =
+    typeof uploadedAvatarOrOptions === 'object' && uploadedAvatarOrOptions !== null
+      ? Boolean(uploadedAvatarOrOptions.forceOverwrite)
+      : false;
+
   const run = async (): Promise<void> => {
     const user = auth.currentUser;
     if (!user || !user.emailVerified) return;
@@ -509,7 +555,7 @@ export function saveChefProfileToFirestore(
     const safeExp = Number.isFinite(rawExp) ? Math.min(60, Math.max(0, Math.round(rawExp))) : 0;
 
     const safeName = safeMinString(chef.name, 2, 80, safeMinString(user.displayName, 2, 80, 'Chef Member'));
-    const safeTitle = safeMinString(chef.title, 2, 100, 'Executive Chef');
+    const safeTitle = safeMinString(chef.title, 2, 100, 'Chef');
     const safeWorkplace = safeMinString(chef.currentWorkplace, 2, 120, 'Independent Kitchen');
     const safeCity = safeMinString(chef.city, 2, 60, 'Global');
     const safeCountry = safeMinString(chef.country, 2, 60, 'International');
@@ -569,33 +615,187 @@ export function saveChefProfileToFirestore(
           (Boolean(chef.avatarLocked) && !candidateAvatar.startsWith('/api/chefs/avatar/')) ||
           existingLocked;
 
-        await withFirestoreTimeout(
-          updateDoc(publicRef, {
-            isPublic: true,
-            name: safeName,
-            title: safeTitle,
-            currentWorkplace: safeWorkplace,
-            city: safeCity,
-            country: safeCountry,
-            avatar: candidateAvatar,
-            avatarLocked: safeLocked,
-            cuisines: safeCuisines,
-            experienceYears: safeExp,
-            bio: safeBio,
-            languages: safeLanguages,
-            headline: safeHeadline,
-            certifications: safeCertifications,
-            learning: safeLearning,
-            skills: safeSkills,
-            awards: safeAwards,
-            availability: safeAvailability,
-            websiteUrl: safeWebsiteUrl,
-            introVideoUrl: safeIntroVideoUrl,
-            introVideoDurationSec: safeIntroVideoDurationSec,
-            introVideoTitle: safeIntroVideoTitle,
-            updatedAt: serverTimestamp(),
-          })
+        const existingName =
+          typeof existingData.name === 'string' && existingData.name.trim().length >= 2
+            ? existingData.name.trim().slice(0, 80)
+            : '';
+        const existingTitle =
+          typeof existingData.title === 'string' ? existingData.title.trim().slice(0, 100) : '';
+        const existingWorkplace =
+          typeof existingData.currentWorkplace === 'string'
+            ? existingData.currentWorkplace.trim().slice(0, 120)
+            : '';
+        const existingCity =
+          typeof existingData.city === 'string' ? existingData.city.trim().slice(0, 60) : '';
+        const existingCountry =
+          typeof existingData.country === 'string' ? existingData.country.trim().slice(0, 60) : '';
+        const existingBio =
+          typeof existingData.bio === 'string' ? existingData.bio.trim().slice(0, 1200) : '';
+        const existingExp =
+          typeof existingData.experienceYears === 'number' &&
+          Number.isFinite(existingData.experienceYears)
+            ? Math.min(60, Math.max(0, Math.round(existingData.experienceYears)))
+            : 0;
+        const existingCuisines = sanitizeStringList(existingData.cuisines, 12, 60);
+        const existingLanguages = sanitizeStringList(existingData.languages, 10, 40);
+        const existingHeadline =
+          typeof existingData.headline === 'string' ? existingData.headline.trim().slice(0, 140) : '';
+        const existingCertifications = sanitizeStringList(existingData.certifications, 12, 160);
+        const existingLearning = sanitizeStringList(existingData.learning, 12, 160);
+        const existingSkills = sanitizeStringList(existingData.skills, 16, 60);
+        const existingAwards = sanitizeStringList(existingData.awards, 10, 140);
+        const existingAvailability =
+          typeof existingData.availability === 'string'
+            ? existingData.availability.trim().slice(0, 80)
+            : '';
+        const existingWebsiteUrl =
+          typeof existingData.websiteUrl === 'string' && existingData.websiteUrl.trim().startsWith('https://')
+            ? existingData.websiteUrl.trim().slice(0, 300)
+            : '';
+        const existingVideoUrl = safeVideoUrlForFirestore(
+          typeof existingData.introVideoUrl === 'string' ? existingData.introVideoUrl : ''
         );
+        const existingVideoDuration =
+          existingVideoUrl &&
+          typeof existingData.introVideoDurationSec === 'number' &&
+          existingData.introVideoDurationSec > 0 &&
+          existingData.introVideoDurationSec <= 120
+            ? Math.round(existingData.introVideoDurationSec)
+            : 0;
+        const existingVideoTitle =
+          existingVideoUrl && typeof existingData.introVideoTitle === 'string'
+            ? existingData.introVideoTitle.trim().slice(0, 140)
+            : '';
+
+        // Unless explicitly saved from EditChefProfileModal (forceOverwrite=true), NEVER let cold-start default/placeholder fields overwrite real saved profile data!
+        const finalName = !forceOverwrite && safeName === 'Chef Member' && existingName ? existingName : safeName;
+        const finalTitle =
+          !forceOverwrite && isPlaceholderChefTitle(safeTitle) && !isPlaceholderChefTitle(existingTitle)
+            ? existingTitle
+            : safeTitle;
+        const finalWorkplace =
+          !forceOverwrite &&
+          isPlaceholderChefWorkplace(safeWorkplace) &&
+          !isPlaceholderChefWorkplace(existingWorkplace)
+            ? existingWorkplace
+            : safeWorkplace;
+        const finalCity =
+          !forceOverwrite && isPlaceholderChefCity(safeCity) && !isPlaceholderChefCity(existingCity)
+            ? existingCity
+            : safeCity;
+        const finalCountry =
+          !forceOverwrite &&
+          isPlaceholderChefCountry(safeCountry) &&
+          !isPlaceholderChefCountry(existingCountry)
+            ? existingCountry
+            : safeCountry;
+        const finalExp = !forceOverwrite && safeExp === 0 && existingExp > 0 ? existingExp : safeExp;
+        const finalBio =
+          !forceOverwrite && isPlaceholderChefBio(safeBio) && !isPlaceholderChefBio(existingBio)
+            ? existingBio
+            : safeBio;
+        const finalCuisines =
+          !forceOverwrite &&
+          isPlaceholderCuisineList(safeCuisines) &&
+          !isPlaceholderCuisineList(existingCuisines)
+            ? existingCuisines
+            : safeCuisines;
+        const finalLanguages =
+          !forceOverwrite &&
+          isPlaceholderLanguageList(safeLanguages) &&
+          !isPlaceholderLanguageList(existingLanguages)
+            ? existingLanguages
+            : safeLanguages;
+        const finalHeadline =
+          !forceOverwrite && !safeHeadline && existingHeadline ? existingHeadline : safeHeadline;
+        const finalCertifications =
+          !forceOverwrite && safeCertifications.length === 0 && existingCertifications.length > 0
+            ? existingCertifications
+            : safeCertifications;
+        const finalLearning =
+          !forceOverwrite && safeLearning.length === 0 && existingLearning.length > 0
+            ? existingLearning
+            : safeLearning;
+        const finalSkills =
+          !forceOverwrite && safeSkills.length === 0 && existingSkills.length > 0
+            ? existingSkills
+            : safeSkills;
+        const finalAwards =
+          !forceOverwrite && safeAwards.length === 0 && existingAwards.length > 0
+            ? existingAwards
+            : safeAwards;
+        const finalAvailability =
+          !forceOverwrite && !safeAvailability && existingAvailability
+            ? existingAvailability
+            : safeAvailability;
+        const finalWebsiteUrl =
+          !forceOverwrite && !safeWebsiteUrl && existingWebsiteUrl
+            ? existingWebsiteUrl
+            : safeWebsiteUrl;
+        const finalIntroVideoUrl =
+          !forceOverwrite && !safeIntroVideoUrl && existingVideoUrl
+            ? existingVideoUrl
+            : safeIntroVideoUrl;
+        const finalIntroVideoDurationSec =
+          !forceOverwrite && !safeIntroVideoUrl && existingVideoUrl
+            ? existingVideoDuration
+            : safeIntroVideoDurationSec;
+        const finalIntroVideoTitle =
+          !forceOverwrite && !safeIntroVideoUrl && existingVideoUrl
+            ? existingVideoTitle
+            : safeIntroVideoTitle;
+
+        const sameAsExisting =
+          !forceOverwrite &&
+          existingName === finalName &&
+          existingTitle === finalTitle &&
+          existingWorkplace === finalWorkplace &&
+          existingCity === finalCity &&
+          existingCountry === finalCountry &&
+          existingAvatar === candidateAvatar &&
+          Boolean(existingData.avatarLocked) === safeLocked &&
+          existingExp === finalExp &&
+          existingBio === finalBio &&
+          existingHeadline === finalHeadline &&
+          existingAvailability === finalAvailability &&
+          existingWebsiteUrl === finalWebsiteUrl &&
+          existingVideoUrl === finalIntroVideoUrl &&
+          JSON.stringify(existingCuisines) === JSON.stringify(finalCuisines) &&
+          JSON.stringify(existingLanguages) === JSON.stringify(finalLanguages) &&
+          JSON.stringify(existingCertifications) === JSON.stringify(finalCertifications) &&
+          JSON.stringify(existingLearning) === JSON.stringify(finalLearning) &&
+          JSON.stringify(existingSkills) === JSON.stringify(finalSkills) &&
+          JSON.stringify(existingAwards) === JSON.stringify(finalAwards);
+
+        if (!sameAsExisting) {
+          await withFirestoreTimeout(
+            updateDoc(publicRef, {
+              isPublic: true,
+              name: finalName,
+              title: finalTitle,
+              currentWorkplace: finalWorkplace,
+              city: finalCity,
+              country: finalCountry,
+              avatar: candidateAvatar,
+              avatarLocked: safeLocked,
+              cuisines: finalCuisines,
+              experienceYears: finalExp,
+              bio: finalBio,
+              languages: finalLanguages,
+              headline: finalHeadline,
+              certifications: finalCertifications,
+              learning: finalLearning,
+              skills: finalSkills,
+              awards: finalAwards,
+              availability: finalAvailability,
+              websiteUrl: finalWebsiteUrl,
+              introVideoUrl: finalIntroVideoUrl,
+              introVideoDurationSec: finalIntroVideoDurationSec,
+              introVideoTitle: finalIntroVideoTitle,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
       } else {
         const safeLocked = Boolean(chef.avatarLocked) || isCustomUploadedUrl(candidateAvatar);
         await withFirestoreTimeout(
@@ -641,9 +841,13 @@ export function saveChefProfileToFirestore(
       const existingPriv = await withFirestoreTimeout(getDoc(privateRef));
       const safePhone = typeof chef.phone === 'string' ? chef.phone.trim().slice(0, 30) : '';
       if (existingPriv.exists()) {
+        const existingPrivData = existingPriv.data() as Record<string, unknown>;
+        const existingPhone =
+          typeof existingPrivData.phone === 'string' ? existingPrivData.phone.trim() : '';
+        const finalPhone = !forceOverwrite && !safePhone && existingPhone ? existingPhone : safePhone;
         await withFirestoreTimeout(
           updateDoc(privateRef, {
-            phone: safePhone,
+            phone: finalPhone,
             rememberDays: 30,
             updatedAt: serverTimestamp(),
             lastLoginAt: serverTimestamp(),
@@ -835,25 +1039,99 @@ export async function fetchDeletedChefsFromFirestore(): Promise<DeletedChefsTomb
   }
 }
 
+export async function fetchFollowerBoostsFromFirestore(): Promise<Record<string, number>> {
+  if (!auth.currentUser) return {};
+  try {
+    const q = query(
+      collection(db, 'chefFollowerBoosts'),
+      where('visibility', '==', 'public'),
+      limit(1000)
+    );
+    const snap = await getDocs(q);
+    const map: Record<string, number> = {};
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const chefId = typeof d.chefId === 'string' && d.chefId.trim() ? d.chefId.trim() : docSnap.id;
+      const count =
+        typeof d.followersCount === 'number' && Number.isFinite(d.followersCount) && d.followersCount >= 0
+          ? Math.round(d.followersCount)
+          : 0;
+      if (chefId && count > 0) {
+        map[chefId] = Math.max(map[chefId] ?? 0, count);
+      }
+    });
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchMyChefProfileFromFirestore(): Promise<Chef | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const chefId = `chef-g-${user.uid.slice(0, 24)}`;
+    const [pubSnap, privSnap, boostSnap] = await Promise.all([
+      getDoc(doc(db, 'chefsPublic', user.uid)),
+      getDoc(doc(db, 'chefsPrivate', user.uid)).catch(() => null),
+      getDoc(doc(db, 'chefFollowerBoosts', chefId)).catch(() => null),
+    ]);
+    const pub = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : undefined;
+    const priv =
+      privSnap && privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : undefined;
+    if (!pub && !priv) return null;
+    const mapped = mapFirestorePublicChef(user.uid, pub, priv);
+    if (boostSnap && boostSnap.exists()) {
+      const boostCount = Number((boostSnap.data() as Record<string, unknown>).followersCount);
+      if (Number.isFinite(boostCount) && boostCount > (mapped.followersCount ?? 0)) {
+        mapped.followersCount = Math.round(boostCount);
+      }
+    }
+    return mapped;
+  } catch {
+    return null;
+  }
+}
+
 // Fetch all real chefs persisted in Cloud Firestore (zero fake accounts).
 export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
   if (!auth.currentUser) return [];
   const path = 'chefsPublic';
   try {
     const q = query(collection(db, path), where('isPublic', '==', true), limit(500));
-    const [snap, deleted] = await Promise.all([
+    const [snap, deleted, boostMap, myProfile] = await Promise.all([
       getDocs(q),
       fetchDeletedChefsFromFirestore(),
+      fetchFollowerBoostsFromFirestore(),
+      fetchMyChefProfileFromFirestore(),
     ]);
-    const results: Chef[] = [];
+    const byId = new Map<string, Chef>();
     snap.forEach((docSnap) => {
       const mapped = mapFirestorePublicChef(docSnap.id, docSnap.data() as Record<string, unknown>);
       if (isChefMatchedByDeletedTombstones(deleted, mapped)) {
         return;
       }
-      results.push(mapped);
+      const boost = boostMap[mapped.id] ?? 0;
+      if (boost > (mapped.followersCount ?? 0)) {
+        mapped.followersCount = boost;
+      }
+      byId.set(mapped.id, mapped);
     });
-    return results;
+    if (myProfile && !isChefMatchedByDeletedTombstones(deleted, myProfile)) {
+      const existingSelf = byId.get(myProfile.id);
+      const boost = boostMap[myProfile.id] ?? 0;
+      const mergedFollowers = Math.max(
+        existingSelf?.followersCount ?? 0,
+        myProfile.followersCount ?? 0,
+        boost
+      );
+      byId.set(myProfile.id, {
+        ...existingSelf,
+        ...myProfile,
+        followersCount: mergedFollowers > 0 ? mergedFollowers : undefined,
+      });
+    }
+    return Array.from(byId.values());
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -867,7 +1145,10 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
     return [];
   }
 
-  const deleted = await fetchDeletedChefsFromFirestore();
+  const [deleted, boostMap] = await Promise.all([
+    fetchDeletedChefsFromFirestore(),
+    fetchFollowerBoostsFromFirestore(),
+  ]);
   const byId = new Map<string, Chef>();
   try {
     const allPrivEntries: Array<{ uid: string; priv: Record<string, unknown> }> = [];
@@ -913,6 +1194,10 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
       if (isChefMatchedByDeletedTombstones(deleted, chef)) {
         continue;
       }
+      const boost = boostMap[chef.id] ?? 0;
+      if (boost > (chef.followersCount ?? 0)) {
+        chef.followersCount = boost;
+      }
       byId.set(chef.id, chef);
     }
   } catch (err) {
@@ -925,8 +1210,18 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
       if (isChefMatchedByDeletedTombstones(deleted, c)) {
         continue;
       }
+      const boost = boostMap[c.id] ?? 0;
+      if (boost > (c.followersCount ?? 0)) {
+        c.followersCount = boost;
+      }
       if (!byId.has(c.id)) {
         byId.set(c.id, c);
+      } else {
+        const existing = byId.get(c.id)!;
+        const mergedFollowers = Math.max(existing.followersCount ?? 0, c.followersCount ?? 0, boost);
+        if (mergedFollowers > (existing.followersCount ?? 0)) {
+          byId.set(c.id, { ...existing, followersCount: mergedFollowers });
+        }
       }
     }
   } catch {
@@ -1101,7 +1396,31 @@ export async function adminUpdateFollowersInFirestore(target: {
   const rawUid = toSafeFirestoreDocId(target.firebaseUid || '');
   if (rawUid && rawUid.length >= 4) {
     uidSet.add(rawUid);
-  } else if (target.email && target.email.includes('@')) {
+  }
+  if (uidSet.size === 0 && target.id.startsWith('chef-g-') && target.id.length > 14) {
+    const prefix = toSafeFirestoreDocId(target.id.slice(7, 31));
+    if (prefix.length >= 8) {
+      try {
+        const pubPrefixSnap = await getDocs(
+          query(
+            collection(db, 'chefsPublic'),
+            where('isPublic', '==', true),
+            orderBy(documentId()),
+            where(documentId(), '>=', prefix),
+            where(documentId(), '<=', `${prefix}\uf8ff`),
+            limit(5)
+          )
+        );
+        pubPrefixSnap.forEach((docSnap) => {
+          const resolved = toSafeFirestoreDocId(docSnap.id || '');
+          if (resolved) uidSet.add(resolved);
+        });
+      } catch {
+        // fallback below if composite index isn't present
+      }
+    }
+  }
+  if (uidSet.size === 0 && target.email && target.email.includes('@')) {
     try {
       const lowerEmail = target.email.trim().toLowerCase();
       const privSnap = await getDocs(
@@ -1117,6 +1436,26 @@ export async function adminUpdateFollowersInFirestore(target: {
   }
 
   let updated = false;
+  const primaryUid = Array.from(uidSet)[0];
+  const safeChefId =
+    toSafeFirestoreDocId(target.id || '') ||
+    (primaryUid ? toSafeFirestoreDocId(`chef-g-${primaryUid.slice(0, 24)}`) : '');
+
+  if (safeChefId) {
+    try {
+      await setDoc(doc(db, 'chefFollowerBoosts', safeChefId), {
+        chefId: safeChefId,
+        ...(primaryUid ? { firebaseUid: primaryUid } : {}),
+        followersCount: safeCount,
+        visibility: 'public',
+        updatedAt: serverTimestamp(),
+      });
+      updated = true;
+    } catch {
+      // continue trying chefsPublic update below
+    }
+  }
+
   for (const uid of uidSet) {
     try {
       const pubRef = doc(db, 'chefsPublic', uid);
@@ -1136,7 +1475,10 @@ export async function adminUpdateFollowersInFirestore(target: {
 }
 
 // Permanently save a real chef's published Feed post to Cloud Firestore including compressed/server photo & engagement counts.
-export async function saveUserPostToFirestore(post: CommunityPost): Promise<void> {
+export async function saveUserPostToFirestore(
+  post: CommunityPost,
+  rawImageFallback?: string
+): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
 
@@ -1144,8 +1486,17 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
   const path = `communityPosts/${safePostId}`;
   const docRef = doc(db, 'communityPosts', safePostId);
   const safeAvatar = safeAvatarForFirestore(post.authorAvatar, REAL_CHEF_PHOTOS.chefJulian);
-  const safeImage = safePostMediaForFirestore(post.image, '');
+  const primaryImage = safePostMediaForFirestore(post.image, '');
+  const fallbackImage = safePostMediaForFirestore(rawImageFallback, '');
+  const safeImage =
+    fallbackImage.startsWith('data:image/') &&
+    (!primaryImage || primaryImage.startsWith('/api/feed/media/'))
+      ? fallbackImage
+      : primaryImage || fallbackImage;
+  const safeVideo = safeVideoUrlForFirestore(post.video);
   const safeExternalUrl = safeBlueprintUrl(post.externalUrl, '');
+  const safeAuthorChefId =
+    toSafeFirestoreDocId(post.authorId || '') || `chef-g-${user.uid.slice(0, 24)}`;
 
   try {
     const existingSnap = await getDoc(docRef);
@@ -1164,6 +1515,9 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
         if (safeImage) {
           updatePayload.image = safeImage;
         }
+        if (safeVideo) {
+          updatePayload.video = safeVideo;
+        }
         if (isBootstrappedAdminEmail(user.email)) {
           if (typeof post.likes === 'number' && post.likes >= 0) updatePayload.likes = Math.round(post.likes);
           if (typeof post.views === 'number' && post.views >= 0) updatePayload.views = Math.round(post.views);
@@ -1178,6 +1532,7 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
     await setDoc(docRef, {
       id: safePostId,
       authorUid: user.uid,
+      authorChefId: safeAuthorChefId,
       visibility: 'public',
       authorName: safeMinString(post.authorName, 2, 80, 'Chef Member'),
       authorRole: (post.authorRole || 'Chef').trim().slice(0, 100),
@@ -1191,6 +1546,7 @@ export async function saveUserPostToFirestore(post: CommunityPost): Promise<void
       title: safeMinString(post.title, 1, 180, 'Chef Post'),
       body: safeMinString(post.body, 1, 3000, 'Shared on Chefsbook'),
       image: safeImage,
+      ...(safeVideo ? { video: safeVideo } : {}),
       externalUrl: safeExternalUrl,
       likes: Math.max(0, Math.round(Number(post.likes) || 1)),
       views: Math.max(1, Math.round(Number(post.views) || 12)),
@@ -1222,6 +1578,7 @@ export async function updateUserPostInFirestore(post: CommunityPost): Promise<vo
 
     const safeAvatar = safeAvatarForFirestore(post.authorAvatar, REAL_CHEF_PHOTOS.chefJulian);
     const safeImage = safePostMediaForFirestore(post.image, '');
+    const safeVideo = safeVideoUrlForFirestore(post.video);
     const safeExternalUrl = safeBlueprintUrl(post.externalUrl, '');
 
     await updateDoc(docRef, {
@@ -1229,6 +1586,7 @@ export async function updateUserPostInFirestore(post: CommunityPost): Promise<vo
       body: safeMinString(post.body, 1, 3000, 'Shared on Chefsbook'),
       category: post.category,
       image: safeImage,
+      video: safeVideo,
       authorAvatar: safeAvatar,
       externalUrl: safeExternalUrl,
       updatedAt: serverTimestamp(),
@@ -1305,7 +1663,7 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
     const q = query(
       collection(db, path),
       where('visibility', '==', 'public'),
-      limit(100)
+      limit(200)
     );
     const [snap, deleted] = await Promise.all([
       getDocs(q),
@@ -1315,7 +1673,10 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
     snap.forEach((docSnap) => {
       const d = docSnap.data();
       const authorUid = String(d.authorUid || '');
-      const authorId = `chef-g-${authorUid.slice(0, 24)}`;
+      const authorId =
+        typeof d.authorChefId === 'string' && d.authorChefId.trim()
+          ? d.authorChefId.trim()
+          : `chef-g-${authorUid.slice(0, 24)}`;
       if (isChefMatchedByDeletedTombstones(deleted, { id: authorId, firebaseUid: authorUid })) {
         return;
       }
@@ -1340,6 +1701,7 @@ export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
           title: String(d.title || ''),
           body: String(d.body || ''),
           image: d.image ? String(d.image) : undefined,
+          video: typeof d.video === 'string' && d.video.trim() ? d.video.trim() : undefined,
           externalUrl: d.externalUrl ? String(d.externalUrl) : undefined,
           isUserPost: true,
           timestamp: formatFirestoreRelativeTime(d.createdAt),

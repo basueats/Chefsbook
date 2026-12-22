@@ -242,6 +242,12 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "authorChefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "visibility": {
           "type": "string",
           "enum": ["public"]
@@ -287,6 +293,10 @@
         "image": {
           "type": "string",
           "maxLength": 450000
+        },
+        "video": {
+          "type": "string",
+          "maxLength": 500
         },
         "externalUrl": {
           "type": "string",
@@ -811,6 +821,39 @@
         }
       },
       "required": ["id", "isDeleted", "deletedAt"]
+    },
+    "ChefFollowerBoost": {
+      "title": "ChefFollowerBoost",
+      "description": "Admin-managed persistent follower count record keyed by chefId so boosted follower counts survive across all chefs and serverless containers (zero PII).",
+      "type": "object",
+      "properties": {
+        "chefId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firebaseUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followersCount": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 50000000
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["chefId", "followersCount", "visibility", "updatedAt"]
     }
   },
   "firestore": {
@@ -857,6 +900,10 @@
     "/deletedChefs/{chefId}": {
       "schema": { "$ref": "#/entities/DeletedChefTombstone" },
       "description": "Tombstone records of admin-deleted chef accounts (zero PII) so cloud sync never resurrects deleted profiles."
+    },
+    "/chefFollowerBoosts/{chefId}": {
+      "schema": { "$ref": "#/entities/ChefFollowerBoost" },
+      "description": "Admin-managed persistent follower count records keyed by chefId so boosted follower counts persist across serverless containers."
     }
   }
 }

@@ -14,6 +14,7 @@ import {
   adminBulkDeleteChefsInDb,
   adminDeleteChefInDb,
   adminUpdateChefInDb,
+  applyFollowerBoostsMapFromCloud,
   authenticateWithFirebaseGoogle,
   boostChefFollowersInDb,
   completeChefProfileInDb,
@@ -34,6 +35,7 @@ import {
   getRegisteredChefEmailsForIds,
   getSmtpDiagnostics,
   getSmtpStatus,
+  hydrateChefFollowerBoostFromFirestoreRest,
   isChefRestricted,
   isValidE2EEPublicKeyJwk,
   issueEmailOtp,
@@ -119,6 +121,7 @@ import {
   getScaleTopologyReport,
   getUserCommunityPostById,
   getUserUploadedPosts,
+  mergeCloudPostsIntoDb,
   mutateCommunityPost,
   queryAllPostsForAdmin,
   queryChefProfilePosts,
@@ -1432,6 +1435,17 @@ export function createApiApp(): express.Express {
       targetId.startsWith('chefpin-chef-')
     ) {
       await hydrateExternalChefDetailOnDemand(targetId).catch(() => null);
+    } else {
+      const fbTokenHeader =
+        typeof req.headers['x-firebase-id-token'] === 'string'
+          ? req.headers['x-firebase-id-token'].trim()
+          : '';
+      if (fbTokenHeader) {
+        await hydrateChefFollowerBoostFromFirestoreRest({
+          chefId: targetId,
+          idToken: fbTokenHeader,
+        }).catch(() => null);
+      }
     }
     const found = findChefById(targetId);
     const counts = getFollowCountsForChefId(targetId);
@@ -1864,6 +1878,16 @@ export function createApiApp(): express.Express {
         }
       }
     }
+    const boostsObj =
+      req.body?.followerBoosts && typeof req.body.followerBoosts === 'object'
+        ? (req.body.followerBoosts as Record<string, number>)
+        : null;
+    if (boostsObj) {
+      applyFollowerBoostsMapFromCloud(boostsObj, {
+        isAdmin: isAdminCaller,
+        allowedChefId: chef?.id,
+      });
+    }
     void notifyIncompleteProfilesUnder30Pct({
       minThresholdPct: PROFILE_MINIMUM_COMPLETION_PCT,
     }).catch(() => {});
@@ -2234,6 +2258,23 @@ export function createApiApp(): express.Express {
     }
 
     res.status(201).json({ post: saved });
+  });
+
+  app.post('/api/feed/sync-cloud', (req, res) => {
+    const chef = extractBearerChef(req);
+    const admin = extractAdminSession(req);
+    if (!chef && !admin) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const callerEmail = (chef?.email || admin?.email || '').trim().toLowerCase();
+    const isAdminCaller = Boolean(admin) || BOOTSTRAPPED_ADMIN_EMAILS.has(callerEmail);
+    const posts = Array.isArray(req.body?.posts) ? (req.body.posts as CommunityPost[]) : [];
+    const result = mergeCloudPostsIntoDb(posts, {
+      isAdmin: isAdminCaller,
+      allowedAuthorId: chef?.id,
+    });
+    res.json({ ok: true, ...result });
   });
 
   const handleEditUserPost = (req: express.Request, res: express.Response) => {
