@@ -350,6 +350,16 @@ export async function signOutFirebaseChef(): Promise<void> {
   }
 }
 
+export async function getFirebaseIdTokenSilently(): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
 function isCustomUploadedUrl(url: string | undefined): boolean {
   if (!url) return false;
   const s = url.trim();
@@ -830,7 +840,7 @@ export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
   if (!auth.currentUser) return [];
   const path = 'chefsPublic';
   try {
-    const q = query(collection(db, path), where('isPublic', '==', true), limit(200));
+    const q = query(collection(db, path), where('isPublic', '==', true), limit(500));
     const [snap, deleted] = await Promise.all([
       getDocs(q),
       fetchDeletedChefsFromFirestore(),

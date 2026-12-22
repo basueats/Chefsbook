@@ -4483,5 +4483,226 @@
       }
     ]
   },
-  "profileBoostNudgeSentByChefId": {}
+  "profileBoostNudgeSentByChefId": {
+    "chef-g-JN8ZB6HFFaYmCtZPZSgdgxda": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-y4jaNObrKqOURXxl1mUj3sL6": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 35
+    },
+    "chef-g-wxBlpx37uQgks7XifU8x8cJ1": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-wpEcde1GHkMdbzU31vgQKRQZ": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-wWZTVLM2VLXZdWFgda2EH75s": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-wJub71IMNEVvaZf6yyihKO9J": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-pFqEosgOHeWGRokMsLLK6khu": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-p751T9ZczFVOInqtlGOGMHTN": {
+      "sentAtMs": 1797928651618,
+      "completionPct": 0
+    },
+    "chef-g-nQBy8YFrjyMty8YLIc4uhOWT": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-nOIxigAxmRcavRyM63NQD7HP": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-mDJnxuRiv1Tpvb1pKZ0Q2hj9": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 15
+    },
+    "chef-g-jmp4xVnBuXYMnlOW4Ou7t1PF": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-jRqTrKStzgd8tGgHmhIseTOP": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-fncuUlHuF7dzVeVnxk3XN4fN": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-fbbfTiEVleaDDB4NkF16w15t": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-f6anBc5TURScBisx33fvsUks": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-dG2WV0fEkWTxHRWO0eGKslGx": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-bd8FV1ZeEpYl1LlNjfxdcIYO": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 15
+    },
+    "chef-g-a7sCqic2mhbopTiSh6xs4Gy3": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-YrZPHGfM8RTaOg2Cw1IUU5jr": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-YCyy7jCzPrhlWNFjBZS5ZENO": {
+      "sentAtMs": 1797928651619,
+      "completionPct": 0
+    },
+    "chef-g-Xqb5bKGjIWfepBTfRxTbgUOL": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 15
+    },
+    "chef-g-SwS8lHVqxPbvkAY5JhEuL4RD": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-QN6Dg6lXqzdxDPAmeNvXePq5": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-QLUUa0b8M9c9mLTxkbUrCQoa": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 50
+    },
+    "chef-g-PzZjOUrqvnZhRU8BTjSkF6vO": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-PsBEVKChrsOJjukwpkfsIUWp": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 35
+    },
+    "chef-g-PdyOQmgmCmgYD7EZvNFFQxLg": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-Na0ReaKF1NV4zYAsj7t4WbxR": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-Mvjd87dFcPW5h0xQ3JE9BGJM": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-MRiv6srhz3MxS1PCSoVOUp90": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-LJMgWiRriTQ9Hmb8cqqJJvjD": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-Kiz2CS65nnXH7Y2WsVwdcS04": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-J3LmCN4bRpX2ZjJRMGmM7mxu": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-HbpgNqu3EnZCXuen6BB1rtu0": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-GfXqHdqNKRdE4LLwr246yMpi": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-F9N3fbI9i2cR9o9AOuN9oTdU": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-EQknAIyYVibFWELlBXzMEXmk": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-CmOguDAua9QdAo97ZHA8AdRp": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-AfVhz1kE4fVS79zMX9A0RmiY": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-AUE09V4aJ7STX3G8YSZvsAiX": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-ARxw29qSG0f8ZdUEebg0jhuN": {
+      "sentAtMs": 1797928651621,
+      "completionPct": 0
+    },
+    "chef-g-A4nB7sQ1TjWSxn6ma9Y9XBnv": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 15
+    },
+    "chef-g-9NejKEl59zeKM6BWXIk9YXcF": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-8Iu16xQkbAZdU3HarqHpNy5t": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-7yONadpSmOSE4B1VhqpESBQH": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-7v0YFHGt0KWMpwqc6i8J2Hfm": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-4wfDhJQ90FZfYRQ0hrIpcLNr": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-4DsGZz592VUlaqFDw1QD7cpM": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-3uEiZwWD1ZaUFpFwf1JriHLf": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-3Uboj5PAMMPtAxTVDrt1T6WD": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-2AFvRh56VlNMTxJTdLhhTHuj": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-1m3LSUtgOvT3Zlg7ykiObvQw": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-0EMoRNRlzBbYtYvyI94ZnvHJ": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 0
+    },
+    "chef-g-fEi3kGkiBOcvIIwvyOU5IzJM": {
+      "sentAtMs": 1797928651622,
+      "completionPct": 35
+    }
+  }
 }

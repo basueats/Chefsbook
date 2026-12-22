@@ -47,6 +47,7 @@ import {
   saveChefE2EEPublicKeyInDb,
   saveUploadedChefVideo,
   syncDeletedChefTombstonesFromCloud,
+  syncDeletedChefsFromFirestoreRest,
   toggleChefVerifiedInDb,
   toggleFollowChefInDb,
   updateChefProfileInDb,
@@ -893,6 +894,27 @@ function extractAdminSession(req: express.Request): { email: string; role: 'admi
   return null;
 }
 
+function extractFirebaseIdToken(req: express.Request): string {
+  const raw = req.headers['x-firebase-id-token'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+async function syncDeletedTombstonesForRequest(req: express.Request): Promise<void> {
+  const bodyToken =
+    req.body && typeof req.body === 'object' && typeof (req.body as Record<string, unknown>).firebaseIdToken === 'string'
+      ? String((req.body as Record<string, unknown>).firebaseIdToken).trim()
+      : '';
+  const fbToken = extractFirebaseIdToken(req) || bodyToken;
+  if (!fbToken) return;
+  const resSync = await syncDeletedChefsFromFirestoreRest(fbToken).catch(() => null);
+  if (resSync && resSync.purgedCount > 0) {
+    const deletedIds = Array.from(getDeletedChefIds());
+    deletePostsByAuthorIdsInDb(deletedIds);
+    deleteStoriesByChefIdsInDb(deletedIds);
+  }
+}
+
 export function createApiApp(): express.Express {
   registerHiddenAuthorIdsProvider(() => getHiddenOrBlockedChefIds());
   registerHiddenStoryChefIdsProvider(() => getHiddenOrBlockedChefIds());
@@ -1362,12 +1384,13 @@ export function createApiApp(): express.Express {
   });
 
   // Sharded Chef Directory (1,000,000+ chef capacity; paginated & gzip-compressed)
-  app.get('/api/chefs', (req, res) => {
+  app.get('/api/chefs', async (req, res) => {
     const chef = extractBearerChef(req);
     if (!chef) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+    await syncDeletedTombstonesForRequest(req);
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 24));
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '';
@@ -1399,6 +1422,7 @@ export function createApiApp(): express.Express {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+    await syncDeletedTombstonesForRequest(req);
     const targetId = cleanText(req.params.id, 128);
     if (targetId.startsWith('gronda-chef-')) {
       await hydrateGrondaChefDetailOnDemand(targetId).catch(() => null);
@@ -1802,13 +1826,14 @@ export function createApiApp(): express.Express {
   });
 
   // Merge permanently saved Firestore real chef profiles into active server directory (survives serverless restarts)
-  app.post('/api/chefs/sync-cloud', (req, res) => {
+  app.post('/api/chefs/sync-cloud', async (req, res) => {
     const chef = extractBearerChef(req);
     const admin = extractAdminSession(req);
     if (!chef && !admin) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
+    await syncDeletedTombstonesForRequest(req);
     const callerEmail = (chef?.email || admin?.email || '').trim().toLowerCase();
     const isAdminCaller = Boolean(admin) || BOOTSTRAPPED_ADMIN_EMAILS.has(callerEmail);
     const deletedCloudList = Array.isArray(req.body?.deletedChefs) ? req.body.deletedChefs : [];
@@ -2748,12 +2773,13 @@ export function createApiApp(): express.Express {
   });
 
   // Admin Database: Full chef records (Admin token required; paginated across 1,000,000+ chef network)
-  app.get('/api/admin/chefs', (req, res) => {
+  app.get('/api/admin/chefs', async (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    await syncDeletedTombstonesForRequest(req);
     res.setHeader('Cache-Control', 'no-store');
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
@@ -2798,12 +2824,13 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.get('/api/admin/chefs/export', (req, res) => {
+  app.get('/api/admin/chefs/export', async (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
       res.status(401).json({ error: 'Admin authentication required.' });
       return;
     }
+    await syncDeletedTombstonesForRequest(req);
     const format = req.query.format === 'csv' ? 'csv' : req.query.format === 'txt' ? 'txt' : 'json';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 80) : '';
     const onlyWithContact = req.query.contactOnly === '1';

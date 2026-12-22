@@ -112,7 +112,9 @@ async function startServer() {
     console.log(
       `Chefsbook server running on http://0.0.0.0:${PORT} (64 shards · ${queryChefsPaginated({ page: 1, limit: 1 }).total.toLocaleString()} chefs indexed · 500+ community feed posts)`
     );
-    startBackgroundSyncSchedulers();
+    setTimeout(() => {
+      startBackgroundSyncSchedulers();
+    }, 6_000);
   });
 
   // High-concurrency connection pooling & keep-alive tuning for 1M-chef workloads

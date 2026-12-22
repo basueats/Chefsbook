@@ -64,7 +64,7 @@ export function safeWriteJsonAtomicSync(targetFile: string, data: unknown): void
     if (!tmpFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
       throw new Error('Invalid temporary storage path.');
     }
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(tmpFile, JSON.stringify(data), 'utf8');
     fs.renameSync(tmpFile, writableTarget);
   } catch (err) {
     console.warn('[Storage] Sync write skipped:', err instanceof Error ? err.message : err);
@@ -85,7 +85,7 @@ export async function safeWriteJsonAtomicAsync(targetFile: string, data: unknown
     if (!tmpFile.startsWith(WRITABLE_DATA_DIR + path.sep)) {
       throw new Error('Invalid temporary storage path.');
     }
-    await fs.promises.writeFile(tmpFile, JSON.stringify(data, null, 2), 'utf8');
+    await fs.promises.writeFile(tmpFile, JSON.stringify(data), 'utf8');
     await fs.promises.rename(tmpFile, writableTarget);
   } catch (err) {
     console.warn('[Storage] Async write skipped:', err instanceof Error ? err.message : err);

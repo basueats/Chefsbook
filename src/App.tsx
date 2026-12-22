@@ -49,6 +49,7 @@ import {
   fetchPeerE2EEPublicKeyFromFirestore,
   fetchRealChefsFromFirestore,
   fetchUserPostsFromFirestore,
+  getFirebaseIdTokenSilently,
   isBootstrappedAdminEmail,
   isChefMatchedByDeletedTombstones,
   isGoogleAdminSessionActive,
@@ -214,24 +215,81 @@ export default function App() {
   const pendingCloudDeletesRef = useRef(pendingCloudDeletes);
   pendingCloudDeletesRef.current = pendingCloudDeletes;
 
+  // Permanent browser registry of confirmed deleted chefs so cold serverless containers NEVER resurrect them after pendingCloudDeletes flushes.
+  const [deletedChefsCache, setDeletedChefsCache] = usePersistedState<
+    Array<{ id: string; firebaseUid?: string; email?: string }>
+  >('chefsbook_deleted_chefs_cache_v1', []);
+  const deletedChefsCacheRef = useRef(deletedChefsCache);
+  deletedChefsCacheRef.current = deletedChefsCache;
+
   const isChefLocallyDeleted = useCallback((chef: { id?: string; firebaseUid?: string; email?: string }) => {
-    const queue = pendingCloudDeletesRef.current;
-    if (!queue || queue.length === 0) return false;
     const emailLower = (chef.email || '').trim().toLowerCase();
     if (emailLower && isBootstrappedAdminEmail(emailLower)) return false;
     const id = (chef.id || '').trim();
     const uid = (chef.firebaseUid || '').trim();
     const detId = uid ? `chef-g-${uid.slice(0, 24)}` : '';
-    return queue.some((item) => {
+    const idPrefix = id.startsWith('chef-g-') && id.length > 7 ? id.slice(7, 31) : '';
+    const checkList = [...pendingCloudDeletesRef.current, ...deletedChefsCacheRef.current];
+    if (checkList.length === 0) return false;
+    return checkList.some((item) => {
       if (item.email && isBootstrappedAdminEmail(item.email)) return false;
-      if (id && item.id === id) return true;
-      if (detId && item.id === detId) return true;
-      if (uid && item.firebaseUid === uid) return true;
-      if (item.firebaseUid && id === `chef-g-${item.firebaseUid.slice(0, 24)}`) return true;
-      if (emailLower && item.email && item.email.trim().toLowerCase() === emailLower) return true;
+      const itemId = (item.id || '').trim();
+      const itemUid = (item.firebaseUid || '').trim();
+      const itemEmail = (item.email || '').trim().toLowerCase();
+      if (id && itemId && itemId === id) return true;
+      if (detId && itemId && itemId === detId) return true;
+      if (uid && itemUid && itemUid === uid) return true;
+      if (itemUid && id && id === `chef-g-${itemUid.slice(0, 24)}`) return true;
+      if (idPrefix && itemUid && itemUid.startsWith(idPrefix)) return true;
+      if (emailLower && itemEmail && itemEmail === emailLower) return true;
       return false;
     });
   }, []);
+
+  const recordPermanentDeletedChefs = useCallback(
+    (targets: Array<{ id?: string; firebaseUid?: string; email?: string }>) => {
+      if (!targets || targets.length === 0) return;
+      setDeletedChefsCache((prev) => {
+        const byKey = new Map<string, { id: string; firebaseUid?: string; email?: string }>();
+        for (const item of prev) {
+          if (item.id) byKey.set(item.id, item);
+        }
+        let changed = false;
+        for (const t of targets) {
+          const cleanEmail = t.email?.trim().toLowerCase() || undefined;
+          if (cleanEmail && isBootstrappedAdminEmail(cleanEmail)) continue;
+          const cleanUid = t.firebaseUid?.trim() || undefined;
+          const primaryId =
+            t.id?.trim() || (cleanUid ? `chef-g-${cleanUid.slice(0, 24)}` : '');
+          if (!primaryId) continue;
+          const existing = byKey.get(primaryId);
+          const merged = {
+            id: primaryId,
+            firebaseUid: cleanUid ?? existing?.firebaseUid,
+            email: cleanEmail ?? existing?.email,
+          };
+          if (
+            !existing ||
+            existing.firebaseUid !== merged.firebaseUid ||
+            existing.email !== merged.email
+          ) {
+            byKey.set(primaryId, merged);
+            changed = true;
+          }
+          if (cleanUid) {
+            const detId = `chef-g-${cleanUid.slice(0, 24)}`;
+            if (detId !== primaryId && !byKey.has(detId)) {
+              byKey.set(detId, { id: detId, firebaseUid: cleanUid, email: cleanEmail });
+              changed = true;
+            }
+          }
+        }
+        if (!changed) return prev;
+        return Array.from(byKey.values()).slice(-3000);
+      });
+    },
+    [setDeletedChefsCache]
+  );
 
   const queuePendingCloudDeletes = useCallback(
     (targets: Array<{ id: string; firebaseUid?: string; email?: string }>) => {
@@ -274,6 +332,46 @@ export default function App() {
       );
     },
     [setPendingCloudDeletes]
+  );
+
+  const lastColdContainerSyncMsRef = useRef<number>(0);
+  const buildAuthHeadersWithFirebase = useCallback(
+    async (token: string, extra?: Record<string, string>): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        ...(extra || {}),
+      };
+      const fbToken = await getFirebaseIdTokenSilently();
+      if (fbToken) {
+        headers['X-Firebase-Id-Token'] = fbToken;
+      }
+      return headers;
+    },
+    []
+  );
+
+  const syncColdContainerWithLocalTombstones = useCallback(
+    async (token: string) => {
+      const combined = [...pendingCloudDeletesRef.current, ...deletedChefsCacheRef.current];
+      if (!token || combined.length === 0) return;
+      const now = Date.now();
+      if (now - lastColdContainerSyncMsRef.current < 10_000) return;
+      lastColdContainerSyncMsRef.current = now;
+      const fbToken = await getFirebaseIdTokenSilently();
+      const headers = await buildAuthHeadersWithFirebase(token, {
+        'Content-Type': 'application/json',
+      });
+      await fetch('/api/chefs/sync-cloud', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          chefs: [],
+          deletedChefs: combined,
+          firebaseIdToken: fbToken || undefined,
+        }),
+      }).catch(() => null);
+    },
+    [buildAuthHeadersWithFirebase]
   );
 
   const [activeSection, setActiveSection] = useState<NavSection>(() => {
@@ -1039,8 +1137,9 @@ export default function App() {
           q: params.q,
           cuisine: params.cuisine,
         });
+        const headers = await buildAuthHeadersWithFirebase(token);
         const res = await fetch(`/api/chefs?${qs.toString()}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers,
           cache: 'no-store',
         });
         if (!res.ok) return;
@@ -1051,6 +1150,10 @@ export default function App() {
             activeSelf?.avatar && !activeSelf.avatar.startsWith('/api/chefs/avatar/')
           );
           const visibleChefs = data.chefs.filter((c) => !isChefLocallyDeleted(c));
+          const filteredOutCount = data.chefs.length - visibleChefs.length;
+          if (filteredOutCount > 0) {
+            void syncColdContainerWithLocalTombstones(token);
+          }
           const patchedChefs =
             activeSelf && selfHasValidAvatar
               ? visibleChefs.map((c) => {
@@ -1066,7 +1169,7 @@ export default function App() {
                 })
               : visibleChefs;
           setChefs(patchedChefs);
-          setTotalChefsCount(data.total);
+          setTotalChefsCount(Math.max(patchedChefs.length, (data.total ?? 0) - filteredOutCount));
           setChefsPage(data.page);
           setChefsHasMore(data.hasMore);
         }
@@ -1074,11 +1177,17 @@ export default function App() {
         setChefsLoading(false);
       }
     },
-    [authToken, isChefLocallyDeleted]
+    [authToken, isChefLocallyDeleted, buildAuthHeadersWithFirebase, syncColdContainerWithLocalTombstones]
   );
 
   useEffect(() => {
     if (!selectedChefId || !authToken) {
+      setSelectedChefDetail(null);
+      setSelectedChefProfilePosts([]);
+      return;
+    }
+    if (isChefLocallyDeleted({ id: selectedChefId })) {
+      setSelectedChefId(null);
       setSelectedChefDetail(null);
       setSelectedChefProfilePosts([]);
       return;
@@ -1088,14 +1197,26 @@ export default function App() {
     setSelectedChefProfilePosts((prev) =>
       prev.length > 0 && prev[0].authorId === selectedChefId ? prev : []
     );
-    fetch(`/api/chefs/${encodeURIComponent(selectedChefId)}/profile`, {
-      headers: { Authorization: `Bearer ${authToken}` },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { chef?: Chef | null; posts?: CommunityPost[] } | null) => {
+    void (async () => {
+      try {
+        const headers = await buildAuthHeadersWithFirebase(authToken);
+        const res = await fetch(`/api/chefs/${encodeURIComponent(selectedChefId)}/profile`, {
+          headers,
+          cache: 'no-store',
+        });
+        const data = (res.ok ? await res.json() : null) as
+          | { chef?: Chef | null; posts?: CommunityPost[] }
+          | null;
         if (cancelled || !data) return;
         if (data.chef) {
           const incomingChef = data.chef;
+          if (isChefLocallyDeleted(incomingChef)) {
+            setSelectedChefId(null);
+            setSelectedChefDetail(null);
+            setSelectedChefProfilePosts([]);
+            void syncColdContainerWithLocalTombstones(authToken);
+            return;
+          }
           setSelectedChefDetail((prev) => {
             const self = currentChefRef.current;
             const prevSame = prev && prev.id === incomingChef.id ? prev : null;
@@ -1125,14 +1246,28 @@ export default function App() {
                 }
               : incomingChef;
           });
+        } else {
+          setSelectedChefDetail(null);
         }
-        if (Array.isArray(data.posts)) setSelectedChefProfilePosts(data.posts);
-      })
-      .catch(() => {});
+        if (Array.isArray(data.posts)) {
+          setSelectedChefProfilePosts(
+            data.posts.filter((p) => !isChefLocallyDeleted({ id: p.authorId }))
+          );
+        }
+      } catch {
+        // ignore transient network error
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [selectedChefId, authToken]);
+  }, [
+    selectedChefId,
+    authToken,
+    isChefLocallyDeleted,
+    buildAuthHeadersWithFirebase,
+    syncColdContainerWithLocalTombstones,
+  ]);
 
   const isCurrentChefSoleAdmin = Boolean(currentChef && isBootstrappedAdminEmail(currentChef.email));
   const isStoredAdminSoleEmail = Boolean(adminEmail && isBootstrappedAdminEmail(adminEmail));
@@ -1189,16 +1324,27 @@ export default function App() {
           q,
           scope,
         });
+        const headers = await buildAuthHeadersWithFirebase(activeToken);
         const res = await fetch(`/api/admin/chefs?${qs.toString()}`, {
-          headers: { Authorization: `Bearer ${activeToken}` },
+          headers,
           cache: 'no-store',
         });
         if (res.ok) {
           const data = (await res.json()) as ChefsPageResponse;
           if (Array.isArray(data.chefs)) {
-            setAdminChefs(data.chefs.filter((c) => !isChefLocallyDeleted(c)));
-            setAdminTotalCount(data.total);
-            setAdminRegisteredCount(data.registeredCount ?? data.total);
+            const visibleChefs = data.chefs.filter((c) => !isChefLocallyDeleted(c));
+            const filteredOutCount = data.chefs.length - visibleChefs.length;
+            if (filteredOutCount > 0) {
+              void syncColdContainerWithLocalTombstones(activeToken);
+            }
+            setAdminChefs(visibleChefs);
+            setAdminTotalCount(Math.max(visibleChefs.length, (data.total ?? 0) - filteredOutCount));
+            setAdminRegisteredCount(
+              Math.max(
+                visibleChefs.length,
+                (data.registeredCount ?? data.total ?? 0) - filteredOutCount
+              )
+            );
             setAdminEmailVerifiedCount(data.totalEmailVerified ?? 0);
             setAdminPage(data.page);
             setAdminHasMore(data.hasMore);
@@ -1218,7 +1364,15 @@ export default function App() {
         setAdminLoading(false);
       }
     },
-    [effectiveAdminToken, adminPage, adminSearch, adminScope]
+    [
+      effectiveAdminToken,
+      adminPage,
+      adminSearch,
+      adminScope,
+      isChefLocallyDeleted,
+      buildAuthHeadersWithFirebase,
+      syncColdContainerWithLocalTombstones,
+    ]
   );
 
   const fetchPublicUserUploads = useCallback(async () => {
@@ -2232,7 +2386,7 @@ export default function App() {
       setAuthToken(payload.token);
       setCurrentChef(payload.chef);
       if (payload.chefs.length > 0) {
-        setChefs(payload.chefs);
+        setChefs(payload.chefs.filter((c) => !isChefLocallyDeleted(c)));
       }
       if (typeof payload.totalChefsCapacity === 'number') {
         setTotalChefsCount(payload.totalChefsCapacity);
@@ -2431,17 +2585,61 @@ export default function App() {
           fetchDeletedChefsFromFirestore(),
         ]);
 
+        if (deletedInfo.entries.length > 0) {
+          recordPermanentDeletedChefs(deletedInfo.entries);
+        }
+
+        if (
+          isChefMatchedByDeletedTombstones(deletedInfo, activeChef) ||
+          isChefLocallyDeleted(activeChef)
+        ) {
+          if (!cancelled) {
+            void handleLogoutRef.current?.();
+          }
+          return;
+        }
+
         const safeCloudChefs = cloudChefsRaw.filter(
           (c) => !isChefMatchedByDeletedTombstones(deletedInfo, c) && !isChefLocallyDeleted(c)
         );
-        const combinedDeletedEntries = [
+        const combinedDeletedByKey = new Map<
+          string,
+          { id: string; firebaseUid?: string; email?: string }
+        >();
+        for (const item of [
           ...deletedInfo.entries,
-          ...pendingCloudDeletesRef.current.map((p) => ({
-            id: p.id,
-            firebaseUid: p.firebaseUid,
-            email: p.email,
-          })),
-        ];
+          ...pendingCloudDeletesRef.current,
+          ...deletedChefsCacheRef.current,
+        ]) {
+          const cleanId = (item.id || '').trim();
+          const cleanUid = (item.firebaseUid || '').trim() || undefined;
+          const cleanEmail =
+            'email' in item && typeof item.email === 'string'
+              ? item.email.trim().toLowerCase() || undefined
+              : undefined;
+          if (cleanEmail && isBootstrappedAdminEmail(cleanEmail)) continue;
+          const key = cleanId || (cleanUid ? `chef-g-${cleanUid.slice(0, 24)}` : '');
+          if (!key) continue;
+          const prevEntry = combinedDeletedByKey.get(key);
+          combinedDeletedByKey.set(key, {
+            id: key,
+            firebaseUid: cleanUid ?? prevEntry?.firebaseUid,
+            email: cleanEmail ?? prevEntry?.email,
+          });
+        }
+        const combinedDeletedEntries = Array.from(combinedDeletedByKey.values());
+        const isDeletedChefOrAuthorId = (chefLike: { id?: string; firebaseUid?: string; email?: string }) =>
+          isChefMatchedByDeletedTombstones(deletedInfo, chefLike) || isChefLocallyDeleted(chefLike);
+
+        if (!cancelled && combinedDeletedEntries.length > 0) {
+          setAdminChefs((prev) => prev.filter((c) => !isDeletedChefOrAuthorId(c)));
+          setSelectedChefDetail((prev) => (prev && isDeletedChefOrAuthorId(prev) ? null : prev));
+          setUserPosts((prev) => prev.filter((p) => !isDeletedChefOrAuthorId({ id: p.authorId })));
+          setCommunityFeedPosts((prev) =>
+            prev.filter((p) => !isDeletedChefOrAuthorId({ id: p.authorId }))
+          );
+          setRawStories((prev) => prev.filter((s) => !isDeletedChefOrAuthorId({ id: s.chefId })));
+        }
 
         if (!cancelled && (safeCloudChefs.length > 0 || combinedDeletedEntries.length > 0)) {
           const isCustomPortrait = (src?: string) =>
@@ -2450,9 +2648,7 @@ export default function App() {
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
             for (const c of prev) {
-              const isDeletedLocally =
-                isChefMatchedByDeletedTombstones(deletedInfo, c) || isChefLocallyDeleted(c);
-              if (!isDeletedLocally) {
+              if (!isDeletedChefOrAuthorId(c)) {
                 byKey.set(c.id, c);
               }
             }
@@ -2524,15 +2720,18 @@ export default function App() {
             }
           }
 
+          const syncToken = effectiveAdminToken || authToken;
+          const fbIdToken = await getFirebaseIdTokenSilently();
+          const syncHeaders = await buildAuthHeadersWithFirebase(syncToken, {
+            'Content-Type': 'application/json',
+          });
           const syncRes = await fetch('/api/chefs/sync-cloud', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${effectiveAdminToken || authToken}`,
-            },
+            headers: syncHeaders,
             body: JSON.stringify({
               chefs: safeCloudChefs,
               deletedChefs: combinedDeletedEntries,
+              firebaseIdToken: fbIdToken || undefined,
             }),
           }).catch(() => null);
 
@@ -2619,7 +2818,17 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [currentChef?.id, authToken, effectiveAdminToken, fetchAdminDatabase, setUserPosts]);
+  }, [
+    currentChef?.id,
+    authToken,
+    effectiveAdminToken,
+    fetchAdminDatabase,
+    setUserPosts,
+    isChefLocallyDeleted,
+    recordPermanentDeletedChefs,
+    buildAuthHeadersWithFirebase,
+    clearPendingCloudDeletes,
+  ]);
 
   // Active Website-Only Presence + Shared 24-Hour Story Subscriptions & Periodic Expiry Pruner
   useEffect(() => {
@@ -2827,6 +3036,9 @@ export default function App() {
     await signOutFirebaseChef();
   };
 
+  const handleLogoutRef = useRef<() => Promise<void>>(handleLogout);
+  handleLogoutRef.current = handleLogout;
+
   const handleAdminAuthenticated = (payload: { token: string; adminEmail: string }) => {
     setAdminToken(payload.token);
     setAdminEmail(payload.adminEmail);
@@ -2969,15 +3181,17 @@ export default function App() {
   const handleToggleChefVerified = async (chefId: string) => {
     if (!effectiveAdminToken) return;
     try {
+      const headers = await buildAuthHeadersWithFirebase(effectiveAdminToken);
       const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/verify`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${effectiveAdminToken}` },
+        headers,
       });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.chefs)) {
-          setAdminChefs(data.chefs);
-          setChefs(data.chefs.map((c: Chef) => ({ ...c, phone: '', email: '' })));
+          const visible = (data.chefs as Chef[]).filter((c) => !isChefLocallyDeleted(c));
+          setAdminChefs(visible);
+          setChefs(visible.map((c: Chef) => ({ ...c, phone: '', email: '' })));
         }
       }
     } catch {
@@ -3112,6 +3326,7 @@ export default function App() {
           c.email.trim().toLowerCase() === firestoreTarget.email.trim().toLowerCase()
       );
 
+    recordPermanentDeletedChefs([firestoreTarget, ...Array.from(removedSet).map((id) => ({ id }))]);
     queuePendingCloudDeletes([firestoreTarget]);
     setAdminChefs((prev) => prev.filter((c) => !isMatched(c)));
     setChefs((prev) => prev.filter((c) => !isMatched(c)));
@@ -3175,9 +3390,10 @@ export default function App() {
       if (!byId.has(id)) byId.set(id, { id });
     }
     const targetList = Array.from(byId.values());
+    recordPermanentDeletedChefs(targetList);
     queuePendingCloudDeletes(targetList);
-    setAdminChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
-    setChefs((prev) => prev.filter((c) => !deletedSet.has(c.id)));
+    setAdminChefs((prev) => prev.filter((c) => !deletedSet.has(c.id) && !isChefLocallyDeleted(c)));
+    setChefs((prev) => prev.filter((c) => !deletedSet.has(c.id) && !isChefLocallyDeleted(c)));
     if (typeof serverCounts?.registeredCount === 'number') {
       setAdminRegisteredCount(serverCounts.registeredCount);
     } else {
@@ -4410,7 +4626,7 @@ export default function App() {
         };
       }
       if (Array.isArray(data.chefs)) {
-        const list = data.chefs as Chef[];
+        const list = (data.chefs as Chef[]).filter((c) => !isChefLocallyDeleted(c));
         if (adminToken) {
           setAdminChefs(list);
         }

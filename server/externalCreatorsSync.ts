@@ -1,7 +1,7 @@
 import fs from 'fs';
 import type { Chef, CommunityPost } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
-import { upsertSyncedChefsInDb } from './chefStore.ts';
+import { isChefDeletedTombstone, upsertSyncedChefsInDb } from './chefStore.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
 import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
@@ -3515,10 +3515,15 @@ export function initExternalCreatorsFromCache(): ExternalCreatorsSyncCache {
     const raw = fs.readFileSync(EXTERNAL_CREATORS_CACHE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ExternalCreatorsSyncCache>;
     if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
+      const activeChefs = parsed.chefs.filter(
+        (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
+      );
+      const rawPosts = Array.isArray(parsed.posts) ? parsed.posts : [];
+      const activePosts = rawPosts.filter((p) => !isChefDeletedTombstone(p.authorId));
       creatorsCache = {
         lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
-        chefs: parsed.chefs,
-        posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+        chefs: activeChefs,
+        posts: activePosts,
         sidechefSlugsByChefId:
           parsed.sidechefSlugsByChefId && typeof parsed.sidechefSlugsByChefId === 'object'
             ? parsed.sidechefSlugsByChefId
@@ -3538,12 +3543,13 @@ export function initExternalCreatorsFromCache(): ExternalCreatorsSyncCache {
 
 export function getExternalCreatorSyncedPosts(): CommunityPost[] {
   initExternalCreatorsFromCache();
-  return creatorsCache.posts;
+  return creatorsCache.posts.filter((p) => !isChefDeletedTombstone(p.authorId));
 }
 
 export function getExternalCreatorPostsForChef(chefId: string): CommunityPost[] {
   initExternalCreatorsFromCache();
-  return postsByChefIndex.get(chefId) || [];
+  if (isChefDeletedTombstone(chefId)) return [];
+  return (postsByChefIndex.get(chefId) || []).filter((p) => !isChefDeletedTombstone(p.authorId));
 }
 
 export function getExternalCreatorsSyncStatus() {
@@ -3877,17 +3883,21 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
       const recipePosts = allPosts.filter((p) => p.category === 'Recipe').length;
       const photoPosts = allPosts.length - videoPosts - recipePosts;
 
+      const filteredChefs = allChefs.filter(
+        (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
+      );
+      const filteredPosts = allPosts.filter((p) => !isChefDeletedTombstone(p.authorId));
       creatorsCache = {
         lastSyncedAt: new Date().toISOString(),
-        chefs: allChefs,
-        posts: allPosts,
+        chefs: filteredChefs,
+        posts: filteredPosts,
         sidechefSlugsByChefId: {
           ...creatorsCache.sidechefSlugsByChefId,
           ...sidechefRes.slugsByChefId,
         },
         chefpinCursor: chefpinRes.nextCursor,
         stats: {
-          totalChefs: allChefs.length,
+          totalChefs: filteredChefs.length,
           sidechefChefs: sidechefChefs.length,
           foodInfluencersChefs: foodInfChefs.length,
           foodiesnchefsChefs: fncChefs.length,
@@ -3903,7 +3913,7 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
           greatlistChefs: greatlistChefs.length,
           eatThisTvChefs: eatThisTvChefs.length,
           dalstrongChefs: dalstrongChefs.length,
-          totalPosts: allPosts.length,
+          totalPosts: filteredPosts.length,
           videoPosts,
           recipePosts,
           photoPosts,
@@ -3921,9 +3931,9 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
         },
       };
 
-      rebuildPostsIndex(allPosts);
-      upsertSyncedChefsInDb(allChefs);
-      pushActiveStoriesFromExternalCreators(allChefs, allPosts);
+      rebuildPostsIndex(filteredPosts);
+      upsertSyncedChefsInDb(filteredChefs);
+      pushActiveStoriesFromExternalCreators(filteredChefs, filteredPosts);
       safeWriteJsonAtomicSync(EXTERNAL_CREATORS_CACHE_FILE, creatorsCache);
     } catch (err) {
       console.error(

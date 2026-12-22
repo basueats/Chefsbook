@@ -1144,7 +1144,10 @@ export function findChefByEmail(email: string): Chef | undefined {
 }
 
 export function findChefById(id: string): Chef | undefined {
-  return chefsById.get(id);
+  const found = chefsById.get(id);
+  if (!found) return undefined;
+  if (isChefDeletedTombstone(found.id, found.email, found.firebaseUid)) return undefined;
+  return found;
 }
 
 export function mergeCloudChefIntoDb(
@@ -1860,6 +1863,76 @@ export function syncDeletedChefTombstonesFromCloud(
     saveDb(nextDb, { immediate: true });
   }
   return removedIds.size;
+}
+
+let lastFirestoreTombstoneSyncMs = 0;
+let firestoreTombstoneSyncInFlight: Promise<{ purgedCount: number }> | null = null;
+
+export async function syncDeletedChefsFromFirestoreRest(
+  idToken?: string
+): Promise<{ purgedCount: number }> {
+  const cleanToken = typeof idToken === 'string' ? idToken.trim() : '';
+  if (!FIREBASE_PROJECT_ID || cleanToken.length < 40 || cleanToken.length > 8192) {
+    return { purgedCount: 0 };
+  }
+  const now = Date.now();
+  if (now - lastFirestoreTombstoneSyncMs < 8_000) {
+    return { purgedCount: 0 };
+  }
+  if (firestoreTombstoneSyncInFlight) {
+    return firestoreTombstoneSyncInFlight;
+  }
+
+  firestoreTombstoneSyncInFlight = (async () => {
+    try {
+      const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/deletedChefs`;
+      const items: Array<{ id?: string; firebaseUid?: string }> = [];
+      let pageToken = '';
+      for (let page = 0; page < 4; page++) {
+        const qs = new URLSearchParams({ pageSize: '500' });
+        if (pageToken) qs.set('pageToken', pageToken);
+        const res = await fetch(`${baseUrl}?${qs.toString()}`, {
+          headers: {
+            Authorization: `Bearer ${cleanToken}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) break;
+        const body = (await res.json()) as {
+          documents?: Array<FirestoreRestDocument & { name?: string }>;
+          nextPageToken?: string;
+        };
+        const docs = Array.isArray(body.documents) ? body.documents : [];
+        for (const docItem of docs) {
+          const fields = docItem.fields;
+          if (!readFsBool(fields, 'isDeleted')) continue;
+          const docId = typeof docItem.name === 'string' ? docItem.name.split('/').pop() || '' : '';
+          const id = readFsString(fields, 'id') || docId;
+          const firebaseUid = readFsString(fields, 'firebaseUid');
+          if (id || firebaseUid) {
+            items.push({
+              id: id || undefined,
+              firebaseUid: firebaseUid || undefined,
+            });
+          }
+        }
+        if (!body.nextPageToken || docs.length < 500) break;
+        pageToken = body.nextPageToken;
+      }
+      lastFirestoreTombstoneSyncMs = Date.now();
+      const purgedCount = items.length > 0 ? syncDeletedChefTombstonesFromCloud(items) : 0;
+      return { purgedCount };
+    } catch {
+      return { purgedCount: 0 };
+    } finally {
+      firestoreTombstoneSyncInFlight = null;
+    }
+  })();
+
+  return firestoreTombstoneSyncInFlight;
 }
 
 export function isValidE2EEPublicKeyJwk(raw: unknown): raw is string {

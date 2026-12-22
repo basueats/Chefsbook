@@ -2,7 +2,7 @@ import fs from 'fs';
 import type { Chef, CommunityPost } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { computeChefProfileCompleteness } from '../src/utils/profileCompleteness.ts';
-import { upsertSyncedChefsInDb } from './chefStore.ts';
+import { isChefDeletedTombstone, upsertSyncedChefsInDb } from './chefStore.ts';
 import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
 import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
@@ -979,17 +979,21 @@ export function initGrondaFromCache(): GrondaSyncCache {
     const parsed = JSON.parse(raw) as Partial<GrondaSyncCache>;
     if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
       let cacheMutated = false;
-      const sanitizedChefs = parsed.chefs.map((c) => {
-        const res = stripGrondaPublicBrandingFromChef(c);
-        if (res.changed) cacheMutated = true;
-        return res.chef;
-      });
+      const sanitizedChefs = parsed.chefs
+        .filter((c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid))
+        .map((c) => {
+          const res = stripGrondaPublicBrandingFromChef(c);
+          if (res.changed) cacheMutated = true;
+          return res.chef;
+        });
       const rawPosts = Array.isArray(parsed.posts) ? parsed.posts : [];
-      const posts = rawPosts.map((p) => {
-        const res = stripGrondaPublicBrandingFromPost(p);
-        if (res.changed) cacheMutated = true;
-        return res.post;
-      });
+      const posts = rawPosts
+        .filter((p) => !isChefDeletedTombstone(p.authorId))
+        .map((p) => {
+          const res = stripGrondaPublicBrandingFromPost(p);
+          if (res.changed) cacheMutated = true;
+          return res.post;
+        });
       grondaCache = {
         lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
         chefs: sanitizedChefs,
@@ -1017,12 +1021,13 @@ export function initGrondaFromCache(): GrondaSyncCache {
 
 export function getGrondaSyncedPosts(): CommunityPost[] {
   initGrondaFromCache();
-  return grondaCache.posts;
+  return grondaCache.posts.filter((p) => !isChefDeletedTombstone(p.authorId));
 }
 
 export function getGrondaPostsForChef(chefId: string): CommunityPost[] {
   initGrondaFromCache();
-  return postsByChefIdIndex.get(chefId) || [];
+  if (isChefDeletedTombstone(chefId)) return [];
+  return (postsByChefIdIndex.get(chefId) || []).filter((p) => !isChefDeletedTombstone(p.authorId));
 }
 
 export function getGrondaSyncStatus() {
@@ -1222,10 +1227,12 @@ export async function syncGrondaChefsAndFeeds(options?: {
         }
       }
 
-      const nextChefs = Array.from(nextChefById.values());
-      const nextPosts = Array.from(nextPostsById.values()).sort(
-        (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+      const nextChefs = Array.from(nextChefById.values()).filter(
+        (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
       );
+      const nextPosts = Array.from(nextPostsById.values())
+        .filter((p) => !isChefDeletedTombstone(p.authorId))
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
       let pctSum = 0;
       let minPct = 100;
