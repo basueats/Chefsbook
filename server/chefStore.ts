@@ -263,20 +263,70 @@ function pickBestAvatar(
   return { avatar: fallback, avatarLocked: false };
 }
 
+function getBoostAliases(chefId: string, firebaseUid?: string): string[] {
+  const cleanId = chefId.trim();
+  const seen = new Set<string>();
+  const aliases: string[] = [];
+  const add = (id?: string | null) => {
+    const clean = typeof id === 'string' ? id.trim() : '';
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      aliases.push(clean);
+    }
+  };
+  add(cleanId);
+  const byId = cleanId ? chefsById.get(cleanId) : undefined;
+  const uid = (firebaseUid || byId?.firebaseUid || '').trim();
+  if (uid) {
+    add(`chef-g-${uid.slice(0, 24)}`);
+  }
+  if (cleanId.startsWith('chef-g-')) {
+    const matched = chefsDb.find(
+      (c) =>
+        c.id === cleanId ||
+        (typeof c.firebaseUid === 'string' &&
+          c.firebaseUid.trim() &&
+          `chef-g-${c.firebaseUid.trim().slice(0, 24)}` === cleanId)
+    );
+    if (matched) {
+      add(matched.id);
+      if (matched.firebaseUid) {
+        add(`chef-g-${matched.firebaseUid.trim().slice(0, 24)}`);
+      }
+    }
+  }
+  return aliases;
+}
+
 export function getChefFollowerCount(chefId: string): number {
-  const boostEntry = followStore.followerBoostByChef[chefId];
+  const aliases = getBoostAliases(chefId);
+  const aliasSet = new Set(aliases);
   let directCount = 0;
   for (const list of Object.values(followStore.followingByChef)) {
-    if (Array.isArray(list) && list.includes(chefId)) {
+    if (Array.isArray(list) && list.some((id) => aliasSet.has(id))) {
       directCount += 1;
     }
   }
-  if (boostEntry !== undefined) {
-    return Math.max(0, Number(boostEntry) || 0) + directCount;
+  let maxBoost: number | null = null;
+  for (const alias of aliases) {
+    const boostEntry = followStore.followerBoostByChef[alias];
+    if (boostEntry !== undefined) {
+      const numeric = Math.max(0, Number(boostEntry) || 0);
+      maxBoost = maxBoost === null ? numeric : Math.max(maxBoost, numeric);
+    }
   }
-  const storedCount = chefsById.get(chefId)?.followersCount;
-  if (typeof storedCount === 'number' && Number.isFinite(storedCount) && storedCount > directCount) {
-    return Math.round(storedCount);
+  if (maxBoost !== null) {
+    return maxBoost + directCount;
+  }
+  let maxStored = 0;
+  for (const alias of aliases) {
+    const storedCount = chefsById.get(alias)?.followersCount;
+    if (typeof storedCount === 'number' && Number.isFinite(storedCount) && storedCount > maxStored) {
+      maxStored = Math.round(storedCount);
+    }
+  }
+  if (maxStored > directCount) {
+    return maxStored;
   }
   return directCount;
 }
@@ -315,15 +365,23 @@ export function getFollowSummaryForChef(viewerChefId: string): {
   }
   const countsByChefId: Record<string, { followersCount: number; followingCount: number }> = {};
   for (const c of chefsDb) {
-    const direct = directFollowCounts[c.id] || 0;
-    const boostEntry = followStore.followerBoostByChef[c.id];
+    const aliases = getBoostAliases(c.id, c.firebaseUid);
+    const direct = aliases.reduce((acc, alias) => acc + (directFollowCounts[alias] || 0), 0);
+    let maxBoost: number | null = null;
+    for (const alias of aliases) {
+      const boostEntry = followStore.followerBoostByChef[alias];
+      if (boostEntry !== undefined) {
+        const numeric = Math.max(0, Number(boostEntry) || 0);
+        maxBoost = maxBoost === null ? numeric : Math.max(maxBoost, numeric);
+      }
+    }
     const storedCount =
       typeof c.followersCount === 'number' && Number.isFinite(c.followersCount)
         ? Math.max(0, Math.round(c.followersCount))
         : 0;
     const followersCount =
-      boostEntry !== undefined
-        ? Math.max(0, Number(boostEntry) || 0) + direct
+      maxBoost !== null
+        ? maxBoost + direct
         : Math.max(direct, storedCount);
     const followingCount = getChefFollowingCount(c.id);
     if (followersCount > 0 || followingCount > 0) {
@@ -390,21 +448,38 @@ export function toggleFollowChefInDb(
 export function boostChefFollowersInDb(
   targetChefId: string,
   opts: { addFollowers?: number; setFollowers?: number }
-): { chefId: string; followersCount: number; chef?: Chef } {
+): { chefId: string; followersCount: number; chef?: Chef; aliases: string[] } {
   const cleanTarget = targetChefId.trim();
+  const existingChef =
+    chefsById.get(cleanTarget) ||
+    (cleanTarget.startsWith('chef-g-')
+      ? chefsDb.find(
+          (c) =>
+            typeof c.firebaseUid === 'string' &&
+            c.firebaseUid.trim() &&
+            `chef-g-${c.firebaseUid.trim().slice(0, 24)}` === cleanTarget
+        )
+      : undefined);
+  const aliases = getBoostAliases(cleanTarget, existingChef?.firebaseUid);
+  if (existingChef && !aliases.includes(existingChef.id)) {
+    aliases.unshift(existingChef.id);
+  }
+  const aliasSet = new Set(aliases);
+
   let realFollowers = 0;
   for (const list of Object.values(followStore.followingByChef)) {
-    if (Array.isArray(list) && list.includes(cleanTarget)) realFollowers += 1;
+    if (Array.isArray(list) && list.some((id) => aliasSet.has(id))) realFollowers += 1;
   }
-  const existingChef = chefsById.get(cleanTarget);
   const storedChefFollowers =
     typeof existingChef?.followersCount === 'number' && Number.isFinite(existingChef.followersCount)
       ? Math.max(0, Math.round(existingChef.followersCount))
       : 0;
-  const currentBoost =
-    followStore.followerBoostByChef[cleanTarget] !== undefined
-      ? Math.max(0, Number(followStore.followerBoostByChef[cleanTarget]) || 0)
-      : Math.max(0, storedChefFollowers - realFollowers);
+  let currentBoost = Math.max(0, storedChefFollowers - realFollowers);
+  for (const alias of aliases) {
+    if (followStore.followerBoostByChef[alias] !== undefined) {
+      currentBoost = Math.max(currentBoost, Math.max(0, Number(followStore.followerBoostByChef[alias]) || 0));
+    }
+  }
 
   let nextBoost = currentBoost;
   if (typeof opts.setFollowers === 'number' && Number.isFinite(opts.setFollowers)) {
@@ -412,48 +487,80 @@ export function boostChefFollowersInDb(
   } else if (typeof opts.addFollowers === 'number' && Number.isFinite(opts.addFollowers)) {
     nextBoost = Math.max(0, Math.min(50_000_000, currentBoost + Math.round(opts.addFollowers)));
   }
-  followStore.followerBoostByChef[cleanTarget] = nextBoost;
+  for (const alias of aliases) {
+    followStore.followerBoostByChef[alias] = nextBoost;
+  }
   const totalFollowers = realFollowers + nextBoost;
   persistFollowStore(true);
 
   let updatedChef: Chef | undefined;
   if (existingChef) {
     const nextChef: Chef = { ...existingChef, followersCount: totalFollowers };
-    saveDb(chefsDb.map((c) => (c.id === cleanTarget ? nextChef : c)), { immediate: true });
+    saveDb(chefsDb.map((c) => (c.id === existingChef.id ? nextChef : c)), { immediate: true });
     updatedChef = enrichChefWithFollows(nextChef);
   } else {
     invalidateReadCache();
   }
-  return { chefId: cleanTarget, followersCount: totalFollowers, chef: updatedChef };
+  return {
+    chefId: existingChef?.id || cleanTarget,
+    followersCount: totalFollowers,
+    chef: updatedChef,
+    aliases,
+  };
 }
 
 export function applyFollowerBoostsMapFromCloud(
   boostMap: Record<string, number>,
-  options?: { allowedChefId?: string; isAdmin?: boolean }
+  options?: { allowedChefId?: string; allowedAliases?: string[]; isAdmin?: boolean }
 ): number {
   if (!boostMap || typeof boostMap !== 'object') return 0;
   let updated = 0;
   let dbDirty = false;
   const nextDb = [...chefsDb];
+  const allowedSet = new Set<string>();
+  if (options?.allowedChefId) {
+    for (const a of getBoostAliases(options.allowedChefId)) allowedSet.add(a);
+  }
+  for (const extra of options?.allowedAliases || []) {
+    if (extra.trim()) allowedSet.add(extra.trim());
+  }
+
   for (const [rawId, rawCount] of Object.entries(boostMap)) {
     const cleanId = rawId.trim();
     const count = Math.round(Number(rawCount) || 0);
     if (!cleanId || !Number.isFinite(count) || count <= 0) continue;
-    if (!options?.isAdmin && options?.allowedChefId && cleanId !== options.allowedChefId) continue;
+    if (!options?.isAdmin && allowedSet.size > 0 && !allowedSet.has(cleanId)) continue;
     if (isChefDeletedTombstone(cleanId)) continue;
+
+    const matchedIdx = nextDb.findIndex(
+      (c) =>
+        c.id === cleanId ||
+        (cleanId.startsWith('chef-g-') &&
+          typeof c.firebaseUid === 'string' &&
+          c.firebaseUid.trim() &&
+          `chef-g-${c.firebaseUid.trim().slice(0, 24)}` === cleanId)
+    );
+    const matchedChef = matchedIdx !== -1 ? nextDb[matchedIdx] : undefined;
+    const aliases = getBoostAliases(cleanId, matchedChef?.firebaseUid);
+    if (matchedChef && !aliases.includes(matchedChef.id)) {
+      aliases.unshift(matchedChef.id);
+    }
+    const aliasSet = new Set(aliases);
+
     let directFollowers = 0;
     for (const list of Object.values(followStore.followingByChef)) {
-      if (Array.isArray(list) && list.includes(cleanId)) directFollowers += 1;
+      if (Array.isArray(list) && list.some((id) => aliasSet.has(id))) directFollowers += 1;
     }
     const desiredBoost = Math.max(0, Math.min(50_000_000, count - directFollowers));
-    const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[cleanId]) || 0);
-    if (desiredBoost > currentBoost) {
-      followStore.followerBoostByChef[cleanId] = desiredBoost;
-      updated += 1;
+    for (const alias of aliases) {
+      const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[alias]) || 0);
+      if (desiredBoost > currentBoost) {
+        followStore.followerBoostByChef[alias] = desiredBoost;
+        updated += 1;
+      }
     }
-    const idx = nextDb.findIndex((c) => c.id === cleanId);
-    if (idx !== -1 && (nextDb[idx].followersCount ?? 0) < count) {
-      nextDb[idx] = { ...nextDb[idx], followersCount: count };
+    if (matchedIdx !== -1 && (nextDb[matchedIdx].followersCount ?? 0) < count) {
+      nextDb[matchedIdx] = { ...nextDb[matchedIdx], followersCount: count };
       dbDirty = true;
     }
   }
@@ -1224,19 +1331,28 @@ export function mergeCloudChefIntoDb(
 
   // Sync cloud-persisted followersCount upward when larger than current local follow count
   const targetChefIdForFollows = existing?.id || cleanId;
+  const boostAliases = getBoostAliases(targetChefIdForFollows, existing?.firebaseUid || incomingUid);
+  if (cleanId && !boostAliases.includes(cleanId)) boostAliases.push(cleanId);
   if (
     typeof incoming.followersCount === 'number' &&
     Number.isFinite(incoming.followersCount) &&
     incoming.followersCount > 0
   ) {
+    const aliasSet = new Set(boostAliases);
     let realFollowers = 0;
     for (const list of Object.values(followStore.followingByChef)) {
-      if (Array.isArray(list) && list.includes(targetChefIdForFollows)) realFollowers += 1;
+      if (Array.isArray(list) && list.some((id) => aliasSet.has(id))) realFollowers += 1;
     }
     const desiredBoost = Math.max(0, Math.round(incoming.followersCount) - realFollowers);
-    const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[targetChefIdForFollows]) || 0);
-    if (desiredBoost > currentBoost) {
-      followStore.followerBoostByChef[targetChefIdForFollows] = desiredBoost;
+    let boostChanged = false;
+    for (const alias of boostAliases) {
+      const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[alias]) || 0);
+      if (desiredBoost > currentBoost) {
+        followStore.followerBoostByChef[alias] = desiredBoost;
+        boostChanged = true;
+      }
+    }
+    if (boostChanged) {
       persistFollowStore();
     }
   }
@@ -1270,11 +1386,8 @@ export function mergeCloudChefIntoDb(
     arr.length === 0 ||
     (arr.length === 1 && String(arr[0]).trim() === 'English');
 
-  // If unprivileged caller syncs an already-complete chef, only allow safe enrichment of missing/placeholder fields
-  const existingHasAddedDetails = existing ? hasAddedProfileDetails(existing) : false;
-  if (existing && isChefProfileComplete(existing) && !allowOverwriteComplete && existingHasAddedDetails) {
-    return enrichChefWithFollows(existing);
-  }
+  // Preserve existing non-placeholder fields when caller is unprivileged, while still allowing safe enrichment of missing custom avatar/details
+  const preserveExistingDetails = Boolean(existing && !allowOverwriteComplete);
 
   const rawIncomingSanitized = sanitizeAvatarUrl(incoming.avatar);
   const rawIncomingAvatar =
@@ -1397,41 +1510,61 @@ export function mergeCloudChefIntoDb(
     bio: pickBetterText(incoming.bio, existing?.bio, isPlaceholderBio, 1200, ''),
     languages: nextLanguages,
     headline:
-      typeof incoming.headline === 'string' && incoming.headline.trim()
+      preserveExistingDetails && existing?.headline
+        ? existing.headline
+        : typeof incoming.headline === 'string' && incoming.headline.trim()
         ? incoming.headline.trim().slice(0, 140)
         : existing?.headline,
     certifications:
-      Array.isArray(incoming.certifications) && incoming.certifications.length > 0
+      preserveExistingDetails && existing?.certifications?.length
+        ? existing.certifications
+        : Array.isArray(incoming.certifications) && incoming.certifications.length > 0
         ? incoming.certifications.map((c) => String(c).trim()).filter(Boolean).slice(0, 12)
         : existing?.certifications,
     learning:
-      Array.isArray(incoming.learning) && incoming.learning.length > 0
+      preserveExistingDetails && existing?.learning?.length
+        ? existing.learning
+        : Array.isArray(incoming.learning) && incoming.learning.length > 0
         ? incoming.learning.map((l) => String(l).trim()).filter(Boolean).slice(0, 12)
         : existing?.learning,
     skills:
-      Array.isArray(incoming.skills) && incoming.skills.length > 0
+      preserveExistingDetails && existing?.skills?.length
+        ? existing.skills
+        : Array.isArray(incoming.skills) && incoming.skills.length > 0
         ? incoming.skills.map((s) => String(s).trim()).filter(Boolean).slice(0, 16)
         : existing?.skills,
     awards:
-      Array.isArray(incoming.awards) && incoming.awards.length > 0
+      preserveExistingDetails && existing?.awards?.length
+        ? existing.awards
+        : Array.isArray(incoming.awards) && incoming.awards.length > 0
         ? incoming.awards.map((a) => String(a).trim()).filter(Boolean).slice(0, 10)
         : existing?.awards,
     availability:
-      typeof incoming.availability === 'string' && incoming.availability.trim()
+      preserveExistingDetails && existing?.availability
+        ? existing.availability
+        : typeof incoming.availability === 'string' && incoming.availability.trim()
         ? incoming.availability.trim().slice(0, 80)
         : existing?.availability,
     websiteUrl:
-      sanitizeWebsiteUrl(incoming.websiteUrl) || existing?.websiteUrl,
+      preserveExistingDetails && existing?.websiteUrl
+        ? existing.websiteUrl
+        : sanitizeWebsiteUrl(incoming.websiteUrl) || existing?.websiteUrl,
     introVideoUrl:
-      sanitizeChefVideoUrl(incoming.introVideoUrl) || existing?.introVideoUrl,
+      preserveExistingDetails && existing?.introVideoUrl
+        ? existing.introVideoUrl
+        : sanitizeChefVideoUrl(incoming.introVideoUrl) || existing?.introVideoUrl,
     introVideoDurationSec:
-      typeof incoming.introVideoDurationSec === 'number' &&
-      incoming.introVideoDurationSec > 0 &&
-      incoming.introVideoDurationSec <= 120
+      preserveExistingDetails && existing?.introVideoDurationSec
+        ? existing.introVideoDurationSec
+        : typeof incoming.introVideoDurationSec === 'number' &&
+          incoming.introVideoDurationSec > 0 &&
+          incoming.introVideoDurationSec <= 120
         ? Math.round(incoming.introVideoDurationSec)
         : existing?.introVideoDurationSec,
     introVideoTitle:
-      typeof incoming.introVideoTitle === 'string' && incoming.introVideoTitle.trim()
+      preserveExistingDetails && existing?.introVideoTitle
+        ? existing.introVideoTitle
+        : typeof incoming.introVideoTitle === 'string' && incoming.introVideoTitle.trim()
         ? incoming.introVideoTitle.trim().slice(0, 140)
         : existing?.introVideoTitle,
     firebaseUid:
@@ -3048,7 +3181,7 @@ export function verifySessionTokenWithMeta(
             : restoredCompleted
             ? ['International']
             : [],
-        experienceYears: typeof parsed.expYears === 'number' ? parsed.expYears : restoredCompleted ? 5 : 0,
+        experienceYears: typeof parsed.expYears === 'number' ? parsed.expYears : 0,
         verified: Boolean(parsed.verified ?? restoredCompleted),
         emailVerified: true,
         profileCompleted: restoredCompleted,
@@ -3309,6 +3442,7 @@ async function fetchChefProfileFromFirestoreRest(params: {
   fallbackName: string;
   fallbackPhoto: string;
   nowIso: string;
+  existingChefId?: string;
 }): Promise<Chef | null> {
   if (!FIREBASE_PROJECT_ID || !params.uid) return null;
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -3321,7 +3455,10 @@ async function fetchChefProfileFromFirestoreRest(params: {
 
   try {
     const deterministicId = `chef-g-${params.uid.slice(0, 24)}`;
-    const [pubRes, privRes, boostRes] = await Promise.all([
+    const boostIds = Array.from(
+      new Set([deterministicId, ...(params.existingChefId ? [params.existingChefId] : [])].filter(Boolean))
+    );
+    const [pubRes, privRes, ...boostResponses] = await Promise.all([
       fetch(`${baseUrl}/chefsPublic/${encodeURIComponent(params.uid)}`, {
         headers,
         signal: AbortSignal.timeout(7000),
@@ -3330,21 +3467,29 @@ async function fetchChefProfileFromFirestoreRest(params: {
         headers,
         signal: AbortSignal.timeout(7000),
       }),
-      fetch(`${baseUrl}/chefFollowerBoosts/${encodeURIComponent(deterministicId)}`, {
-        headers,
-        signal: AbortSignal.timeout(7000),
-      }).catch(() => null),
+      ...boostIds.map((bId) =>
+        fetch(`${baseUrl}/chefFollowerBoosts/${encodeURIComponent(bId)}`, {
+          headers,
+          signal: AbortSignal.timeout(7000),
+        }).catch(() => null)
+      ),
     ]);
 
     const pubDoc = pubRes.ok ? ((await pubRes.json()) as FirestoreRestDocument) : null;
     const privDoc = privRes.ok ? ((await privRes.json()) as FirestoreRestDocument) : null;
-    const boostDoc =
-      boostRes && boostRes.ok ? ((await boostRes.json()) as FirestoreRestDocument) : null;
+    const boostDocs = await Promise.all(
+      boostResponses.map(async (r) => (r && r.ok ? ((await r.json()) as FirestoreRestDocument) : null))
+    );
     const pub = pubDoc?.fields;
     const priv = privDoc?.fields;
-    const boostFields = boostDoc?.fields;
+    let boostFollowers = 0;
+    for (const bd of boostDocs) {
+      if (bd?.fields) {
+        boostFollowers = Math.max(boostFollowers, Math.round(readFsNumber(bd.fields, 'followersCount')));
+      }
+    }
 
-    if (!pub && !priv && !boostFields) return null;
+    if (!pub && !priv && boostFollowers <= 0) return null;
 
     const restoredName = readFsString(pub, 'name') || params.fallbackName;
     const restoredEmail = normalizeEmail(readFsString(priv, 'email')) || params.email;
@@ -3378,10 +3523,9 @@ async function fetchChefProfileFromFirestoreRest(params: {
     const restoredIntroVideoTitle = readFsString(pub, 'introVideoTitle');
     const restoredCreatedAt = readFsString(pub, 'createdAt') || readFsString(priv, 'createdAt') || params.nowIso;
     const pubFollowers = Math.max(0, Math.round(readFsNumber(pub, 'followersCount')));
-    const boostFollowers = Math.max(0, Math.round(readFsNumber(boostFields, 'followersCount')));
 
     const restoredChef: Chef = {
-      id: deterministicId,
+      id: params.existingChefId || deterministicId,
       firebaseUid: params.uid,
       name: restoredName.slice(0, 80),
       email: restoredEmail,
@@ -3427,32 +3571,94 @@ async function fetchChefProfileFromFirestoreRest(params: {
 export async function hydrateChefFollowerBoostFromFirestoreRest(params: {
   chefId: string;
   idToken: string;
+  firebaseUid?: string;
 }): Promise<number | null> {
   if (!FIREBASE_PROJECT_ID || !params.chefId || !params.idToken) return null;
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     FIREBASE_PROJECT_ID
   )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents`;
+  const aliases = getBoostAliases(params.chefId, params.firebaseUid);
   try {
-    const res = await fetch(
-      `${baseUrl}/chefFollowerBoosts/${encodeURIComponent(params.chefId)}`,
-      {
-        headers: {
-          Authorization: `Bearer ${params.idToken}`,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(5000),
-      }
+    const docs = await Promise.all(
+      aliases.map(async (alias) => {
+        const res = await fetch(
+          `${baseUrl}/chefFollowerBoosts/${encodeURIComponent(alias)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${params.idToken}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(5000),
+          }
+        ).catch(() => null);
+        if (!res || !res.ok) return 0;
+        const docJson = (await res.json()) as FirestoreRestDocument;
+        return Math.max(0, Math.round(readFsNumber(docJson.fields, 'followersCount')));
+      })
     );
-    if (!res.ok) return null;
-    const docJson = (await res.json()) as FirestoreRestDocument;
-    const count = Math.max(0, Math.round(readFsNumber(docJson.fields, 'followersCount')));
-    if (count > 0) {
-      applyFollowerBoostsMapFromCloud({ [params.chefId]: count }, { isAdmin: true });
-      return count;
+    const maxCount = Math.max(0, ...docs);
+    if (maxCount > 0) {
+      const boostMap: Record<string, number> = {};
+      for (const alias of aliases) {
+        boostMap[alias] = maxCount;
+      }
+      applyFollowerBoostsMapFromCloud(boostMap, { isAdmin: true });
+      return maxCount;
     }
     return null;
   } catch {
     return null;
+  }
+}
+
+export async function syncFollowerBoostToFirestoreRest(params: {
+  aliases: string[];
+  followersCount: number;
+  idToken: string;
+  firebaseUid?: string;
+}): Promise<boolean> {
+  const token = params.idToken.trim();
+  if (!FIREBASE_PROJECT_ID || !token || params.aliases.length === 0) return false;
+  const safeCount = Math.max(0, Math.min(50_000_000, Math.round(params.followersCount)));
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents:commit`;
+  const writes = params.aliases
+    .map((id) => id.trim())
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    .map((chefId) => {
+      const fields: Record<string, FirestoreRestValue> = {
+        chefId: { stringValue: chefId },
+        followersCount: { integerValue: String(safeCount) },
+        visibility: { stringValue: 'public' },
+      };
+      if (params.firebaseUid && /^[a-zA-Z0-9_-]{1,128}$/.test(params.firebaseUid.trim())) {
+        fields.firebaseUid = { stringValue: params.firebaseUid.trim() };
+      }
+      return {
+        update: {
+          name: `projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents/chefFollowerBoosts/${chefId}`,
+          fields,
+        },
+        updateTransforms: [
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
+      };
+    });
+  if (writes.length === 0) return false;
+  try {
+    const res = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+      signal: AbortSignal.timeout(7000),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -3552,6 +3758,7 @@ export async function authenticateWithFirebaseGoogle(params: {
         fallbackName: displayName,
         fallbackPhoto: safeGooglePhoto,
         nowIso,
+        existingChefId: existing?.id,
       });
     }
 
@@ -3697,22 +3904,30 @@ export async function authenticateWithFirebaseGoogle(params: {
         Number.isFinite(cloudRestored.followersCount) &&
         cloudRestored.followersCount > 0
       ) {
+        const aliases = getBoostAliases(mergedChef.id, mergedChef.firebaseUid);
+        const aliasSet = new Set(aliases);
         let directFollowers = 0;
         for (const list of Object.values(followStore.followingByChef)) {
-          if (Array.isArray(list) && list.includes(mergedChef.id)) directFollowers += 1;
+          if (Array.isArray(list) && list.some((id) => aliasSet.has(id))) directFollowers += 1;
         }
         const desiredBoost = Math.max(0, Math.round(cloudRestored.followersCount) - directFollowers);
-        const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[mergedChef.id]) || 0);
-        if (desiredBoost > currentBoost) {
-          followStore.followerBoostByChef[mergedChef.id] = desiredBoost;
+        let boostChanged = false;
+        for (const alias of aliases) {
+          const currentBoost = Math.max(0, Number(followStore.followerBoostByChef[alias]) || 0);
+          if (desiredBoost > currentBoost) {
+            followStore.followerBoostByChef[alias] = desiredBoost;
+            boostChanged = true;
+          }
+        }
+        if (boostChanged) {
           persistFollowStore(true);
         }
       }
 
       if (existing) {
-        saveDb(chefsDb.map((c) => (c.id === existing.id ? mergedChef : c)));
+        saveDb(chefsDb.map((c) => (c.id === existing.id ? mergedChef : c)), { immediate: true });
       } else {
-        saveDb([mergedChef, ...chefsDb]);
+        saveDb([mergedChef, ...chefsDb], { immediate: true });
       }
 
       const enriched = enrichChefWithFollows(mergedChef);
@@ -4078,9 +4293,9 @@ export function updateChefProfileInDb(params: {
   };
 
   if (existing && chefsById.has(existing.id)) {
-    saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)));
+    saveDb(chefsDb.map((c) => (c.id === existing.id ? updatedChef : c)), { immediate: true });
   } else {
-    saveDb([updatedChef, ...chefsDb]);
+    saveDb([updatedChef, ...chefsDb], { immediate: true });
   }
 
   const enriched = enrichChefWithFollows(updatedChef);

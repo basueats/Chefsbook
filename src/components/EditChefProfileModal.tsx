@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { Chef } from '../types';
+import { getFirebaseIdTokenSilently } from '../firebase';
 import { compressPortraitForCloud } from '../utils/imageUpload';
 import { ResilientImage } from './ResilientImage';
 import { SpecialtyTabPicker } from './SpecialtyTabPicker';
@@ -23,6 +24,8 @@ interface EditChefProfileModalProps {
   chef: Chef;
   authToken: string;
   isSecondLoginPrompt?: boolean;
+  isCloudSyncConnected?: boolean;
+  onConnectGoogleCloudSync?: () => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
   onSaved: (payload: {
     token: string;
@@ -84,9 +87,13 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
   chef,
   authToken,
   isSecondLoginPrompt = false,
+  isCloudSyncConnected = true,
+  onConnectGoogleCloudSync,
   onClose,
   onSaved,
 }) => {
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudSyncMsg, setCloudSyncMsg] = useState('');
   const [name, setName] = useState(chef.name || '');
   const [title, setTitle] = useState(chef.title || '');
   const [headline, setHeadline] = useState(chef.headline || '');
@@ -341,13 +348,18 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
 
     setSaving(true);
     try {
+      const fbToken = await getFirebaseIdTokenSilently();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      };
+      if (fbToken) {
+        headers['X-Firebase-Id-Token'] = fbToken;
+      }
       const res = await fetch('/api/chefs/me/profile', {
         method: 'PATCH',
         signal: AbortSignal.timeout(12_000),
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        headers,
         body: JSON.stringify({
           name: name.trim(),
           title: title.trim(),
@@ -437,6 +449,40 @@ export const EditChefProfileModal: React.FC<EditChefProfileModalProps> = ({
 
         {/* Scrollable Form Body */}
         <form id="edit-chef-profile-form" onSubmit={handleSubmit} className="overflow-y-auto p-6 space-y-7 flex-1">
+          {!isCloudSyncConnected && onConnectGoogleCloudSync && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-amber-950 space-y-0.5">
+                <p className="font-semibold">
+                  Cross-Device Cloud Backup is not connected yet
+                </p>
+                <p className="text-amber-900/90">
+                  Signed in via Email OTP — connect Google ({chef.email || 'your account'}) once so your portrait, bio, credentials, and posts sync permanently across mobile &amp; desktop.
+                </p>
+                {cloudSyncMsg && (
+                  <p className="text-[11px] font-medium text-amber-950 pt-0.5">{cloudSyncMsg}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={cloudSyncBusy}
+                onClick={async () => {
+                  setCloudSyncBusy(true);
+                  setCloudSyncMsg('');
+                  const result = await onConnectGoogleCloudSync();
+                  setCloudSyncBusy(false);
+                  if (result.ok) {
+                    setCloudSyncMsg('Google Cloud Sync connected. Your profile will save to Cloud Firestore.');
+                  } else if (result.error) {
+                    setCloudSyncMsg(result.error);
+                  }
+                }}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {cloudSyncBusy ? 'Connecting...' : 'Connect Google Cloud Sync'}
+              </button>
+            </div>
+          )}
+
           {/* Visibility Boost Callout & Optional Add-On Checklist */}
           <div className="p-4 rounded-xl bg-orange-50/70 border border-orange-200 space-y-3">
             <div className="flex items-center justify-between gap-3 text-xs font-semibold">

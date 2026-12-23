@@ -50,6 +50,7 @@ import {
   saveUploadedChefVideo,
   syncDeletedChefTombstonesFromCloud,
   syncDeletedChefsFromFirestoreRest,
+  syncFollowerBoostToFirestoreRest,
   toggleChefVerifiedInDb,
   toggleFollowChefInDb,
   updateChefProfileInDb,
@@ -1427,6 +1428,7 @@ export function createApiApp(): express.Express {
     }
     await syncDeletedTombstonesForRequest(req);
     const targetId = cleanText(req.params.id, 128);
+    const preFound = findChefById(targetId);
     if (targetId.startsWith('gronda-chef-')) {
       await hydrateGrondaChefDetailOnDemand(targetId).catch(() => null);
     } else if (
@@ -1444,6 +1446,7 @@ export function createApiApp(): express.Express {
         await hydrateChefFollowerBoostFromFirestoreRest({
           chefId: targetId,
           idToken: fbTokenHeader,
+          firebaseUid: preFound?.firebaseUid,
         }).catch(() => null);
       }
     }
@@ -1883,9 +1886,15 @@ export function createApiApp(): express.Express {
         ? (req.body.followerBoosts as Record<string, number>)
         : null;
     if (boostsObj) {
+      const allowedAliases = chef?.firebaseUid
+        ? [chef.id, `chef-g-${chef.firebaseUid.slice(0, 24)}`]
+        : chef?.id
+        ? [chef.id]
+        : [];
       applyFollowerBoostsMapFromCloud(boostsObj, {
         isAdmin: isAdminCaller,
         allowedChefId: chef?.id,
+        allowedAliases,
       });
     }
     void notifyIncompleteProfilesUnder30Pct({
@@ -3179,7 +3188,7 @@ export function createApiApp(): express.Express {
     res.json({ chef: updated });
   });
 
-  app.post('/api/admin/chefs/:id/followers-boost', (req, res) => {
+  app.post('/api/admin/chefs/:id/followers-boost', async (req, res) => {
     const admin = extractAdminSession(req);
     if (!admin) {
       res.status(401).json({ error: 'Admin authentication required.' });
@@ -3192,10 +3201,24 @@ export function createApiApp(): express.Express {
     const setFollowers =
       typeof req.body?.setFollowers === 'number' ? req.body.setFollowers : undefined;
     const result = boostChefFollowersInDb(chefId, { addFollowers, setFollowers });
+    const fbTokenHeader =
+      typeof req.headers['x-firebase-id-token'] === 'string'
+        ? req.headers['x-firebase-id-token'].trim()
+        : '';
+    let cloudSynced = false;
+    if (fbTokenHeader) {
+      cloudSynced = await syncFollowerBoostToFirestoreRest({
+        aliases: result.aliases,
+        followersCount: result.followersCount,
+        idToken: fbTokenHeader,
+        firebaseUid: result.chef?.firebaseUid,
+      }).catch(() => false);
+    }
     res.json({
       ok: true,
       chefId: result.chefId,
       followersCount: result.followersCount,
+      cloudSynced,
       chef: result.chef,
       chefs: result.chef ? [result.chef] : [],
     });

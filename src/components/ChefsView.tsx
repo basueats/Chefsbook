@@ -104,6 +104,9 @@ interface ChefsViewProps {
   onSelectChef: (chef: Chef | null) => void;
   onToggleFollowChef: (chef: Chef) => void;
   onOpenPrivateChat: (chef: Chef) => void;
+  isCloudSyncConnected?: boolean;
+  cloudSyncWarning?: string;
+  onConnectGoogleCloudSync?: () => Promise<{ ok: boolean; error?: string }>;
   onProfileUpdated: (payload: {
     token: string;
     chef: Chef;
@@ -156,6 +159,9 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   onSelectChef,
   onToggleFollowChef,
   onOpenPrivateChat,
+  isCloudSyncConnected = true,
+  cloudSyncWarning = '',
+  onConnectGoogleCloudSync,
   onProfileUpdated,
   showRegisterModal,
   onSetShowRegisterModal,
@@ -165,6 +171,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudSyncFeedback, setCloudSyncFeedback] = useState('');
   const [profileTab, setProfileTab] = useState<'posts' | 'reel' | 'credentials'>('posts');
   const [postMediaFilter, setPostMediaFilter] = useState<'all' | 'media' | 'videos'>('all');
   const [visibleProfilePosts, setVisibleProfilePosts] = useState(24);
@@ -548,6 +556,49 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
                 </div>
               );
             })()}
+
+          {isOwnProfile && (!isCloudSyncConnected || Boolean(cloudSyncWarning) || Boolean(cloudSyncFeedback)) && (
+            <div
+              className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                cloudSyncFeedback && isCloudSyncConnected && !cloudSyncWarning
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <div className="text-xs space-y-0.5 flex-1 min-w-0">
+                <p className="font-semibold">
+                  {cloudSyncFeedback ||
+                    cloudSyncWarning ||
+                    'Sync your profile photo, bio, credentials & posts across phone and desktop'}
+                </p>
+                {!isCloudSyncConnected && !cloudSyncWarning && !cloudSyncFeedback && (
+                  <p className="text-[11px] text-amber-900/90">
+                    You signed in via Email OTP — connect Google once so your changes are stored permanently in Cloud Firestore across browsers and server restarts.
+                  </p>
+                )}
+              </div>
+              {onConnectGoogleCloudSync && (!isCloudSyncConnected || Boolean(cloudSyncWarning)) && (
+                <button
+                  type="button"
+                  disabled={cloudSyncBusy}
+                  onClick={async () => {
+                    setCloudSyncBusy(true);
+                    setCloudSyncFeedback('');
+                    const res = await onConnectGoogleCloudSync();
+                    setCloudSyncBusy(false);
+                    if (res.ok) {
+                      setCloudSyncFeedback('Cloud Firestore sync connected! Profile photo, details, and posts are backed up.');
+                    } else if (res.error) {
+                      setCloudSyncFeedback(res.error);
+                    }
+                  }}
+                  className="px-3.5 py-2 text-xs font-semibold text-white bg-[#E86F24] hover:bg-[#C85814] rounded-lg shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  {cloudSyncBusy ? 'Syncing...' : 'Connect Google Cloud Sync'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Instagram Side-by-Side Primary Action Buttons */}
           <div className="grid grid-cols-2 gap-3 pt-1">
@@ -1152,6 +1203,8 @@ export const ChefsView: React.FC<ChefsViewProps> = ({
           <EditChefProfileModal
             chef={displayedChef}
             authToken={authToken}
+            isCloudSyncConnected={isCloudSyncConnected}
+            onConnectGoogleCloudSync={onConnectGoogleCloudSync}
             onClose={() => setShowEditProfileModal(false)}
             onSaved={async (payload) => {
               await Promise.resolve(onProfileUpdated(payload));

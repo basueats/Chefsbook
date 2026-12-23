@@ -46,6 +46,7 @@ import {
 import {
   fetchAllChefsForAdminFromFirestore,
   fetchDeletedChefsFromFirestore,
+  getFirebaseIdTokenSilently,
 } from '../firebase';
 import { ResilientImage } from './ResilientImage';
 
@@ -615,12 +616,17 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
     setBoostingChefId(chefId);
     setBoostNotice('');
     try {
+      const fbToken = await getFirebaseIdTokenSilently();
+      const boostHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      };
+      if (fbToken) {
+        boostHeaders['X-Firebase-Id-Token'] = fbToken;
+      }
       const res = await fetch(`/api/admin/chefs/${encodeURIComponent(chefId)}/followers-boost`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
+        headers: boostHeaders,
         cache: 'no-store',
         body: JSON.stringify({ addFollowers: safeAdd }),
       });
@@ -636,17 +642,18 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
             : targetFromState && typeof nextCount === 'number'
             ? [{ ...targetFromState, followersCount: nextCount }]
             : [];
-        let cloudSaved = false;
+        let cloudSaved = Boolean(data.cloudSynced);
         if (updatedChefsList.length > 0 && onFollowersBoosted) {
-          cloudSaved = Boolean(await Promise.resolve(onFollowersBoosted(updatedChefsList)));
+          const clientSaved = Boolean(await Promise.resolve(onFollowersBoosted(updatedChefsList)));
+          cloudSaved = cloudSaved || clientSaved;
         }
         await onRefreshDatabase();
         if (consoleTab === 'activity') void fetchAdminActivity();
         const cloudNote = cloudSaved
           ? ' Saved to Cloud Firestore.'
           : isGoogleCloudAdmin
-          ? ''
-          : ' Sign in via Google Admin Cloud Sync to persist across server restarts.';
+          ? ' Saved to active server; Cloud Firestore sync could not verify.'
+          : ' Sign in via Google Admin Cloud Sync to save permanently across devices & restarts.';
         setBoostNotice(
           typeof nextCount === 'number'
             ? `Added +${safeAdd.toLocaleString()} followers (now ${nextCount.toLocaleString()} total).${cloudNote}`
@@ -1605,18 +1612,47 @@ export const AdminRegistryView: React.FC<AdminRegistryViewProps> = ({
       </div>
 
       {boostNotice && (
-        <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3">
+        <div
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-3 ${
+            boostNotice.includes('Google Admin Cloud Sync') || boostNotice.includes('could not verify')
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
           <span className="inline-flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+            <Sparkles className="w-4 h-4 text-current shrink-0" />
             {boostNotice}
           </span>
-          <button
-            type="button"
-            onClick={() => setBoostNotice('')}
-            className="text-emerald-700 hover:text-emerald-950 font-semibold cursor-pointer"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-2.5">
+            {boostNotice.includes('Google Admin Cloud Sync') && onConnectGoogleCloudSync && (
+              <button
+                type="button"
+                disabled={syncingGoogleCloud}
+                onClick={async () => {
+                  setSyncingGoogleCloud(true);
+                  const res = await onConnectGoogleCloudSync();
+                  setSyncingGoogleCloud(false);
+                  if (res.ok) {
+                    setBoostNotice(
+                      `Google Cloud Admin (${SOLE_ADMIN_EMAIL}) connected & follower boosts synced to Cloud Firestore.`
+                    );
+                  } else if (res.error) {
+                    setBoostNotice(res.error);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#E86F24] hover:bg-[#C85814] text-white font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {syncingGoogleCloud ? 'Syncing...' : 'Sync Cloud with Google'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBoostNotice('')}
+              className="hover:opacity-75 font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 

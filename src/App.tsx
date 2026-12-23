@@ -253,6 +253,75 @@ function mergeRicherChefProfile(base: Chef, incoming: Partial<Chef>): Chef {
   };
 }
 
+const OWN_CHEF_BACKUP_KEY = 'chefsbook_own_profile_backup_v1';
+
+function sanitizeBackupChef(chef: Chef): Chef {
+  const safeAvatar =
+    chef.avatar &&
+    !chef.avatar.startsWith('/api/chefs/avatar/') &&
+    chef.avatar.length <= 265_000
+      ? chef.avatar
+      : '';
+  return {
+    ...chef,
+    avatar: safeAvatar,
+  };
+}
+
+function saveLocalChefBackup(chef: Chef | null | undefined) {
+  if (!chef || typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(OWN_CHEF_BACKUP_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, Chef>) : {};
+    const store: Record<string, Chef> =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+    const clean = sanitizeBackupChef(chef);
+    if (clean.email) {
+      store[`email:${clean.email.trim().toLowerCase()}`] = clean;
+    }
+    if (clean.id) {
+      store[`id:${clean.id.trim()}`] = clean;
+    }
+    const keys = Object.keys(store);
+    if (keys.length > 10) {
+      for (const oldKey of keys.slice(0, keys.length - 10)) {
+        delete store[oldKey];
+      }
+    }
+    window.localStorage.setItem(OWN_CHEF_BACKUP_KEY, JSON.stringify(store));
+  } catch {
+    // Fallback without avatar if localStorage quota is tight
+    try {
+      const minimal: Chef = { ...chef, avatar: chef.avatar.startsWith('data:') ? '' : chef.avatar };
+      window.localStorage.setItem(
+        OWN_CHEF_BACKUP_KEY,
+        JSON.stringify({
+          ...(minimal.email ? { [`email:${minimal.email.trim().toLowerCase()}`]: minimal } : {}),
+          ...(minimal.id ? { [`id:${minimal.id.trim()}`]: minimal } : {}),
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }
+}
+
+function loadLocalChefBackup(chef: Pick<Chef, 'id' | 'email'>): Chef | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(OWN_CHEF_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, Chef>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const emailKey = chef.email ? `email:${chef.email.trim().toLowerCase()}` : '';
+    const idKey = chef.id ? `id:${chef.id.trim()}` : '';
+    const match = (emailKey && parsed[emailKey]) || (idKey && parsed[idKey]) || null;
+    return match && typeof match === 'object' ? match : null;
+  } catch {
+    return null;
+  }
+}
+
 const STORY_TTL_MS = 24 * 60 * 60 * 1000;
 
 function isStoryActive24h(story: ChefStory, nowMs = Date.now()): boolean {
@@ -294,6 +363,10 @@ export default function App() {
   authTokenRef.current = authToken;
   const [currentChef, setCurrentChef] = useState<Chef | null>(null);
   const [restoringSession, setRestoringSession] = useState<boolean>(true);
+  const [isFirebaseCloudConnected, setIsFirebaseCloudConnected] = useState<boolean>(() =>
+    Boolean(auth.currentUser?.emailVerified)
+  );
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<string>('');
   const [adminToken, setAdminToken] = useState<string | null>(() => {
     try {
       const storedEmail = window.sessionStorage.getItem('chefsbook_admin_email');
@@ -2539,10 +2612,35 @@ export default function App() {
       totalChefsCapacity?: number;
       fromCookieRestore?: boolean;
     }) => {
+      const cachedBackup = !isChefLocallyDeleted(payload.chef)
+        ? loadLocalChefBackup(payload.chef)
+        : null;
+      const hydratedChef = cachedBackup
+        ? mergeRicherChefProfile(payload.chef, cachedBackup)
+        : payload.chef;
+      saveLocalChefBackup(hydratedChef);
+
       setAuthToken(payload.token);
-      setCurrentChef(payload.chef);
+      setCurrentChef(hydratedChef);
       if (payload.chefs.length > 0) {
-        setChefs(payload.chefs.filter((c) => !isChefLocallyDeleted(c)));
+        setChefs(
+          payload.chefs
+            .filter((c) => !isChefLocallyDeleted(c))
+            .map((c) => (c.id === hydratedChef.id ? hydratedChef : c))
+        );
+      }
+      if (cachedBackup && payload.token) {
+        void buildAuthHeadersWithFirebase(payload.token, {
+          'Content-Type': 'application/json',
+        })
+          .then((hdrs) =>
+            fetch('/api/chefs/sync-cloud', {
+              method: 'POST',
+              headers: hdrs,
+              body: JSON.stringify({ chefs: [hydratedChef] }),
+            })
+          )
+          .catch(() => null);
       }
       if (typeof payload.totalChefsCapacity === 'number') {
         setTotalChefsCount(payload.totalChefsCapacity);
@@ -2567,7 +2665,7 @@ export default function App() {
       setRestoringSession(false);
 
       // Show optional dismissible profile-boost prompt ONLY on the user's 2nd explicit login if profile details are still minimal
-      const dismissKey = `chefsbook_boost_prompt_dismissed_${payload.chef.id}`;
+      const dismissKey = `chefsbook_boost_prompt_dismissed_${hydratedChef.id}`;
       let alreadyDismissed = false;
       try {
         alreadyDismissed = window.localStorage.getItem(dismissKey) === '1';
@@ -2576,8 +2674,8 @@ export default function App() {
       }
       if (
         !payload.fromCookieRestore &&
-        (payload.chef.loginCount ?? 1) === 2 &&
-        !payload.chef.profileDetailsAdded &&
+        (hydratedChef.loginCount ?? 1) === 2 &&
+        !hydratedChef.profileDetailsAdded &&
         !alreadyDismissed
       ) {
         setShowSecondLoginBoostModal(true);
@@ -2596,12 +2694,14 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [
+      buildAuthHeadersWithFirebase,
       fetchChefsDirectory,
       hydrateFollowsAndUserPosts,
       fetchSharedStories,
       fetchLivePresence,
       refreshFeedFresh,
       fetchFreshReelsTick,
+      isChefLocallyDeleted,
     ]
   );
 
@@ -2699,27 +2799,45 @@ export default function App() {
     currentChefRef.current = currentChef;
   }, [currentChef]);
 
+  // Keep Firebase verified cloud sync status reactive across Email OTP & Google sign-ins
+  useEffect(() => {
+    setIsFirebaseCloudConnected(Boolean(auth.currentUser?.emailVerified));
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      const connected = Boolean(fbUser?.emailVerified);
+      setIsFirebaseCloudConnected(connected);
+      if (connected) {
+        setCloudSyncWarning('');
+      }
+    });
+    return () => unsub();
+  }, []);
+
   // Permanent Cloud Firestore sync & rehydration so real chefs, locked portraits, follows, & chef posts survive restarts
   useEffect(() => {
     const activeChefId = currentChef?.id;
     if (!activeChefId || !authToken) return;
     let cancelled = false;
+    const activeChefDetIdFromFb = (uid?: string) => (uid ? `chef-g-${uid.slice(0, 24)}` : '');
 
     const runCloudSync = async () => {
       const initialActiveChef = currentChefRef.current;
       if (!auth.currentUser || !initialActiveChef) return;
 
-      // 1. Pull own saved Firestore profile & follower boost FIRST so cold-start session placeholders never mask saved profile data
-      let activeChef = initialActiveChef;
+      // 1. Merge per-browser local backup + Cloud Firestore profile & follower boost FIRST so cold-start placeholders never mask saved data
+      const localBackup = loadLocalChefBackup(initialActiveChef);
+      let activeChef = localBackup
+        ? mergeRicherChefProfile(initialActiveChef, localBackup)
+        : initialActiveChef;
       try {
-        const myCloudProfile = await fetchMyChefProfileFromFirestore();
+        const myCloudProfile = await fetchMyChefProfileFromFirestore(activeChef.id);
         if (!cancelled && myCloudProfile && !isChefLocallyDeleted(myCloudProfile)) {
           activeChef = mergeRicherChefProfile(activeChef, myCloudProfile);
+          saveLocalChefBackup(activeChef);
           setCurrentChef((prev) =>
-            prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, myCloudProfile) : prev
+            prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, activeChef) : prev
           );
           setSelectedChefDetail((prev) =>
-            prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, myCloudProfile) : prev
+            prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, activeChef) : prev
           );
         }
       } catch {
@@ -2727,7 +2845,13 @@ export default function App() {
       }
 
       if (activeChef.profileCompleted !== false) {
-        await saveChefProfileToFirestore(activeChef).catch(() => {});
+        const profileSyncOutcome = await saveChefProfileToFirestore(activeChef, {
+          forceOverwrite: true,
+        }).catch(() => ({ ok: false, synced: false as const, reason: 'error' as const }));
+        if (!cancelled && profileSyncOutcome.synced) {
+          saveLocalChefBackup(activeChef);
+          setCloudSyncWarning('');
+        }
       }
       // Ensure our E2EE public key is published on chefsPublic/{uid} after profile write
       void ensureChefE2EEIdentityInFirestore(activeChef.id)
@@ -2776,7 +2900,8 @@ export default function App() {
         const safeCloudChefs = cloudChefsRaw
           .filter((c) => !isChefMatchedByDeletedTombstones(deletedInfo, c) && !isChefLocallyDeleted(c))
           .map((c) => {
-            const boost = boostMap[c.id] ?? 0;
+            const detId = c.firebaseUid ? `chef-g-${c.firebaseUid.slice(0, 24)}` : '';
+            const boost = Math.max(boostMap[c.id] ?? 0, detId ? boostMap[detId] ?? 0 : 0);
             return boost > (c.followersCount ?? 0) ? { ...c, followersCount: boost } : c;
           });
         const combinedDeletedByKey = new Map<
@@ -2818,16 +2943,43 @@ export default function App() {
           setRawStories((prev) => prev.filter((s) => !isDeletedChefOrAuthorId({ id: s.chefId })));
         }
 
-        const hasBoosts = Object.keys(boostMap).length > 0;
-        if (
-          !cancelled &&
-          (safeCloudChefs.length > 0 || combinedDeletedEntries.length > 0 || hasBoosts)
-        ) {
+        const activeDetId = fbUser?.uid ? `chef-g-${fbUser.uid.slice(0, 24)}` : '';
+        const myDirectBoost = Math.max(
+          boostMap[activeChef.id] ?? 0,
+          activeDetId ? boostMap[activeDetId] ?? 0 : 0
+        );
+        const myCloudMatch = safeCloudChefs.find(
+          (c) =>
+            c.id === activeChef.id ||
+            (activeChef.email && c.email?.toLowerCase() === activeChef.email.toLowerCase()) ||
+            (fbUser?.uid && (c.firebaseUid === fbUser.uid || c.id === activeDetId))
+        );
+        if (myCloudMatch || myDirectBoost > (activeChef.followersCount ?? 0)) {
+          const patch: Partial<Chef> = myCloudMatch
+            ? {
+                ...myCloudMatch,
+                followersCount: Math.max(myCloudMatch.followersCount ?? 0, myDirectBoost),
+              }
+            : { followersCount: myDirectBoost };
+          activeChef = mergeRicherChefProfile(activeChef, patch);
+          saveLocalChefBackup(activeChef);
+          if (!cancelled) {
+            setCurrentChef((prev) =>
+              prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, patch) : prev
+            );
+            setSelectedChefDetail((prev) =>
+              prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, patch) : prev
+            );
+          }
+        }
+
+        if (!cancelled) {
           setChefs((prev) => {
             const byKey = new Map<string, Chef>();
             for (const c of prev) {
               if (!isDeletedChefOrAuthorId(c)) {
-                const boost = boostMap[c.id] ?? 0;
+                const detId = c.firebaseUid ? `chef-g-${c.firebaseUid.slice(0, 24)}` : '';
+                const boost = Math.max(boostMap[c.id] ?? 0, detId ? boostMap[detId] ?? 0 : 0);
                 byKey.set(
                   c.id,
                   boost > (c.followersCount ?? 0) ? { ...c, followersCount: boost } : c
@@ -2838,51 +2990,48 @@ export default function App() {
               const existing = byKey.get(c.id);
               byKey.set(c.id, existing ? mergeRicherChefProfile(existing, c) : c);
             }
+            byKey.set(activeChef.id, activeChef);
             const merged = Array.from(byKey.values());
             setTotalChefsCount((prevCount) => Math.max(prevCount, merged.length));
             return merged;
           });
+        }
 
-          const myCloudMatch = safeCloudChefs.find(
-            (c) =>
+        const serverSyncChefs = safeCloudChefs.some(
+          (c) =>
+            c.id === activeChef.id ||
+            (activeChef.email && c.email?.toLowerCase() === activeChef.email.toLowerCase())
+        )
+          ? safeCloudChefs.map((c) =>
               c.id === activeChef.id ||
               (activeChef.email && c.email?.toLowerCase() === activeChef.email.toLowerCase())
-          );
-          const myDirectBoost = boostMap[activeChef.id] ?? 0;
-          if (myCloudMatch || myDirectBoost > (activeChef.followersCount ?? 0)) {
-            const patch: Partial<Chef> = myCloudMatch
-              ? {
-                  ...myCloudMatch,
-                  followersCount: Math.max(myCloudMatch.followersCount ?? 0, myDirectBoost),
-                }
-              : { followersCount: myDirectBoost };
-            setCurrentChef((prev) =>
-              prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, patch) : prev
-            );
-            setSelectedChefDetail((prev) =>
-              prev && prev.id === activeChef.id ? mergeRicherChefProfile(prev, patch) : prev
-            );
-          }
+                ? mergeRicherChefProfile(c, activeChef)
+                : c
+            )
+          : [activeChef, ...safeCloudChefs];
+        const serverSyncBoosts: Record<string, number> = { ...boostMap };
+        if ((activeChef.followersCount ?? 0) > (serverSyncBoosts[activeChef.id] ?? 0)) {
+          serverSyncBoosts[activeChef.id] = activeChef.followersCount!;
+        }
 
-          const syncToken = effectiveAdminToken || authToken;
-          const fbIdToken = await getFirebaseIdTokenSilently();
-          const syncHeaders = await buildAuthHeadersWithFirebase(syncToken, {
-            'Content-Type': 'application/json',
-          });
-          const syncRes = await fetch('/api/chefs/sync-cloud', {
-            method: 'POST',
-            headers: syncHeaders,
-            body: JSON.stringify({
-              chefs: safeCloudChefs,
-              deletedChefs: combinedDeletedEntries,
-              followerBoosts: boostMap,
-              firebaseIdToken: fbIdToken || undefined,
-            }),
-          }).catch(() => null);
+        const syncToken = effectiveAdminToken || authToken;
+        const fbIdToken = await getFirebaseIdTokenSilently();
+        const syncHeaders = await buildAuthHeadersWithFirebase(syncToken, {
+          'Content-Type': 'application/json',
+        });
+        const syncRes = await fetch('/api/chefs/sync-cloud', {
+          method: 'POST',
+          headers: syncHeaders,
+          body: JSON.stringify({
+            chefs: serverSyncChefs,
+            deletedChefs: combinedDeletedEntries,
+            followerBoosts: serverSyncBoosts,
+            firebaseIdToken: fbIdToken || undefined,
+          }),
+        }).catch(() => null);
 
-          if (!cancelled && syncRes?.ok && effectiveAdminToken) {
-            void fetchAdminDatabase({ tokenOverride: effectiveAdminToken });
-          }
+        if (!cancelled && syncRes?.ok && effectiveAdminToken) {
+          void fetchAdminDatabase({ tokenOverride: effectiveAdminToken });
         }
       } catch {
         // ignore if Firestore unavailable
@@ -2899,16 +3048,29 @@ export default function App() {
 
       try {
         const cloudPosts = await fetchUserPostsFromFirestore();
-        if (!cancelled && cloudPosts.length > 0) {
-          // Repair any Firestore doc whose image was previously stripped if our server/local copy still has it
-          for (const localPost of userPostsRef.current) {
-            if (localPost.id.startsWith('sb-gallery-')) continue;
-            const match = cloudPosts.find((cp) => cp.id === localPost.id);
-            if (localPost.image && (!match || !match.image)) {
-              void syncRecoveredPostMediaToFirestore(localPost);
-            }
-          }
+        if (cancelled) return;
 
+        const ownUnsyncedOrRepairable = userPostsRef.current.filter((localPost) => {
+          if (localPost.id.startsWith('sb-gallery-')) return false;
+          const isOwn =
+            localPost.authorId === activeChef.id ||
+            (activeChefDetIdFromFb(auth.currentUser?.uid) &&
+              localPost.authorId === activeChefDetIdFromFb(auth.currentUser?.uid)) ||
+            localPost.authorName.trim().toLowerCase() === activeChef.name.trim().toLowerCase();
+          const match = cloudPosts.find((cp) => cp.id === localPost.id);
+          return (!match && isOwn) || Boolean(localPost.image && (!match || !match.image));
+        });
+
+        for (const localPost of ownUnsyncedOrRepairable) {
+          const match = cloudPosts.find((cp) => cp.id === localPost.id);
+          if (!match) {
+            void saveUserPostToFirestore(localPost, localPost.image).catch(() => {});
+          } else if (localPost.image && !match.image) {
+            void syncRecoveredPostMediaToFirestore(localPost).catch(() => {});
+          }
+        }
+
+        if (cloudPosts.length > 0) {
           setUserPosts((prev) => {
             const byId = new Map<string, CommunityPost>();
             for (const p of prev) byId.set(p.id, p);
@@ -2949,24 +3111,34 @@ export default function App() {
               };
             })
           );
+        }
 
-          const postSyncToken = effectiveAdminToken || authToken;
-          if (postSyncToken) {
-            void fetch('/api/feed/sync-cloud', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${postSyncToken}`,
-              },
-              body: JSON.stringify({ posts: cloudPosts }),
-            }).catch(() => null);
-          }
+        const postsToPushToServer = Array.from(
+          new Map<string, CommunityPost>(
+            [...userPostsRef.current.filter((p) => !p.id.startsWith('sb-gallery-')), ...cloudPosts].map(
+              (p) => [p.id, p]
+            )
+          ).values()
+        );
+        const postSyncToken = effectiveAdminToken || authToken;
+        if (postSyncToken && postsToPushToServer.length > 0) {
+          void fetch('/api/feed/sync-cloud', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${postSyncToken}`,
+            },
+            body: JSON.stringify({ posts: postsToPushToServer }),
+          }).catch(() => null);
         }
       } catch {
         // ignore if Firestore unavailable
       }
     };
 
+    if (auth.currentUser) {
+      void runCloudSync();
+    }
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       if (fbUser && !cancelled) {
         void runCloudSync();
@@ -3407,11 +3579,12 @@ export default function App() {
     setAdminChefs((prev) =>
       prev.map((c) => (byId.has(c.id) ? { ...c, followersCount: byId.get(c.id)!.followersCount } : c))
     );
-    setCurrentChef((prev) =>
-      prev && byId.has(prev.id)
-        ? { ...prev, followersCount: byId.get(prev.id)!.followersCount }
-        : prev
-    );
+    setCurrentChef((prev) => {
+      if (!prev || !byId.has(prev.id)) return prev;
+      const updatedSelf = { ...prev, followersCount: byId.get(prev.id)!.followersCount };
+      saveLocalChefBackup(updatedSelf);
+      return updatedSelf;
+    });
     setSelectedChefDetail((prev) =>
       prev && byId.has(prev.id)
         ? { ...prev, followersCount: byId.get(prev.id)!.followersCount }
@@ -3588,6 +3761,84 @@ export default function App() {
     };
   };
 
+  const handleConnectChefGoogleCloudSync = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    const activeChef = currentChefRef.current;
+    if (!activeChef) {
+      return { ok: false, error: 'Please sign in first before connecting Cloud Sync.' };
+    }
+    try {
+      const googleAuth = await signInChefWithGoogle();
+      const expectedEmail = (activeChef.email || '').trim().toLowerCase();
+      const signedEmail = (googleAuth.email || '').trim().toLowerCase();
+      if (expectedEmail && signedEmail && expectedEmail !== signedEmail) {
+        return {
+          ok: false,
+          error: `Signed in as ${googleAuth.email}. Please choose ${activeChef.email} so your edits and posts sync to the right chef account.`,
+        };
+      }
+      setIsFirebaseCloudConnected(true);
+      setCloudSyncWarning('');
+
+      const cloudProfile = await fetchMyChefProfileFromFirestore(activeChef.id).catch(() => null);
+      const localBackup = loadLocalChefBackup(activeChef);
+      let merged = localBackup ? mergeRicherChefProfile(activeChef, localBackup) : activeChef;
+      if (cloudProfile && !isChefLocallyDeleted(cloudProfile)) {
+        merged = mergeRicherChefProfile(merged, cloudProfile);
+      }
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid) {
+        merged = { ...merged, firebaseUid: merged.firebaseUid || fbUid };
+      }
+
+      const saveRes = await saveChefProfileToFirestore(merged, { forceOverwrite: true });
+      if (!saveRes.synced) {
+        const msg =
+          saveRes.error ||
+          'Connected Google, but Cloud Firestore did not confirm the profile save yet. Please retry when online.';
+        setCloudSyncWarning(msg);
+        return { ok: false, error: msg };
+      }
+
+      saveLocalChefBackup(merged);
+      setCurrentChef(merged);
+      setSelectedChefDetail((prev) => (prev && prev.id === merged.id ? merged : prev));
+
+      const ownPosts = userPostsRef.current.filter(
+        (p) =>
+          !p.id.startsWith('sb-gallery-') &&
+          (p.authorId === merged.id ||
+            p.authorName.trim().toLowerCase() === merged.name.trim().toLowerCase())
+      );
+      await Promise.allSettled(
+        ownPosts.map((p) => saveUserPostToFirestore(p, p.image))
+      );
+
+      if (authTokenRef.current) {
+        const headers = await buildAuthHeadersWithFirebase(authTokenRef.current, {
+          'Content-Type': 'application/json',
+        });
+        await fetch('/api/chefs/sync-cloud', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            chefs: [merged],
+            firebaseIdToken: googleAuth.idToken,
+          }),
+        }).catch(() => null);
+      }
+
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Google Cloud Sync could not be completed.',
+      };
+    }
+  };
+
   const handleConnectGoogleCloudSync = async (): Promise<{
     ok: boolean;
     syncedCount?: number;
@@ -3601,6 +3852,9 @@ export default function App() {
           error: `Signed in as ${googleAuth.email || 'another account'}. Please choose supritamone@gmail.com to sync Cloud Firestore deletions.`,
         };
       }
+      setIsFirebaseCloudConnected(true);
+      setCloudSyncWarning('');
+
       const pending = pendingCloudDeletesRef.current;
       let syncedCount = 0;
       if (pending.length > 0) {
@@ -3610,17 +3864,53 @@ export default function App() {
           clearPendingCloudDeletes(pending);
         }
       }
+
+      // Also push any boosted follower counts created while in password-only Admin session up to Cloud Firestore
+      const boostedTargets = Array.from(
+        new Map<string, Chef>(
+          [...adminChefs, ...chefs, ...(currentChefRef.current ? [currentChefRef.current] : [])]
+            .filter((c) => typeof c.followersCount === 'number' && c.followersCount > 0)
+            .map((c) => [c.id, c])
+        ).values()
+      );
+      for (const target of boostedTargets.slice(0, 60)) {
+        await adminUpdateFollowersInFirestore({
+          id: target.id,
+          firebaseUid: target.firebaseUid,
+          email: target.email,
+          followersCount: target.followersCount || 0,
+        }).catch(() => false);
+      }
+
+      const activeSelf = currentChefRef.current;
+      if (activeSelf && activeSelf.email?.toLowerCase() === googleAuth.email.toLowerCase()) {
+        const localBackup = loadLocalChefBackup(activeSelf);
+        const mergedSelf = localBackup
+          ? mergeRicherChefProfile(activeSelf, localBackup)
+          : activeSelf;
+        await saveChefProfileToFirestore(mergedSelf, { forceOverwrite: true }).catch(() => {});
+        saveLocalChefBackup(mergedSelf);
+        const ownPosts = userPostsRef.current.filter(
+          (p) =>
+            !p.id.startsWith('sb-gallery-') &&
+            (p.authorId === mergedSelf.id ||
+              p.authorName.trim().toLowerCase() === mergedSelf.name.trim().toLowerCase())
+        );
+        await Promise.allSettled(ownPosts.map((p) => saveUserPostToFirestore(p, p.image)));
+      }
+
       const deletedInfo = await fetchDeletedChefsFromFirestore();
       if (effectiveAdminToken && deletedInfo.entries.length > 0) {
+        const hdrs = await buildAuthHeadersWithFirebase(effectiveAdminToken, {
+          'Content-Type': 'application/json',
+        });
         await fetch('/api/chefs/sync-cloud', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${effectiveAdminToken}`,
-          },
+          headers: hdrs,
           body: JSON.stringify({
             chefs: [],
             deletedChefs: deletedInfo.entries,
+            firebaseIdToken: googleAuth.idToken,
           }),
         }).catch(() => null);
       }
@@ -3956,9 +4246,18 @@ export default function App() {
     }
 
     // Permanently save chef post & broadcast feed alert in Cloud Firestore for cross-device users
-    void saveUserPostToFirestore(persistedPost, stampedPost.image).catch((err) => {
-      console.warn('[Firestore Post Sync Warning]', err);
-    });
+    const postSyncOutcome = await saveUserPostToFirestore(persistedPost, stampedPost.image).catch(
+      () => ({ ok: false, synced: false as const, reason: 'error' as const })
+    );
+    if (!postSyncOutcome.synced) {
+      setCloudSyncWarning(
+        postSyncOutcome.reason === 'no-firebase-auth'
+          ? 'Post saved here. Connect Google Cloud Sync to keep your posts synced across phone & desktop.'
+          : 'Post saved here, but Cloud Firestore sync could not verify right now.'
+      );
+    } else {
+      setCloudSyncWarning('');
+    }
     void publishFeedBroadcastToFirestore(persistedPost).catch(() => {});
     return { ok: true };
   };
@@ -4998,7 +5297,11 @@ export default function App() {
             selectedChef={selectedChef}
             onSelectChef={handleSelectChefProfile}
             onOpenPrivateChat={handleOpenPrivateChat}
+            isCloudSyncConnected={isFirebaseCloudConnected}
+            cloudSyncWarning={cloudSyncWarning}
+            onConnectGoogleCloudSync={handleConnectChefGoogleCloudSync}
             onProfileUpdated={async (payload) => {
+              saveLocalChefBackup(payload.chef);
               setAuthToken(payload.token);
               setCurrentChef(payload.chef);
               setSelectedChefDetail((prev) =>
@@ -5016,12 +5319,27 @@ export default function App() {
                 setTotalChefsCount(payload.totalChefsCapacity);
               }
               if (payload.chef.profileCompleted !== false) {
-                void saveChefProfileToFirestore(payload.chef, {
+                const saveOutcome = await saveChefProfileToFirestore(payload.chef, {
                   uploadedAvatarDataUrl: payload.uploadedAvatarDataUrl,
                   forceOverwrite: true,
-                }).catch((err) => {
-                  console.warn('[Firestore Profile Save Warning]', err);
-                });
+                }).catch((err) => ({
+                  ok: false,
+                  synced: false as const,
+                  reason: 'error' as const,
+                  error: err instanceof Error ? err.message : undefined,
+                }));
+                if (saveOutcome.synced) {
+                  setCloudSyncWarning('');
+                } else if (saveOutcome.reason === 'no-firebase-auth') {
+                  setCloudSyncWarning(
+                    'Saved on this device. Connect Google Cloud Sync so your photo, bio, and credentials stay synced across devices and restarts.'
+                  );
+                } else {
+                  setCloudSyncWarning(
+                    saveOutcome.error ||
+                      'Saved on this device, but Cloud Firestore sync could not verify right now. Click Connect Google Cloud Sync to retry.'
+                  );
+                }
               }
             }}
             showRegisterModal={showRegisterModal}
@@ -5188,6 +5506,8 @@ export default function App() {
           chef={currentChef}
           authToken={authToken}
           isSecondLoginPrompt
+          isCloudSyncConnected={isFirebaseCloudConnected}
+          onConnectGoogleCloudSync={handleConnectChefGoogleCloudSync}
           onClose={() => {
             setShowSecondLoginBoostModal(false);
             try {
@@ -5200,6 +5520,7 @@ export default function App() {
             }
           }}
           onSaved={async (payload) => {
+            saveLocalChefBackup(payload.chef);
             setShowSecondLoginBoostModal(false);
             setAuthToken(payload.token);
             setCurrentChef(payload.chef);
@@ -5225,12 +5546,27 @@ export default function App() {
             } catch {
               // ignore storage errors
             }
-            void saveChefProfileToFirestore(payload.chef, {
+            const saveOutcome = await saveChefProfileToFirestore(payload.chef, {
               uploadedAvatarDataUrl: payload.uploadedAvatarDataUrl,
               forceOverwrite: true,
-            }).catch((err) => {
-              console.warn('[Firestore Profile Save Warning]', err);
-            });
+            }).catch((err) => ({
+              ok: false,
+              synced: false as const,
+              reason: 'error' as const,
+              error: err instanceof Error ? err.message : undefined,
+            }));
+            if (saveOutcome.synced) {
+              setCloudSyncWarning('');
+            } else if (saveOutcome.reason === 'no-firebase-auth') {
+              setCloudSyncWarning(
+                'Saved on this device. Connect Google Cloud Sync so your photo, bio, and credentials stay synced across devices and restarts.'
+              );
+            } else {
+              setCloudSyncWarning(
+                saveOutcome.error ||
+                  'Saved on this device, but Cloud Firestore sync could not verify right now. Click Connect Google Cloud Sync to retry.'
+              );
+            }
           }}
         />
       )}

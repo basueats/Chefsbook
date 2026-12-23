@@ -379,8 +379,11 @@ function safeBlueprintUrl(raw: string | undefined, fallback = ''): string {
 function safeAvatarForFirestore(raw: string | undefined, fallback: string): string {
   const s = (raw || '').trim();
   if (!s) return upgradeImageUrlToHd(fallback);
+  if (s.startsWith('/api/chefs/avatar/')) return upgradeImageUrlToHd(fallback);
   if (s.startsWith('https://') && s.length <= 500) return upgradeImageUrlToHd(s);
-  if (/^\/api\/[a-zA-Z0-9/_.-]+$/.test(s) && s.length <= 500) return s;
+  if (/^\/api\/feed\/media\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
+  if (/^\/assets\/aistudio\/[a-zA-Z0-9._-]+$/.test(s) && s.length <= 500) return s;
+  if (s === '/icon.svg') return s;
   const compact = s.replace(/\s+/g, '');
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(compact) && compact.length <= 260000) {
     return compact;
@@ -427,7 +430,18 @@ function safeMinString(
   return trimmed.slice(0, maxLen);
 }
 
-let pendingChefProfileSave: Promise<void> = Promise.resolve();
+export interface FirestoreSyncOutcome {
+  ok: boolean;
+  synced: boolean;
+  reason?: 'no-firebase-auth' | 'offline' | 'transient' | 'error';
+  error?: string;
+}
+
+let pendingChefProfileSave: Promise<FirestoreSyncOutcome> = Promise.resolve({
+  ok: true,
+  synced: false,
+  reason: 'no-firebase-auth',
+});
 
 class FirestoreTimeoutError extends Error {
   constructor(ms: number) {
@@ -510,7 +524,7 @@ export function saveChefProfileToFirestore(
   uploadedAvatarOrOptions?:
     | string
     | { uploadedAvatarDataUrl?: string; forceOverwrite?: boolean }
-): Promise<void> {
+): Promise<FirestoreSyncOutcome> {
   const uploadedAvatarDataUrl =
     typeof uploadedAvatarOrOptions === 'string'
       ? uploadedAvatarOrOptions
@@ -520,10 +534,14 @@ export function saveChefProfileToFirestore(
       ? Boolean(uploadedAvatarOrOptions.forceOverwrite)
       : false;
 
-  const run = async (): Promise<void> => {
+  const run = async (): Promise<FirestoreSyncOutcome> => {
     const user = auth.currentUser;
-    if (!user || !user.emailVerified) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!user || !user.emailVerified) {
+      return { ok: true, synced: false, reason: 'no-firebase-auth' };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { ok: true, synced: false, reason: 'offline' };
+    }
     if (networkPaused) {
       await resumeFirestoreNetwork();
     }
@@ -768,33 +786,46 @@ export function saveChefProfileToFirestore(
           JSON.stringify(existingAwards) === JSON.stringify(finalAwards);
 
         if (!sameAsExisting) {
-          await withFirestoreTimeout(
-            updateDoc(publicRef, {
-              isPublic: true,
-              name: finalName,
-              title: finalTitle,
-              currentWorkplace: finalWorkplace,
-              city: finalCity,
-              country: finalCountry,
-              avatar: candidateAvatar,
-              avatarLocked: safeLocked,
-              cuisines: finalCuisines,
-              experienceYears: finalExp,
-              bio: finalBio,
-              languages: finalLanguages,
-              headline: finalHeadline,
-              certifications: finalCertifications,
-              learning: finalLearning,
-              skills: finalSkills,
-              awards: finalAwards,
-              availability: finalAvailability,
-              websiteUrl: finalWebsiteUrl,
-              introVideoUrl: finalIntroVideoUrl,
-              introVideoDurationSec: finalIntroVideoDurationSec,
-              introVideoTitle: finalIntroVideoTitle,
-              updatedAt: serverTimestamp(),
-            })
-          );
+          const needsSchemaRepair =
+            existingData.uid !== uid || !(existingData.createdAt instanceof Timestamp);
+          const publicPayload = {
+            isPublic: true,
+            name: finalName,
+            title: finalTitle,
+            currentWorkplace: finalWorkplace,
+            city: finalCity,
+            country: finalCountry,
+            avatar: candidateAvatar,
+            avatarLocked: safeLocked,
+            cuisines: finalCuisines,
+            experienceYears: finalExp,
+            bio: finalBio,
+            languages: finalLanguages,
+            headline: finalHeadline,
+            certifications: finalCertifications,
+            learning: finalLearning,
+            skills: finalSkills,
+            awards: finalAwards,
+            availability: finalAvailability,
+            websiteUrl: finalWebsiteUrl,
+            introVideoUrl: finalIntroVideoUrl,
+            introVideoDurationSec: finalIntroVideoDurationSec,
+            introVideoTitle: finalIntroVideoTitle,
+            updatedAt: serverTimestamp(),
+          };
+          if (needsSchemaRepair) {
+            await withFirestoreTimeout(deleteDoc(publicRef)).catch(() => {});
+            await withFirestoreTimeout(
+              setDoc(publicRef, {
+                uid,
+                ...publicPayload,
+                verified: false,
+                createdAt: serverTimestamp(),
+              })
+            );
+          } else {
+            await withFirestoreTimeout(updateDoc(publicRef, publicPayload));
+          }
         }
       } else {
         const safeLocked = Boolean(chef.avatarLocked) || isCustomUploadedUrl(candidateAvatar);
@@ -832,9 +863,16 @@ export function saveChefProfileToFirestore(
     } catch (err) {
       if (isTransientFirestoreError(err)) {
         console.warn(`[Firestore Sync] Deferred chefsPublic/${uid} write while reconnecting.`);
-        return;
+        return {
+          ok: false,
+          synced: false,
+          reason: 'transient',
+          error: 'Cloud connection timed out. Will retry automatically.',
+        };
       }
-      handleFirestoreError(err, OperationType.WRITE, `chefsPublic/${uid}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[Firestore Sync] Failed saving chefsPublic/${uid}:`, msg);
+      return { ok: false, synced: false, reason: 'error', error: msg };
     }
 
     try {
@@ -845,14 +883,18 @@ export function saveChefProfileToFirestore(
         const existingPhone =
           typeof existingPrivData.phone === 'string' ? existingPrivData.phone.trim() : '';
         const finalPhone = !forceOverwrite && !safePhone && existingPhone ? existingPhone : safePhone;
-        await withFirestoreTimeout(
-          updateDoc(privateRef, {
-            phone: finalPhone,
-            rememberDays: 30,
-            updatedAt: serverTimestamp(),
-            lastLoginAt: serverTimestamp(),
-          })
-        );
+        const privNeedsRepair =
+          existingPrivData.uid !== uid || !(existingPrivData.createdAt instanceof Timestamp);
+        if (!privNeedsRepair) {
+          await withFirestoreTimeout(
+            updateDoc(privateRef, {
+              phone: finalPhone,
+              rememberDays: 30,
+              updatedAt: serverTimestamp(),
+              lastLoginAt: serverTimestamp(),
+            })
+          );
+        }
       } else if (user.email) {
         await withFirestoreTimeout(
           setDoc(privateRef, {
@@ -871,15 +913,22 @@ export function saveChefProfileToFirestore(
     } catch (err) {
       if (isTransientFirestoreError(err)) {
         console.warn(`[Firestore Sync] Deferred chefsPrivate/${uid} write while reconnecting.`);
-        return;
+        return {
+          ok: true,
+          synced: true,
+        };
       }
-      handleFirestoreError(err, OperationType.WRITE, `chefsPrivate/${uid}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Firestore Sync] Private contact sync warning for ${uid}:`, msg);
     }
+    return { ok: true, synced: true };
   };
 
   // Serialize writes to prevent concurrent create/update race on chefsPublic/{uid}
-  const next = pendingChefProfileSave.catch(() => undefined).then(run);
-  pendingChefProfileSave = next.catch(() => undefined);
+  const next = pendingChefProfileSave
+    .catch(() => ({ ok: true, synced: false, reason: 'error' as const }))
+    .then(run);
+  pendingChefProfileSave = next.catch(() => ({ ok: true, synced: false, reason: 'error' as const }));
   return next;
 }
 
@@ -1052,12 +1101,20 @@ export async function fetchFollowerBoostsFromFirestore(): Promise<Record<string,
     snap.forEach((docSnap) => {
       const d = docSnap.data() as Record<string, unknown>;
       const chefId = typeof d.chefId === 'string' && d.chefId.trim() ? d.chefId.trim() : docSnap.id;
+      const firebaseUid =
+        typeof d.firebaseUid === 'string' && d.firebaseUid.trim() ? d.firebaseUid.trim() : '';
       const count =
         typeof d.followersCount === 'number' && Number.isFinite(d.followersCount) && d.followersCount >= 0
           ? Math.round(d.followersCount)
           : 0;
-      if (chefId && count > 0) {
-        map[chefId] = Math.max(map[chefId] ?? 0, count);
+      if (count > 0) {
+        if (chefId) {
+          map[chefId] = Math.max(map[chefId] ?? 0, count);
+        }
+        if (firebaseUid) {
+          const detId = `chef-g-${firebaseUid.slice(0, 24)}`;
+          map[detId] = Math.max(map[detId] ?? 0, count);
+        }
       }
     });
     return map;
@@ -1066,26 +1123,39 @@ export async function fetchFollowerBoostsFromFirestore(): Promise<Record<string,
   }
 }
 
-export async function fetchMyChefProfileFromFirestore(): Promise<Chef | null> {
+export async function fetchMyChefProfileFromFirestore(chefIdHint?: string): Promise<Chef | null> {
   const user = auth.currentUser;
   if (!user) return null;
   try {
-    const chefId = `chef-g-${user.uid.slice(0, 24)}`;
-    const [pubSnap, privSnap, boostSnap] = await Promise.all([
+    const detId = `chef-g-${user.uid.slice(0, 24)}`;
+    const safeHintId = chefIdHint ? toSafeFirestoreDocId(chefIdHint) : '';
+    const [pubSnap, privSnap, boostDetSnap, boostHintSnap] = await Promise.all([
       getDoc(doc(db, 'chefsPublic', user.uid)),
       getDoc(doc(db, 'chefsPrivate', user.uid)).catch(() => null),
-      getDoc(doc(db, 'chefFollowerBoosts', chefId)).catch(() => null),
+      getDoc(doc(db, 'chefFollowerBoosts', detId)).catch(() => null),
+      safeHintId && safeHintId !== detId
+        ? getDoc(doc(db, 'chefFollowerBoosts', safeHintId)).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const pub = pubSnap.exists() ? (pubSnap.data() as Record<string, unknown>) : undefined;
     const priv =
       privSnap && privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : undefined;
     if (!pub && !priv) return null;
     const mapped = mapFirestorePublicChef(user.uid, pub, priv);
-    if (boostSnap && boostSnap.exists()) {
-      const boostCount = Number((boostSnap.data() as Record<string, unknown>).followersCount);
-      if (Number.isFinite(boostCount) && boostCount > (mapped.followersCount ?? 0)) {
-        mapped.followersCount = Math.round(boostCount);
-      }
+    const detBoostCount =
+      boostDetSnap && boostDetSnap.exists()
+        ? Number((boostDetSnap.data() as Record<string, unknown>).followersCount)
+        : 0;
+    const hintBoostCount =
+      boostHintSnap && boostHintSnap.exists()
+        ? Number((boostHintSnap.data() as Record<string, unknown>).followersCount)
+        : 0;
+    const maxBoost = Math.max(
+      Number.isFinite(detBoostCount) ? Math.round(detBoostCount) : 0,
+      Number.isFinite(hintBoostCount) ? Math.round(hintBoostCount) : 0
+    );
+    if (maxBoost > (mapped.followersCount ?? 0)) {
+      mapped.followersCount = maxBoost;
     }
     return mapped;
   } catch {
@@ -1111,7 +1181,8 @@ export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
       if (isChefMatchedByDeletedTombstones(deleted, mapped)) {
         return;
       }
-      const boost = boostMap[mapped.id] ?? 0;
+      const sibBoost = mapped.firebaseUid ? boostMap[`chef-g-${mapped.firebaseUid.slice(0, 24)}`] ?? 0 : 0;
+      const boost = Math.max(boostMap[mapped.id] ?? 0, sibBoost);
       if (boost > (mapped.followersCount ?? 0)) {
         mapped.followersCount = boost;
       }
@@ -1119,7 +1190,10 @@ export async function fetchRealChefsFromFirestore(): Promise<Chef[]> {
     });
     if (myProfile && !isChefMatchedByDeletedTombstones(deleted, myProfile)) {
       const existingSelf = byId.get(myProfile.id);
-      const boost = boostMap[myProfile.id] ?? 0;
+      const sibBoost = myProfile.firebaseUid
+        ? boostMap[`chef-g-${myProfile.firebaseUid.slice(0, 24)}`] ?? 0
+        : 0;
+      const boost = Math.max(boostMap[myProfile.id] ?? 0, sibBoost);
       const mergedFollowers = Math.max(
         existingSelf?.followersCount ?? 0,
         myProfile.followersCount ?? 0,
@@ -1194,7 +1268,8 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
       if (isChefMatchedByDeletedTombstones(deleted, chef)) {
         continue;
       }
-      const boost = boostMap[chef.id] ?? 0;
+      const sibBoost = chef.firebaseUid ? boostMap[`chef-g-${chef.firebaseUid.slice(0, 24)}`] ?? 0 : 0;
+      const boost = Math.max(boostMap[chef.id] ?? 0, sibBoost);
       if (boost > (chef.followersCount ?? 0)) {
         chef.followersCount = boost;
       }
@@ -1210,7 +1285,8 @@ export async function fetchAllChefsForAdminFromFirestore(): Promise<Chef[]> {
       if (isChefMatchedByDeletedTombstones(deleted, c)) {
         continue;
       }
-      const boost = boostMap[c.id] ?? 0;
+      const sibBoost = c.firebaseUid ? boostMap[`chef-g-${c.firebaseUid.slice(0, 24)}`] ?? 0 : 0;
+      const boost = Math.max(boostMap[c.id] ?? 0, sibBoost);
       if (boost > (c.followersCount ?? 0)) {
         c.followersCount = boost;
       }
@@ -1397,29 +1473,6 @@ export async function adminUpdateFollowersInFirestore(target: {
   if (rawUid && rawUid.length >= 4) {
     uidSet.add(rawUid);
   }
-  if (uidSet.size === 0 && target.id.startsWith('chef-g-') && target.id.length > 14) {
-    const prefix = toSafeFirestoreDocId(target.id.slice(7, 31));
-    if (prefix.length >= 8) {
-      try {
-        const pubPrefixSnap = await getDocs(
-          query(
-            collection(db, 'chefsPublic'),
-            where('isPublic', '==', true),
-            orderBy(documentId()),
-            where(documentId(), '>=', prefix),
-            where(documentId(), '<=', `${prefix}\uf8ff`),
-            limit(5)
-          )
-        );
-        pubPrefixSnap.forEach((docSnap) => {
-          const resolved = toSafeFirestoreDocId(docSnap.id || '');
-          if (resolved) uidSet.add(resolved);
-        });
-      } catch {
-        // fallback below if composite index isn't present
-      }
-    }
-  }
   if (uidSet.size === 0 && target.email && target.email.includes('@')) {
     try {
       const lowerEmail = target.email.trim().toLowerCase();
@@ -1434,17 +1487,39 @@ export async function adminUpdateFollowersInFirestore(target: {
       // ignore lookup failures
     }
   }
+  if (uidSet.size === 0 && target.id.startsWith('chef-g-') && target.id.length > 14) {
+    const prefix = toSafeFirestoreDocId(target.id.slice(7, 31));
+    if (prefix.length >= 8) {
+      try {
+        const pubSnap = await getDocs(
+          query(collection(db, 'chefsPublic'), where('isPublic', '==', true), limit(500))
+        );
+        pubSnap.forEach((docSnap) => {
+          const resolved = toSafeFirestoreDocId(docSnap.id || '');
+          if (resolved && resolved.startsWith(prefix)) {
+            uidSet.add(resolved);
+          }
+        });
+      } catch {
+        // ignore if unavailable
+      }
+    }
+  }
 
   let updated = false;
   const primaryUid = Array.from(uidSet)[0];
-  const safeChefId =
-    toSafeFirestoreDocId(target.id || '') ||
-    (primaryUid ? toSafeFirestoreDocId(`chef-g-${primaryUid.slice(0, 24)}`) : '');
+  const boostDocIds = new Set<string>();
+  const safeChefId = toSafeFirestoreDocId(target.id || '');
+  if (safeChefId) boostDocIds.add(safeChefId);
+  for (const uid of uidSet) {
+    const detId = toSafeFirestoreDocId(`chef-g-${uid.slice(0, 24)}`);
+    if (detId) boostDocIds.add(detId);
+  }
 
-  if (safeChefId) {
+  for (const boostId of boostDocIds) {
     try {
-      await setDoc(doc(db, 'chefFollowerBoosts', safeChefId), {
-        chefId: safeChefId,
+      await setDoc(doc(db, 'chefFollowerBoosts', boostId), {
+        chefId: boostId,
         ...(primaryUid ? { firebaseUid: primaryUid } : {}),
         followersCount: safeCount,
         visibility: 'public',
@@ -1452,7 +1527,7 @@ export async function adminUpdateFollowersInFirestore(target: {
       });
       updated = true;
     } catch {
-      // continue trying chefsPublic update below
+      // continue trying sibling IDs and chefsPublic update
     }
   }
 
@@ -1478,9 +1553,14 @@ export async function adminUpdateFollowersInFirestore(target: {
 export async function saveUserPostToFirestore(
   post: CommunityPost,
   rawImageFallback?: string
-): Promise<void> {
+): Promise<FirestoreSyncOutcome> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user || !user.emailVerified) {
+    return { ok: true, synced: false, reason: 'no-firebase-auth' };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: true, synced: false, reason: 'offline' };
+  }
 
   const safePostId = post.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `post-${Date.now()}`;
   const path = `communityPosts/${safePostId}`;
@@ -1499,7 +1579,7 @@ export async function saveUserPostToFirestore(
     toSafeFirestoreDocId(post.authorId || '') || `chef-g-${user.uid.slice(0, 24)}`;
 
   try {
-    const existingSnap = await getDoc(docRef);
+    const existingSnap = await withFirestoreTimeout(getDoc(docRef));
     if (existingSnap.exists()) {
       const existingData = existingSnap.data() as Record<string, unknown>;
       const ownerUid = typeof existingData.authorUid === 'string' ? existingData.authorUid : '';
@@ -1524,39 +1604,53 @@ export async function saveUserPostToFirestore(
           if (typeof post.boostScore === 'number' && post.boostScore >= 0) updatePayload.boostScore = Math.round(post.boostScore);
           if (typeof post.isBoosted === 'boolean') updatePayload.isBoosted = post.isBoosted;
         }
-        await updateDoc(docRef, updatePayload);
+        await withFirestoreTimeout(updateDoc(docRef, updatePayload));
       }
-      return;
+      return { ok: true, synced: true };
     }
 
-    await setDoc(docRef, {
-      id: safePostId,
-      authorUid: user.uid,
-      authorChefId: safeAuthorChefId,
-      visibility: 'public',
-      authorName: safeMinString(post.authorName, 2, 80, 'Chef Member'),
-      authorRole: (post.authorRole || 'Chef').trim().slice(0, 100),
-      authorWorkplace: (post.authorWorkplace || '').trim().slice(0, 120),
-      authorExperienceYears: Number.isFinite(Number(post.authorExperienceYears))
-        ? Math.min(60, Math.max(0, Math.round(Number(post.authorExperienceYears))))
-        : 0,
-      authorAvatar: safeAvatar,
-      city: (post.city || 'Global').trim().slice(0, 100),
-      category: post.category,
-      title: safeMinString(post.title, 1, 180, 'Chef Post'),
-      body: safeMinString(post.body, 1, 3000, 'Shared on Chefsbook'),
-      image: safeImage,
-      ...(safeVideo ? { video: safeVideo } : {}),
-      externalUrl: safeExternalUrl,
-      likes: Math.max(0, Math.round(Number(post.likes) || 1)),
-      views: Math.max(1, Math.round(Number(post.views) || 12)),
-      boostScore: Math.max(0, Math.round(Number(post.boostScore) || 0)),
-      isBoosted: Boolean(post.isBoosted),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await withFirestoreTimeout(
+      setDoc(docRef, {
+        id: safePostId,
+        authorUid: user.uid,
+        authorChefId: safeAuthorChefId,
+        visibility: 'public',
+        authorName: safeMinString(post.authorName, 2, 80, 'Chef Member'),
+        authorRole: (post.authorRole || 'Chef').trim().slice(0, 100),
+        authorWorkplace: (post.authorWorkplace || '').trim().slice(0, 120),
+        authorExperienceYears: Number.isFinite(Number(post.authorExperienceYears))
+          ? Math.min(60, Math.max(0, Math.round(Number(post.authorExperienceYears))))
+          : 0,
+        authorAvatar: safeAvatar,
+        city: (post.city || 'Global').trim().slice(0, 100),
+        category: post.category,
+        title: safeMinString(post.title, 1, 180, 'Chef Post'),
+        body: safeMinString(post.body, 1, 3000, 'Shared on Chefsbook'),
+        image: safeImage,
+        ...(safeVideo ? { video: safeVideo } : {}),
+        externalUrl: safeExternalUrl,
+        likes: Math.max(0, Math.round(Number(post.likes) || 1)),
+        views: Math.max(1, Math.round(Number(post.views) || 12)),
+        boostScore: Math.max(0, Math.round(Number(post.boostScore) || 0)),
+        isBoosted: Boolean(post.isBoosted),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return { ok: true, synced: true };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    if (isTransientFirestoreError(err)) {
+      console.warn(`[Firestore Sync] Deferred ${path} write while reconnecting.`);
+      return {
+        ok: false,
+        synced: false,
+        reason: 'transient',
+        error: 'Cloud connection timed out while saving post.',
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Firestore Sync] Failed saving ${path}:`, msg);
+    return { ok: false, synced: false, reason: 'error', error: msg };
   }
 }
 
@@ -1657,20 +1751,31 @@ function formatFirestoreRelativeTime(ts: unknown): string {
 
 // Fetch permanent chef-published feed posts from Firestore (newest first — ALWAYS shown at top of Feed).
 export async function fetchUserPostsFromFirestore(): Promise<CommunityPost[]> {
-  if (!auth.currentUser) return [];
+  const user = auth.currentUser;
+  if (!user) return [];
   const path = 'communityPosts';
   try {
-    const q = query(
+    const publicQ = query(
       collection(db, path),
       where('visibility', '==', 'public'),
       limit(200)
     );
-    const [snap, deleted] = await Promise.all([
-      getDocs(q),
+    const ownQ = query(
+      collection(db, path),
+      where('authorUid', '==', user.uid),
+      limit(100)
+    );
+    const [publicSnap, ownSnap, deleted] = await Promise.all([
+      getDocs(publicQ),
+      getDocs(ownQ).catch(() => null),
       fetchDeletedChefsFromFirestore(),
     ]);
+    const docById = new Map<string, QueryDocumentSnapshot<DocumentData>>();
+    publicSnap.forEach((docSnap) => docById.set(docSnap.id, docSnap));
+    ownSnap?.forEach((docSnap) => docById.set(docSnap.id, docSnap));
+
     const rows: { createdMs: number; post: CommunityPost }[] = [];
-    snap.forEach((docSnap) => {
+    docById.forEach((docSnap) => {
       const d = docSnap.data();
       const authorUid = String(d.authorUid || '');
       const authorId =

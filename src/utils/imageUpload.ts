@@ -314,6 +314,13 @@ export async function compressPortraitForCloud(file: File): Promise<string> {
       return result;
     }
   }
+  let dim = 140;
+  let quality = 0.36;
+  while (result.length > 240_000 && (dim >= 80 || quality >= 0.25)) {
+    result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
+    dim = Math.max(72, Math.round(dim * 0.85));
+    quality = Math.max(0.24, Number((quality - 0.05).toFixed(2)));
+  }
   return result;
 }
 
@@ -345,6 +352,13 @@ export async function compressFeedImageForCloud(file: File): Promise<string> {
     if (result.length <= 350_000) {
       return result;
     }
+  }
+  let dim = 360;
+  let quality = 0.34;
+  while (result.length > 420_000 && (dim >= 160 || quality >= 0.25)) {
+    result = encodeCanvasAtTargetDimension(enhancedCanvas, dim, quality);
+    dim = Math.max(140, Math.round(dim * 0.84));
+    quality = Math.max(0.24, Number((quality - 0.05).toFixed(2)));
   }
   return result;
 }
