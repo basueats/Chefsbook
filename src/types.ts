@@ -189,6 +189,11 @@ export interface CommunityPost {
     | 'greatlist'
     | 'eatthistv'
     | 'dalstrong'
+    | 'substack'
+    | 'tastemade'
+    | 'miummium'
+    | 'cozymeal'
+    | 'wikidata'
     | 'mastodon'
     | 'news';
   isExtracted?: boolean;

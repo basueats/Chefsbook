@@ -1344,7 +1344,8 @@ function buildChefsLinkRecord(
 
 async function fetchAllChefsLinkChefs(
   existingChefs: Chef[],
-  existingPosts: CommunityPost[]
+  existingPosts: CommunityPost[],
+  maxPages = 75
 ): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
   const rawById = new Map<string, ChefsLinkProfileRaw>();
   const positionQueries = ['', ...Array.from({ length: 42 }, (_, i) => String(i + 1))];
@@ -1360,7 +1361,7 @@ async function fetchAllChefsLinkChefs(
         body: new URLSearchParams({
           submit: '1',
           page: '0',
-          qty: '10',
+          qty: '25',
           filters: '[]',
           location: '',
           position: pos,
@@ -1387,6 +1388,43 @@ async function fetchAllChefsLinkChefs(
     }
   });
 
+  // Paginate full global ChefsLink index (qty=50 per page across maxPages)
+  const pageNums = Array.from({ length: maxPages }, (_, i) => String(i));
+  await runPool(pageNums, 8, async (pg) => {
+    try {
+      const res = await fetch('https://www.chefslink.com/e/search/chefs', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': BROWSER_UA,
+        },
+        body: new URLSearchParams({
+          submit: '1',
+          page: pg,
+          qty: '50',
+          filters: '[]',
+          location: '',
+          position: '',
+          lang: 'en',
+          v: 'short',
+        }).toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        success?: number;
+        data?: { list?: Array<{ profile?: ChefsLinkProfileRaw }> };
+      };
+      for (const item of json.data?.list || []) {
+        if (item?.profile?.id && !rawById.has(item.profile.id)) {
+          rawById.set(item.profile.id, item.profile);
+        }
+      }
+    } catch {
+      // ignore transient page timeout
+    }
+  });
+
   if (rawById.size === 0) {
     return { chefs: existingChefs, posts: existingPosts };
   }
@@ -1395,10 +1433,10 @@ async function fetchAllChefsLinkChefs(
   const isInitialBootstrap = existingChefs.length === 0;
   const targetProfiles = Array.from(rawById.values());
 
-  // Enrich up to 120 unhydrated chefs per sync cycle with full bio/experience/images
+  // Enrich up to 180 unhydrated chefs per sync cycle with full bio/experience/images
   const toHydrate = targetProfiles.filter(
     (p) => !existingIds.has(`chefslink-chef-${p.id}`) || !existingChefs.find((c) => c.id === `chefslink-chef-${p.id}`)?.avatar
-  ).slice(0, 120);
+  ).slice(0, 180);
 
   if (toHydrate.length > 0) {
     const detailed = await runPool(toHydrate, 8, async (p) => {
@@ -2346,7 +2384,7 @@ async function fetchAllIuoamcChefs(): Promise<{ chefs: Chef[]; posts: CommunityP
         };
         chefs.push(chef);
 
-        if (avatar && posts.length < 40) {
+        if (avatar) {
           const createdAtMs = nowMs - (posts.length + 18) * 3_600_000;
           posts.push({
             id: `iuoamc-post-${memberNumId || chefs.length}`,
@@ -2479,7 +2517,7 @@ async function fetchAllEcgChefs(): Promise<{ chefs: Chef[]; posts: CommunityPost
       };
       chefs.push(chef);
 
-      if (avatar && posts.length < 36) {
+      if (avatar) {
         const createdAtMs = nowMs - (posts.length + 24) * 3_600_000;
         posts.push({
           id: `ecg-post-${slugKey}`,
@@ -3636,7 +3674,10 @@ export async function hydrateExternalChefDetailOnDemand(chefId: string): Promise
   return { chef, posts: updated };
 }
 
-export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSyncCache> {
+export async function syncExternalCreatorsAndFeeds(options?: {
+  chefPinPages?: number;
+  chefsLinkPages?: number;
+}): Promise<ExternalCreatorsSyncCache> {
   initExternalCreatorsFromCache();
   if (syncInFlight) return syncInFlight;
 
@@ -3731,7 +3772,11 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
           chefs: [] as Chef[],
           posts: [] as CommunityPost[],
         })),
-        fetchAllChefsLinkChefs(prevChefsLinkChefs, prevChefsLinkPosts).catch(() => ({
+        fetchAllChefsLinkChefs(
+          prevChefsLinkChefs,
+          prevChefsLinkPosts,
+          options?.chefsLinkPages ?? 75
+        ).catch(() => ({
           chefs: prevChefsLinkChefs,
           posts: prevChefsLinkPosts,
         })),
@@ -3743,7 +3788,7 @@ export async function syncExternalCreatorsAndFeeds(): Promise<ExternalCreatorsSy
           prevChefPinChefs,
           prevChefPinPosts,
           creatorsCache.chefpinCursor || { pathIdx: 0, nextPage: 1 },
-          120
+          options?.chefPinPages ?? 120
         ).catch(() => ({
           chefs: prevChefPinChefs,
           posts: prevChefPinPosts,

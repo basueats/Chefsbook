@@ -112,6 +112,13 @@ import {
   syncExternalCreatorsAndFeeds,
 } from './externalCreatorsSync.ts';
 import {
+  getDirectorySourcesStatus,
+  hydrateDirectorySourceChefOnDemand,
+  initDirectorySourcesFromCache,
+  syncNewDirectorySourcesAndWorks,
+} from './directorySourcesSync.ts';
+import { registerSeoRoutes } from './seo.ts';
+import {
   addUserCommunityPost,
   adminBoostMultiplePosts,
   adminBoostPost,
@@ -172,6 +179,10 @@ const state: LiveJobsState = {
   lastRegionQuery: 'Global (Worldwide)',
   timeframe: 'all',
 };
+
+export function getCachedLiveJobs(): CulinaryJob[] {
+  return state.jobs;
+}
 
 let syncInFlight: Promise<LiveJobsState> | null = null;
 let lastManualTriggerMs = 0;
@@ -926,8 +937,10 @@ export function createApiApp(): express.Express {
   registerDeletedStoryChefIdsProvider(() => getDeletedChefIds());
   initGrondaFromCache();
   initExternalCreatorsFromCache();
+  initDirectorySourcesFromCache();
   const app = express();
   app.set('trust proxy', 1);
+  registerSeoRoutes(app);
   app.use(express.json({ limit: '15mb' }));
   app.use(chefsbookLoadRouterMiddleware);
   app.use(
@@ -1437,6 +1450,14 @@ export function createApiApp(): express.Express {
       targetId.startsWith('chefpin-chef-')
     ) {
       await hydrateExternalChefDetailOnDemand(targetId).catch(() => null);
+    } else if (
+      targetId.startsWith('miummium-chef-') ||
+      targetId.startsWith('cozymeal-chef-') ||
+      targetId.startsWith('substack-chef-') ||
+      targetId.startsWith('tastemade-chef-') ||
+      targetId.startsWith('iuoamc-judge-')
+    ) {
+      await hydrateDirectorySourceChefOnDemand(targetId).catch(() => null);
     } else {
       const fbTokenHeader =
         typeof req.headers['x-firebase-id-token'] === 'string'
@@ -1460,7 +1481,7 @@ export function createApiApp(): express.Express {
       });
       return;
     }
-    const posts = queryChefProfilePosts(targetId, found?.name);
+    const posts = queryChefProfilePosts(targetId, found?.name, found);
     res.setHeader('Cache-Control', 'no-store');
     const isSelf = found.id === viewer.id;
     const sanitizedChef = isSelf
@@ -1513,7 +1534,10 @@ export function createApiApp(): express.Express {
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json(getExternalCreatorsSyncStatus());
+    res.json({
+      ...getExternalCreatorsSyncStatus(),
+      directorySources: getDirectorySourcesStatus(),
+    });
   });
 
   app.post('/api/external-creators/sync', async (req, res) => {
@@ -1522,11 +1546,15 @@ export function createApiApp(): express.Express {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
-    const synced = await syncExternalCreatorsAndFeeds();
+    const [synced, dirSynced] = await Promise.all([
+      syncExternalCreatorsAndFeeds(),
+      syncNewDirectorySourcesAndWorks(),
+    ]);
     res.json({
       ok: true,
       lastSyncedAt: synced.lastSyncedAt,
       stats: synced.stats,
+      directorySourcesStats: dirSynced.stats,
       registeredChefsCount: getRegisteredChefCount(),
     });
   });
@@ -3812,12 +3840,16 @@ export function startBackgroundSyncSchedulers() {
     syncGrondaChefsAndFeeds().catch(() => {});
   }, 5 * 60 * 1000);
 
-  // Sync SideChef Partners & FoodInfluencers culinary directories + recipes/videos/stories immediately and every 10 minutes
+  // Sync SideChef Partners, FoodInfluencers, Substack, Tastemade, Miummium, Cozymeal, IUOAMC Judges, ECG & Wikidata directories + recipes/videos/stories immediately and every 10 minutes
   syncExternalCreatorsAndFeeds().catch((err) => {
     console.error('Initial external creators sync failed:', err);
   });
+  syncNewDirectorySourcesAndWorks().catch((err) => {
+    console.error('Initial directory sources sync failed:', err);
+  });
   setInterval(() => {
     syncExternalCreatorsAndFeeds().catch(() => {});
+    syncNewDirectorySourcesAndWorks().catch(() => {});
   }, 10 * 60 * 1000);
 
   // Automatic one-time idempotent profile boost reminder for registered chefs under 60% completion

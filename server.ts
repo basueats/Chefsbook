@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp, startBackgroundSyncSchedulers } from './server/createApp.ts';
 import { queryChefsPaginated } from './server/chefStore.ts';
+import { injectSeoIntoHtml } from './server/seo.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +17,9 @@ const envPort =
     ? Number(process.env.DEFAULT_APP_PORT) || 3000
     : Number(process.env.PORT);
 const PORT = (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : envPort) || 3000;
+
+const STATIC_EXT_RE =
+  /\.(?:js|mjs|cjs|ts|tsx|jsx|css|scss|map|json|webmanifest|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|eot|mp4|webm|xml|txt|wasm)$/i;
 
 async function startServer() {
   const app = createApiApp();
@@ -77,9 +82,49 @@ async function startServer() {
       next();
     });
 
+    // Inject dynamic per-route SEO metadata, canonical URL, OpenGraph, and JSON-LD on HTML page loads
+    const rawIndexHtmlPath = path.resolve(__dirname, 'index.html');
+    app.get('*', async (req, res, next) => {
+      const reqPath = req.path || '/';
+      if (
+        reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/@') ||
+        reqPath.startsWith('/src/') ||
+        reqPath.startsWith('/node_modules/') ||
+        reqPath.startsWith('/assets/') ||
+        reqPath.startsWith('/sitemaps/') ||
+        reqPath === '/robots.txt' ||
+        reqPath === '/sitemap.xml' ||
+        reqPath === '/dev-sw.js' ||
+        STATIC_EXT_RE.test(reqPath)
+      ) {
+        next();
+        return;
+      }
+      const accept = String(req.headers.accept || '');
+      if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
+        next();
+        return;
+      }
+      try {
+        const template = fs.readFileSync(rawIndexHtmlPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const seoHtml = injectSeoIntoHtml(transformed, req);
+        res.status(200);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.send(seoHtml);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const distIndexPath = path.join(distDir, 'index.html');
     const setNoStoreHeaders = (res: express.Response) => {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -87,6 +132,7 @@ async function startServer() {
     };
     app.use(
       express.static(distDir, {
+        index: false,
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath).toLowerCase();
           if (
@@ -102,9 +148,15 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
       setNoStoreHeaders(res);
-      res.sendFile(path.join(distDir, 'index.html'));
+      try {
+        const html = fs.readFileSync(distIndexPath, 'utf8');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(injectSeoIntoHtml(html, req));
+      } catch {
+        res.sendFile(distIndexPath);
+      }
     });
   }
 

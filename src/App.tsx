@@ -80,6 +80,11 @@ import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { useAutoNotifications } from './hooks/useAutoNotifications';
 import { extractFirstSafeHttpUrl, sanitizeHttpUrl } from './utils/safeLinks';
 import {
+  buildCleanNavUrl,
+  parseNavLocationFromWindow,
+  syncDocumentSeo,
+} from './utils/seo';
+import {
   ChefE2EEKeyPair,
   encryptMessagePayload,
   EncryptedEnvelope,
@@ -583,56 +588,25 @@ export default function App() {
   );
 
   const [activeSection, setActiveSection] = useState<NavSection>(() => {
-    if (typeof window === 'undefined') return 'feed';
-    const raw = new URLSearchParams(window.location.search).get('section');
-    const allowed: NavSection[] = [
-      'feed',
-      'reels',
-      'media',
-      'recipes',
-      'books',
-      'jobs',
-      'chefs',
-      'messages',
-      'admin',
-    ];
-    return raw && (allowed as string[]).includes(raw) ? (raw as NavSection) : 'feed';
+    return parseNavLocationFromWindow().section;
   });
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    const p = window.location.pathname.toLowerCase();
-    return p === '/admin' || p.startsWith('/admin/');
+    return parseNavLocationFromWindow().isAdminRoute;
   });
   const pendingDeepLinkRef = useRef<{ section: NavSection; targetId?: string } | null>(
     (() => {
       if (typeof window === 'undefined') return null;
-      const qs = new URLSearchParams(window.location.search);
-      const sec = qs.get('section');
-      const targetId = qs.get('targetId') || undefined;
-      const allowed: NavSection[] = [
-        'feed',
-        'reels',
-        'media',
-        'recipes',
-        'books',
-        'jobs',
-        'chefs',
-        'messages',
-        'admin',
-      ];
-      if (!sec || !(allowed as string[]).includes(sec)) return null;
-      return { section: sec as NavSection, targetId };
+      const parsed = parseNavLocationFromWindow();
+      const targetId = parsed.selectedChefId || parsed.chatChefId || undefined;
+      if (parsed.section === 'feed' && !targetId && !parsed.isAdminRoute) return null;
+      return { section: parsed.section, targetId };
     })()
   );
   const [selectedChefId, setSelectedChefId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const qs = new URLSearchParams(window.location.search);
-    return qs.get('section') === 'chefs' ? qs.get('targetId') : null;
+    return parseNavLocationFromWindow().selectedChefId;
   });
   const [chatChefId, setChatChefId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const qs = new URLSearchParams(window.location.search);
-    return qs.get('section') === 'messages' ? qs.get('targetId') : null;
+    return parseNavLocationFromWindow().chatChefId;
   });
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -1724,29 +1698,14 @@ export default function App() {
         return;
       }
 
-      const nextAdmin = p === '/admin' || p.startsWith('/admin/');
-      setIsAdminRoute(nextAdmin);
-      if (!nextAdmin) {
-        const rawSec = qs.get('section');
-        const targetId = qs.get('targetId') || null;
-        const allowed: NavSection[] = [
-          'feed',
-          'reels',
-          'media',
-          'recipes',
-          'books',
-          'jobs',
-          'chefs',
-          'messages',
-          'admin',
-        ];
-        const nextSec: NavSection =
-          rawSec && (allowed as string[]).includes(rawSec) ? (rawSec as NavSection) : 'feed';
-        setActiveSection(nextSec);
-        setSelectedChefId(nextSec === 'chefs' ? targetId : null);
-        setChatChefId(nextSec === 'messages' ? targetId : null);
+      const parsed = parseNavLocationFromWindow();
+      setIsAdminRoute(parsed.isAdminRoute);
+      if (!parsed.isAdminRoute) {
+        setActiveSection(parsed.section);
+        setSelectedChefId(parsed.selectedChefId);
+        setChatChefId(parsed.chatChefId);
         window.scrollTo({ top: 0, behavior: 'auto' });
-        if (nextSec === 'feed') {
+        if (parsed.section === 'feed') {
           void refreshFeedFresh(false);
         }
       }
@@ -1754,31 +1713,14 @@ export default function App() {
 
     // Seed initial history entry so pressing Back after navigating returns inside the app cleanly
     if (typeof window !== 'undefined' && !window.history.state?.chefsbookNav) {
-      const p = window.location.pathname.toLowerCase();
-      const qs = new URLSearchParams(window.location.search);
-      const rawSec = qs.get('section');
-      const targetId = qs.get('targetId') || null;
-      const allowed: NavSection[] = [
-        'feed',
-        'reels',
-        'media',
-        'recipes',
-        'books',
-        'jobs',
-        'chefs',
-        'messages',
-        'admin',
-      ];
-      const initSec: NavSection =
-        rawSec && (allowed as string[]).includes(rawSec) ? (rawSec as NavSection) : 'feed';
-      const initAdmin = p === '/admin' || p.startsWith('/admin/');
+      const parsed = parseNavLocationFromWindow();
       window.history.replaceState(
         {
           chefsbookNav: true,
-          section: initAdmin ? 'admin' : initSec,
-          selectedChefId: initSec === 'chefs' ? targetId : null,
-          chatChefId: initSec === 'messages' ? targetId : null,
-          isAdminRoute: initAdmin,
+          section: parsed.isAdminRoute ? 'admin' : parsed.section,
+          selectedChefId: parsed.selectedChefId,
+          chatChefId: parsed.chatChefId,
+          isAdminRoute: parsed.isAdminRoute,
         },
         '',
         window.location.pathname + window.location.search
@@ -1800,6 +1742,32 @@ export default function App() {
       window.removeEventListener('online', handleOnlineSync);
     };
   }, [fetchLiveJobsCache, fetchExternalFeedsCache, fetchPublicUserUploads, refreshFeedFresh]);
+
+  const seoResolvedChef = useMemo(() => {
+    if (!selectedChefId) return null;
+    if (selectedChefDetail && selectedChefDetail.id === selectedChefId) return selectedChefDetail;
+    return chefs.find((c) => c.id === selectedChefId) || null;
+  }, [selectedChefId, selectedChefDetail, chefs]);
+
+  useEffect(() => {
+    syncDocumentSeo({
+      section: activeSection,
+      isAdminRoute,
+      selectedChef: seoResolvedChef,
+      selectedChefPostsCount: selectedChefProfilePosts.length,
+      totalChefsCount,
+      chefCuisineTab,
+      chefSearch,
+    });
+  }, [
+    activeSection,
+    isAdminRoute,
+    seoResolvedChef,
+    selectedChefProfilePosts.length,
+    totalChefsCount,
+    chefCuisineTab,
+    chefSearch,
+  ]);
 
   useEffect(() => {
     if (effectiveAdminToken && (isAdminRoute || activeSection === 'admin')) {
@@ -3435,16 +3403,7 @@ export default function App() {
       const admin = Boolean(next.isAdminRoute);
       const chefId = next.selectedChefId ?? null;
       const msgId = next.chatChefId ?? null;
-      let targetUrl = '/';
-      if (admin) {
-        targetUrl = '/admin';
-      } else if (next.section === 'chefs' && chefId) {
-        targetUrl = `/?section=chefs&targetId=${encodeURIComponent(chefId)}`;
-      } else if (next.section === 'messages' && msgId) {
-        targetUrl = `/?section=messages&targetId=${encodeURIComponent(msgId)}`;
-      } else if (next.section !== 'feed') {
-        targetUrl = `/?section=${encodeURIComponent(next.section)}`;
-      }
+      const targetUrl = buildCleanNavUrl(next);
 
       const prevState = window.history.state as
         | {
