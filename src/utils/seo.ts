@@ -159,7 +159,9 @@ export function syncDocumentSeo(params: {
 
   let title = 'Chefsbook — Global Networking Platform for Chefs';
   let description =
-    'Connect with 100,000+ verified chefs worldwide. Share plating photos, cooking videos, recipes, culinary books, and hospitality jobs on Chefsbook.';
+    params.totalChefsCount > 0
+      ? `Connect with ${formattedTotal} verified chefs worldwide. Share plating photos, cooking videos, recipes, culinary books, and hospitality jobs on Chefsbook.`
+      : 'Connect with verified chefs worldwide. Share plating photos, cooking videos, recipes, culinary books, and hospitality jobs on Chefsbook.';
   let canonicalUrl = `${origin}/`;
   let ogType: 'website' | 'profile' = 'website';
   let ogImage = defaultOgImg;
@@ -222,13 +224,13 @@ export function syncDocumentSeo(params: {
     title = clampSeoText(
       filterTerm
         ? `${filterTerm} Chefs Directory | Chefsbook`
-        : `Verified Chefs Directory (${formattedTotal}+ Chefs) | Chefsbook`,
+        : `Verified Chefs Directory (${formattedTotal} Chefs) | Chefsbook`,
       60
     );
     description = clampSeoText(
       filterTerm
         ? `Discover verified ${filterTerm} chefs, executive culinary leaders, and private chefs with recipes, photos, and cooking videos on Chefsbook.`
-        : `Browse ${formattedTotal}+ verified executive chefs, pastry chefs, and private culinary creators worldwide with recipes, photos, and videos.`,
+        : `Browse ${formattedTotal} verified executive chefs, pastry chefs, and private culinary creators worldwide with recipes, photos, and videos.`,
       158
     );
     canonicalUrl = `${origin}/chefs`;

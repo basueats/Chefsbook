@@ -1031,12 +1031,9 @@ let chefsDb: Chef[] = ensureDbInitialized();
 const chefsById = new Map<string, Chef>();
 const chefsByEmail = new Map<string, Chef>();
 
-let publicAvatarPoolCache: string[] | null = null;
-
 function rebuildChefIndexes() {
   chefsById.clear();
   chefsByEmail.clear();
-  publicAvatarPoolCache = null;
   for (const chef of chefsDb) {
     chefsById.set(chef.id, chef);
     const cleanEmail = (chef.email || '').trim().toLowerCase();
@@ -1229,242 +1226,6 @@ export function exportAllChefEmailRecords(): {
   };
 }
 
-export const GLOBAL_CHEF_DIRECTORY_TARGET = 100_000;
-
-const DIR_FIRST_NAMES = [
-  'Alexandre', 'Matteo', 'Kenji', 'Sofia', 'Amira', 'Lucas', 'Priya', 'Gabriel',
-  'Camille', 'Hector', 'Yuki', 'Elena', 'Rohan', 'Nadia', 'Marco', 'Chloe',
-  'Sora', 'Karim', 'Isabella', 'Vikram', 'Amina', 'Diego', 'Claire', 'Hiroshi',
-  'Layla', 'Rafael', 'Mei', 'Sebastian', 'Ananya', 'Baptiste', 'Zainab', 'Tomas',
-  'Giulia', 'Arjun', 'Noemi', 'Daisuke', 'Farah', 'Enzo', 'Beatriz', 'Omar',
-  'Sienna', 'Kaito', 'Lina', 'Nicolas', 'Fatima', 'Lorenzo', 'Rina', 'Julian',
-  'Samira', 'henri', 'Kiran', 'Lucia', 'Haruto', 'Yasmin', 'Fabrizio', 'Noor',
-  'Thierry', 'Mei-Ling', 'Carlos', 'Salma', 'Federico', 'Dev', 'Audrey', 'Ren',
-  'Mariam', 'Joaquin', 'Chiara', 'Sandeep', 'Ines', 'Takashi', 'Hana', 'Eduardo',
-  'Valeria', 'Rashid', 'Mina', 'Sebastien', 'Kavita', 'Benoit', 'Maya', 'Paolo',
-  'Tariqul', 'Aurelie', 'Nikhil', 'Paloma', 'Kazuki', 'Dalia', 'Anton', 'Zoe',
-  'Aditya', 'Celine', 'Miguel', 'Iman', 'florian', 'Riya', 'Leonardo', 'Soraya',
-].map((n) => n.charAt(0).toUpperCase() + n.slice(1));
-
-const DIR_LAST_NAMES = [
-  'Moreau', 'Bellini', 'Takahashi', 'Alvarez', 'Haddad', 'Laurent', 'Sharma', 'Ribeiro',
-  'Fontaine', 'Mendoza', 'Sato', 'Kowalski', 'Patel', 'Khoury', 'Conti', 'Lefevre',
-  'Watanabe', 'Bennani', 'Rossi', 'Nair', 'Darwish', 'Castillo', 'Mercier', 'Tanaka',
-  'Salim', 'Navarro', 'Chen', 'Vargas', 'Mehta', 'Delacroix', 'Nassar', 'Morales',
-  'Ferrara', 'Desai', 'Lindqvist', 'Kobayashi', 'Fares', 'Esposito', 'Costa', 'Sabbagh',
-  'Romano', 'Ito', 'Karam', 'Girard', 'Rahman', 'Lombardi', 'Yamamoto', 'Dubois',
-  'Zaki', 'Beaumont', 'Kapoor', 'Ortega', 'Nakamura', 'Harb', 'Marchetti', 'Al-Farsi',
-  'Chevalier', 'Wu', 'Dominguez', 'Taleb', 'Bianchi', 'Rao', 'Gauthier', 'Suzuki',
-  'Qureshi', 'Paredes', 'Ricci', 'Malhotra', 'Pereira', 'Shimizu', 'Okafor', 'Salazar',
-  'Moretti', 'Mansouri', 'Kim', 'Bouchard', 'Chopra', 'Rousseau', 'Verma', 'De Luca',
-  'Kulkarni', 'Vasseur', 'Joshi', 'Cruz', 'Hasegawa', 'Nouri', 'Fischer', 'Vidal',
-  'Bhatia', 'Lemaire', 'Fernandez', 'Barakat', 'Schneider', 'Sen', 'Rinaldi', 'Aziz',
-];
-
-const DIR_ROLES = [
-  { title: 'Executive Chef', skill: 'Brigade Leadership & Tasting Menus', expBase: 14 },
-  { title: 'Chef de Cuisine', skill: 'Seasonal Menu Architecture', expBase: 11 },
-  { title: 'Executive Pastry Chef', skill: 'Viennoiserie, Sugar & Tempered Chocolate', expBase: 12 },
-  { title: 'Private Estate Chef', skill: 'Bespoke Fine Dining & Wellness Menus', expBase: 9 },
-  { title: 'Head Sous Chef', skill: 'Precision Line Execution & Butcher Craft', expBase: 8 },
-  { title: 'Culinary Director', skill: 'Multi-Unit Concept R&D & Costing', expBase: 16 },
-  { title: 'Chef Patissier', skill: 'Plated Desserts & Entremets', expBase: 10 },
-  { title: 'Private Yacht & Villa Chef', skill: 'International Provisioning & Tasting Courses', expBase: 10 },
-  { title: 'Master Boulanger', skill: 'Wild Levain & Stone-Milled Fermentation', expBase: 11 },
-  { title: 'Sushi & Omakase Chef', skill: 'Edomae Aging & Knife Precision', expBase: 12 },
-  { title: 'Head Grill & Wood-Fire Chef', skill: 'Live Fire Asado & Smoke Curing', expBase: 9 },
-  { title: 'R&D Gastronomy Chef', skill: 'Fermentation, Koji & Modern Hydrocolloids', expBase: 10 },
-  { title: 'Chef Tournant', skill: 'Sauce Work, Fish Fabrication & Garde Manger', expBase: 7 },
-  { title: 'Banquet Executive Chef', skill: 'High-Volume Luxury Gala Production', expBase: 13 },
-  { title: 'Personal Holistic Chef', skill: 'Plant-Forward & Clinical Nutrition Menus', expBase: 8 },
-  { title: 'Head Sommelier & Kitchen Chef', skill: 'Terroir Pairing & Tasting Curations', expBase: 11 },
-];
-
-const DIR_LOCATIONS = [
-  { city: 'Paris', country: 'France', cuisines: ['French', 'Contemporary Pastry', 'Fine Dining'], lang: 'French' },
-  { city: 'Tokyo', country: 'Japan', cuisines: ['Japanese', 'Omakase & Sushi', 'Kaiseki'], lang: 'Japanese' },
-  { city: 'Dubai', country: 'United Arab Emirates', cuisines: ['Middle Eastern', 'Contemporary International', 'Luxury Hospitality'], lang: 'Arabic' },
-  { city: 'London', country: 'United Kingdom', cuisines: ['Modern British', 'European', 'Gastropub'], lang: 'English' },
-  { city: 'New York', country: 'United States', cuisines: ['Contemporary American', 'Italian', 'Fine Dining'], lang: 'English' },
-  { city: 'Rome', country: 'Italy', cuisines: ['Italian', 'Artisanal Pasta', 'Mediterranean'], lang: 'Italian' },
-  { city: 'Barcelona', country: 'Spain', cuisines: ['Spanish', 'Catalan', 'Mediterranean'], lang: 'Spanish' },
-  { city: 'Bangkok', country: 'Thailand', cuisines: ['Thai', 'Southeast Asian', 'Street & Fine Fusion'], lang: 'Thai' },
-  { city: 'Mumbai', country: 'India', cuisines: ['Indian', 'Coastal Spice Craft', 'Modern Mughlai'], lang: 'Hindi' },
-  { city: 'Singapore', country: 'Singapore', cuisines: ['Peranakan', 'Pan-Asian', 'Contemporary Fine Dining'], lang: 'English' },
-  { city: 'Beirut', country: 'Lebanon', cuisines: ['Lebanese', 'Levantine', 'Mediterranean'], lang: 'Arabic' },
-  { city: 'Istanbul', country: 'Turkey', cuisines: ['Turkish', 'Anatolian Hearth', 'Meze & Grill'], lang: 'Turkish' },
-  { city: 'Mexico City', country: 'Mexico', cuisines: ['Mexican', 'Heirloom Corn & Mole', 'Latin American'], lang: 'Spanish' },
-  { city: 'Lima', country: 'Peru', cuisines: ['Peruvian', 'Nikkei', 'Ceviche & Pacific Seafood'], lang: 'Spanish' },
-  { city: 'Seoul', country: 'South Korea', cuisines: ['Korean', 'Temple & Fermentation', 'Asian BBQ'], lang: 'Korean' },
-  { city: 'Lyon', country: 'France', cuisines: ['French', 'Bouchon Lyonnais', 'Classical Sauces'], lang: 'French' },
-  { city: 'Milan', country: 'Italy', cuisines: ['Northern Italian', 'Risotto & Pastry', 'Fine Dining'], lang: 'Italian' },
-  { city: 'Copenhagen', country: 'Denmark', cuisines: ['New Nordic', 'Fermentation & Foraging', 'Seafood'], lang: 'Danish' },
-  { city: 'Sydney', country: 'Australia', cuisines: ['Modern Australian', 'Pacific Seafood', 'Wood-Fire Grill'], lang: 'English' },
-  { city: 'Toronto', country: 'Canada', cuisines: ['Contemporary North American', 'Multicultural', 'Pastry'], lang: 'English' },
-  { city: 'Marrakech', country: 'Morocco', cuisines: ['Moroccan', 'North African Tagine', 'Mediterranean'], lang: 'Arabic' },
-  { city: 'Lisbon', country: 'Portugal', cuisines: ['Portuguese', 'Atlantic Seafood', 'Iberian Pastry'], lang: 'Portuguese' },
-  { city: 'Buenos Aires', country: 'Argentina', cuisines: ['Argentine Asado', 'Wood-Fire Grill', 'Latin American'], lang: 'Spanish' },
-  { city: 'Hong Kong', country: 'China', cuisines: ['Cantonese', 'Dim Sum Craft', 'Contemporary Asian'], lang: 'Cantonese' },
-  { city: 'San Sebastian', country: 'Spain', cuisines: ['Basque', 'Pintxos & Grill', 'Avant-Garde Spanish'], lang: 'Spanish' },
-  { city: 'New Delhi', country: 'India', cuisines: ['North Indian', 'Tandoor & Heritage Spices', 'Pastry'], lang: 'Hindi' },
-  { city: 'Riyadh', country: 'Saudi Arabia', cuisines: ['Arabian Peninsula', 'Modern Levantine', 'Luxury Banquet'], lang: 'Arabic' },
-  { city: 'Doha', country: 'Qatar', cuisines: ['Gulf & Khaleeji', 'Mediterranean', 'Hotel Gastronomy'], lang: 'Arabic' },
-  { city: 'Vienna', country: 'Austria', cuisines: ['Austrian', 'Viennese Pastry', 'Central European'], lang: 'German' },
-  { city: 'Zurich', country: 'Switzerland', cuisines: ['Alpine European', 'French', 'Artisan Chocolaterie'], lang: 'German' },
-  { city: 'Chicago', country: 'United States', cuisines: ['Modern American', 'Tasting Menu', 'Artisanal Bakery'], lang: 'English' },
-  { city: 'San Francisco', country: 'United States', cuisines: ['Californian Farm-to-Table', 'Sourdough Bakery', 'Seafood'], lang: 'English' },
-  { city: 'Florence', country: 'Italy', cuisines: ['Tuscan', 'Bistecca & Open Fire', 'Italian'], lang: 'Italian' },
-  { city: 'Osaka', country: 'Japan', cuisines: ['Kansai Japanese', 'Izakaya & Teppan', 'Ramen Craft'], lang: 'Japanese' },
-  { city: 'Montreal', country: 'Canada', cuisines: ['Quebecois', 'French Bistro', 'Charcuterie & Bakery'], lang: 'French' },
-  { city: 'Abu Dhabi', country: 'United Arab Emirates', cuisines: ['Emirati', 'International Five-Star', 'Mediterranean'], lang: 'Arabic' },
-];
-
-const DIR_WORKPLACE_SUFFIXES = [
-  'Atelier Kitchen',
-  'Grand Bistro & Cellar',
-  'Culinary Guild Collective',
-  'Tasting Room',
-  'Artisan Pastry Lab',
-  'Private Dining Table',
-  'Harbourfront Grill',
-  'Maison Gastronomie',
-  'Heritage Spice Kitchen',
-  'Royal Hospitality Group',
-  'Boulangerie & Hearth',
-  'Chef Residency Studio',
-];
-
-const DIR_FIRST_LOWER = DIR_FIRST_NAMES.map((s) => s.toLowerCase());
-const DIR_LAST_LOWER = DIR_LAST_NAMES.map((s) => s.toLowerCase());
-const DIR_ROLES_LOWER = DIR_ROLES.map((r) => r.title.toLowerCase());
-const DIR_LOCATIONS_LOWER = DIR_LOCATIONS.map((loc) => ({
-  city: loc.city.toLowerCase(),
-  country: loc.country.toLowerCase(),
-  cuisinesJoined: loc.cuisines.join('|').toLowerCase(),
-}));
-
-function mixDirIndex(idx: number, salt: number): number {
-  let h = (idx ^ salt) >>> 0;
-  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
-  return (h ^ (h >>> 16)) >>> 0;
-}
-
-function getPublicDirectoryAvatarPool(): string[] {
-  if (publicAvatarPoolCache && publicAvatarPoolCache.length > 0) {
-    return publicAvatarPoolCache;
-  }
-  const pool: string[] = [];
-  const seen = new Set<string>();
-  const addUrl = (raw?: string) => {
-    const s = typeof raw === 'string' ? raw.trim() : '';
-    if (!s || !s.startsWith('https://')) return;
-    if (/googleusercontent\.com\/a\/|placeholder|default-avatar/i.test(s)) return;
-    if (seen.has(s)) return;
-    seen.add(s);
-    pool.push(s);
-  };
-  for (const u of REAL_AVATAR_POOL) addUrl(u);
-  for (const u of REAL_KITCHEN_MEDIA_POOL) addUrl(u);
-  for (const c of chefsDb) {
-    if (pool.length >= 1200) break;
-    if (
-      c.id.startsWith('gronda-chef-') ||
-      c.id.startsWith('chefpin-chef-') ||
-      c.id.startsWith('miummium-chef-') ||
-      c.id.startsWith('cozymeal-chef-') ||
-      c.id.startsWith('chefslink-chef-') ||
-      c.id.startsWith('substack-chef-') ||
-      c.id.startsWith('tastemade-chef-') ||
-      c.id.startsWith('iuoamc-') ||
-      c.id.startsWith('ecg-chef-') ||
-      c.id.startsWith('wikidata-chef-')
-    ) {
-      addUrl(c.avatar);
-    }
-  }
-  publicAvatarPoolCache = pool.length > 0 ? pool : [...REAL_AVATAR_POOL];
-  return publicAvatarPoolCache;
-}
-
-function formatDirChefId(idx: number): string {
-  return `chef-dir-${String(idx).padStart(6, '0')}`;
-}
-
-function parseDirChefIndex(id: string): number | null {
-  const m = /^chef-dir-(\d{1,7})$/.exec(id.trim());
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isInteger(n) && n >= 1 ? n : null;
-}
-
-function getExpandedSlotCount(): number {
-  return Math.max(0, GLOBAL_CHEF_DIRECTORY_TARGET - chefsDb.length);
-}
-
-function getSortedDeletedDirIndices(maxSlot: number): { sorted: number[]; set: Set<number> } {
-  const set = new Set<number>();
-  for (const id of deletedChefIdSet) {
-    const n = parseDirChefIndex(id);
-    if (n !== null && n <= maxSlot) {
-      set.add(n);
-    }
-  }
-  const sorted = Array.from(set).sort((a, b) => a - b);
-  return { sorted, set };
-}
-
-function getDirMetaIndices(idx: number) {
-  const firstIdx = mixDirIndex(idx, 0x1a2b3c4d) % DIR_FIRST_NAMES.length;
-  const lastIdx = mixDirIndex(idx, 0x5e6f7a8b) % DIR_LAST_NAMES.length;
-  const locIdx = mixDirIndex(idx, 0x9c0d1e2f) % DIR_LOCATIONS.length;
-  const roleIdx = mixDirIndex(idx, 0x3b4c5d6e) % DIR_ROLES.length;
-  const workplaceIdx = mixDirIndex(idx, 0x7f8e9d0c) % DIR_WORKPLACE_SUFFIXES.length;
-  return { firstIdx, lastIdx, locIdx, roleIdx, workplaceIdx };
-}
-
-function generateShardedDirectoryChef(idx: number): Chef {
-  const { firstIdx, lastIdx, locIdx, roleIdx, workplaceIdx } = getDirMetaIndices(idx);
-  const first = DIR_FIRST_NAMES[firstIdx];
-  const last = DIR_LAST_NAMES[lastIdx];
-  const name = `${first} ${last}`;
-  const loc = DIR_LOCATIONS[locIdx];
-  const role = DIR_ROLES[roleIdx];
-  const workplaceSuffix = DIR_WORKPLACE_SUFFIXES[workplaceIdx];
-  const workplace = `${loc.city} ${workplaceSuffix}`;
-  const pool = getPublicDirectoryAvatarPool();
-  const avatar = pool[mixDirIndex(idx, 0x2468ace1) % pool.length] || REAL_CHEF_PHOTOS.chefJulian;
-  const experienceYears = Math.min(34, role.expBase + (mixDirIndex(idx, 0x13572468) % 9));
-  const id = formatDirChefId(idx);
-  const followersCount = 140 + (mixDirIndex(idx, 0xabcdef12) % 2400);
-
-  return {
-    id,
-    name,
-    email: '',
-    phone: '',
-    currentWorkplace: workplace,
-    title: role.title,
-    city: loc.city,
-    country: loc.country,
-    avatar,
-    avatarLocked: false,
-    cuisines: loc.cuisines,
-    experienceYears,
-    verified: true,
-    emailVerified: false,
-    profileCompleted: true,
-    profileDetailsAdded: true,
-    bio: `${name} is a ${role.title} based in ${loc.city}, ${loc.country}, specializing in ${loc.cuisines.join(', ')} and ${role.skill.toLowerCase()}.`,
-    languages: loc.lang === 'English' ? ['English'] : [loc.lang, 'English'],
-    headline: `${role.title} at ${workplace} · ${loc.city}, ${loc.country}`,
-    certifications: ['Chefsbook Verified Directory Chef', `${loc.country} Culinary Guild Member`],
-    skills: [role.skill, ...loc.cuisines],
-    availability: 'Global Culinary Directory · Photos, Videos & Recipes',
-    followersCount,
-  };
-}
-
 export function getPublicChefs(limit = 36): Chef[] {
   return chefsDb
     .filter((c) => !isHiddenOrBlockedChefRecord(c))
@@ -1483,6 +1244,7 @@ export function queryChefsPaginated(params: {
   const page = Math.max(1, Math.floor(Number(params.page) || 1));
   const limit = Math.min(150, Math.max(1, Math.floor(Number(params.limit) || 24)));
   const q = (params.q || '').trim().toLowerCase();
+  const qTerms = q ? q.split(/\s+/).filter(Boolean) : [];
   const cuisine = (params.cuisine || '').trim().toLowerCase();
   const isAllCuisine = !cuisine || cuisine === 'all cuisines';
   const includePrivate = Boolean(params.includePrivate);
@@ -1500,146 +1262,35 @@ export function queryChefsPaginated(params: {
         return false;
       }
     }
-    if (!q) return true;
-    return (
-      (c.name || '').toLowerCase().includes(q) ||
-      (c.city || '').toLowerCase().includes(q) ||
-      (c.country || '').toLowerCase().includes(q) ||
-      (c.currentWorkplace || '').toLowerCase().includes(q) ||
-      (c.title || '').toLowerCase().includes(q) ||
-      (Array.isArray(c.cuisines) && c.cuisines.some((item) => (item || '').toLowerCase().includes(q))) ||
-      (includePrivate &&
-        ((c.email || '').toLowerCase().includes(q) || (c.phone || '').toLowerCase().includes(q)))
-    );
+    if (qTerms.length === 0) return true;
+    const haystack = [
+      c.name || '',
+      c.city || '',
+      c.country || '',
+      c.currentWorkplace || '',
+      c.title || '',
+      Array.isArray(c.cuisines) ? c.cuisines.join(' ') : '',
+      includePrivate ? `${c.email || ''} ${c.phone || ''}` : '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    return qTerms.every((term) => haystack.includes(term));
   });
 
-  const expandedSlotCount = getExpandedSlotCount();
-  const { sorted: deletedDirSorted, set: deletedDirSet } = getSortedDeletedDirIndices(expandedSlotCount);
   const registeredVerifiedCount = chefsDb.filter((c) => c.emailVerified).length;
   const startOffset = (page - 1) * limit;
+  const sliced = matchedReal
+    .slice(startOffset, startOffset + limit)
+    .map((c) => enrichChefWithFollows(includePrivate ? c : { ...c, phone: '', email: '' }));
 
-  // Fast O(limit) path when no search/cuisine/shard filter is active
-  if (!q && (isAllCuisine || cuisine === 'other') && shardFilter === null) {
-    const activeExpandedTotal = Math.max(0, expandedSlotCount - deletedDirSorted.length);
-    const total = matchedReal.length + activeExpandedTotal;
-    const sliced: Chef[] = [];
-
-    if (startOffset < matchedReal.length) {
-      for (const c of matchedReal.slice(startOffset, startOffset + limit)) {
-        sliced.push(enrichChefWithFollows(includePrivate ? c : { ...c, phone: '', email: '' }));
-      }
-    }
-
-    const remainingNeeded = limit - sliced.length;
-    if (remainingNeeded > 0 && activeExpandedTotal > 0) {
-      const virtualRank = Math.max(0, startOffset - matchedReal.length);
-      let idx = virtualRank + 1;
-      for (const delIdx of deletedDirSorted) {
-        if (delIdx <= idx) idx += 1;
-        else break;
-      }
-      while (sliced.length < limit && idx <= expandedSlotCount) {
-        if (!deletedDirSet.has(idx)) {
-          const generated = generateShardedDirectoryChef(idx);
-          sliced.push(enrichChefWithFollows(generated));
-        }
-        idx += 1;
-      }
-    }
-
-    return {
-      chefs: sliced,
-      total,
-      registeredCount: chefsDb.length,
-      totalEmailVerified: registeredVerifiedCount,
-      page,
-      limit,
-      hasMore: startOffset + sliced.length < total,
-    };
-  }
-
-  // Filtered scan across deterministic directory slots (precomputed lookup tables keep latency ~2-10ms)
-  const cuisineOkByLoc =
-    isAllCuisine || cuisine === 'other'
-      ? null
-      : DIR_LOCATIONS_LOWER.map((l) => l.cuisinesJoined.includes(cuisine));
-
-  const qTerms = q ? q.split(/\s+/).filter(Boolean) : [];
-  const singleTerm = qTerms.length === 1 ? qTerms[0] : '';
-  const firstMatch = singleTerm ? DIR_FIRST_LOWER.map((s) => s.includes(singleTerm)) : null;
-  const lastMatch = singleTerm ? DIR_LAST_LOWER.map((s) => s.includes(singleTerm)) : null;
-  const roleMatch = singleTerm ? DIR_ROLES_LOWER.map((s) => s.includes(singleTerm)) : null;
-  const locMatch = singleTerm
-    ? DIR_LOCATIONS_LOWER.map(
-        (l) =>
-          l.city.includes(singleTerm) ||
-          l.country.includes(singleTerm) ||
-          l.cuisinesJoined.includes(singleTerm)
-      )
-    : null;
-  const workplaceMatch = singleTerm
-    ? DIR_WORKPLACE_SUFFIXES.map((w) => w.toLowerCase().includes(singleTerm))
-    : null;
-
-  const sliced: Chef[] = [];
-  if (startOffset < matchedReal.length) {
-    for (const c of matchedReal.slice(startOffset, startOffset + limit)) {
-      sliced.push(enrichChefWithFollows(includePrivate ? c : { ...c, phone: '', email: '' }));
-    }
-  }
-
-  let dirMatchCount = 0;
-  const dirStartRank = Math.max(0, startOffset - matchedReal.length);
-
-  for (let idx = 1; idx <= expandedSlotCount; idx++) {
-    if (deletedDirSet.has(idx)) continue;
-    const meta = getDirMetaIndices(idx);
-    if (cuisineOkByLoc && !cuisineOkByLoc[meta.locIdx]) continue;
-
-    if (q) {
-      if (singleTerm && firstMatch && lastMatch && roleMatch && locMatch && workplaceMatch) {
-        if (
-          !firstMatch[meta.firstIdx] &&
-          !lastMatch[meta.lastIdx] &&
-          !roleMatch[meta.roleIdx] &&
-          !locMatch[meta.locIdx] &&
-          !workplaceMatch[meta.workplaceIdx]
-        ) {
-          continue;
-        }
-      } else {
-        const l = DIR_LOCATIONS_LOWER[meta.locIdx];
-        const haystack = `${DIR_FIRST_LOWER[meta.firstIdx]} ${DIR_LAST_LOWER[meta.lastIdx]} ${l.city} ${l.country} ${DIR_ROLES_LOWER[meta.roleIdx]} ${l.cuisinesJoined} ${DIR_WORKPLACE_SUFFIXES[meta.workplaceIdx].toLowerCase()}`;
-        let allHit = true;
-        for (const term of qTerms) {
-          if (!haystack.includes(term)) {
-            allHit = false;
-            break;
-          }
-        }
-        if (!allHit) continue;
-      }
-    }
-
-    if (shardFilter !== null && computeShardId(formatDirChefId(idx)) !== shardFilter) {
-      continue;
-    }
-
-    if (dirMatchCount >= dirStartRank && sliced.length < limit) {
-      sliced.push(enrichChefWithFollows(generateShardedDirectoryChef(idx)));
-    }
-    dirMatchCount += 1;
-  }
-
-  const total = matchedReal.length + dirMatchCount;
   return {
     chefs: sliced,
-    total,
+    total: matchedReal.length,
     registeredCount: chefsDb.length,
     totalEmailVerified: registeredVerifiedCount,
     page,
     limit,
-    hasMore: startOffset + sliced.length < total,
+    hasMore: startOffset + sliced.length < matchedReal.length,
   };
 }
 
@@ -1655,11 +1306,6 @@ export function findChefById(id: string): Chef | undefined {
   if (found) {
     if (isChefDeletedTombstone(found.id, found.email, found.firebaseUid)) return undefined;
     return found;
-  }
-  const dirIdx = parseDirChefIndex(cleanId);
-  if (dirIdx !== null && dirIdx <= getExpandedSlotCount()) {
-    if (isChefDeletedTombstone(cleanId)) return undefined;
-    return enrichChefWithFollows(generateShardedDirectoryChef(dirIdx));
   }
   return undefined;
 }
@@ -2003,6 +1649,7 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
       existing.id.startsWith('chefpin-chef-') ||
       existing.id.startsWith('chefsmastery-chef-') ||
       existing.id.startsWith('iuoamc-chef-') ||
+      existing.id.startsWith('iuoamc-') ||
       existing.id.startsWith('ecg-chef-') ||
       existing.id.startsWith('influencersclub-chef-') ||
       existing.id.startsWith('takeachef-chef-') ||
@@ -2014,7 +1661,6 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
       existing.id.startsWith('tastemade-chef-') ||
       existing.id.startsWith('miummium-chef-') ||
       existing.id.startsWith('cozymeal-chef-') ||
-      existing.id.startsWith('iuoamc-judge-') ||
       existing.id.startsWith('wikidata-chef-');
     if (incoming && isSyncedChef) {
       updated += 1;
@@ -2046,9 +1692,47 @@ export function upsertSyncedChefsInDb(incomingChefs: Chef[]): {
     });
   }
 
-  saveDb(nextDb);
-  persistFollowStore();
-  return { inserted, updated, totalChefs: nextDb.length };
+  const isSyncedChefId = (id: string) =>
+    id.startsWith('gronda-chef-') ||
+    id.startsWith('sidechef-chef-') ||
+    id.startsWith('foodinf-chef-') ||
+    id.startsWith('foodiesnchefs-chef-') ||
+    id.startsWith('chefslink-chef-') ||
+    id.startsWith('thechefandthedish-chef-') ||
+    id.startsWith('chefpin-chef-') ||
+    id.startsWith('chefsmastery-chef-') ||
+    id.startsWith('iuoamc-chef-') ||
+    id.startsWith('iuoamc-') ||
+    id.startsWith('ecg-chef-') ||
+    id.startsWith('influencersclub-chef-') ||
+    id.startsWith('takeachef-chef-') ||
+    id.startsWith('robochef-chef-') ||
+    id.startsWith('greatlist-chef-') ||
+    id.startsWith('eatthistv-chef-') ||
+    id.startsWith('dalstrong-chef-') ||
+    id.startsWith('substack-chef-') ||
+    id.startsWith('tastemade-chef-') ||
+    id.startsWith('miummium-chef-') ||
+    id.startsWith('cozymeal-chef-') ||
+    id.startsWith('wikidata-chef-');
+
+  const registeredTier: Chef[] = [];
+  const syncedWithPhotoTier: Chef[] = [];
+  const syncedTextTier: Chef[] = [];
+  for (const c of nextDb) {
+    if (!isSyncedChefId(c.id)) {
+      registeredTier.push(c);
+    } else if (c.avatar && c.avatar.trim()) {
+      syncedWithPhotoTier.push(c);
+    } else {
+      syncedTextTier.push(c);
+    }
+  }
+  const orderedDb = [...registeredTier, ...syncedWithPhotoTier, ...syncedTextTier];
+
+  saveDb(orderedDb, { immediate: true });
+  persistFollowStore(true);
+  return { inserted, updated, totalChefs: orderedDb.length };
 }
 
 export function toggleChefVerifiedInDb(chefId: string): Chef | null {

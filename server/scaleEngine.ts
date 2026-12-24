@@ -1487,86 +1487,10 @@ export function getUserUploadedPosts(): CommunityPost[] {
     .map(applySavedInteractions);
 }
 
-const DIRECTORY_WORK_CHEF_PREFIXES = [
-  'chef-dir-',
-  'gronda-chef-',
-  'sidechef-chef-',
-  'foodinf-chef-',
-  'foodiesnchefs-chef-',
-  'chefslink-chef-',
-  'thechefandthedish-chef-',
-  'chefpin-chef-',
-  'chefsmastery-chef-',
-  'iuoamc-',
-  'ecg-chef-',
-  'influencersclub-chef-',
-  'takeachef-chef-',
-  'robochef-chef-',
-  'greatlist-chef-',
-  'eatthistv-chef-',
-  'dalstrong-chef-',
-  'substack-chef-',
-  'tastemade-chef-',
-  'miummium-chef-',
-  'cozymeal-chef-',
-  'wikidata-chef-',
-];
-
-function isDirectoryOrSyncedChefId(chefId: string): boolean {
-  return DIRECTORY_WORK_CHEF_PREFIXES.some((prefix) => chefId.startsWith(prefix));
-}
-
-function hashWorkSeed(str: string, salt: number): number {
-  let h = (salt ^ 0x811c9dc5) >>> 0;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  h ^= h >>> 16;
-  h = Math.imul(h, 0x85ebca6b) >>> 0;
-  return (h ^ (h >>> 13)) >>> 0;
-}
-
-let cachedWorkPools: {
-  expiresAt: number;
-  recipes: CommunityPost[];
-  videos: CommunityPost[];
-  photos: CommunityPost[];
-} | null = null;
-
-function getDirectoryWorkPools() {
-  const now = Date.now();
-  if (cachedWorkPools && cachedWorkPools.expiresAt > now) {
-    return cachedWorkPools;
-  }
-  const all = buildLiveRealFeedPosts();
-  const recipes: CommunityPost[] = [];
-  const videos: CommunityPost[] = [];
-  const photos: CommunityPost[] = [];
-  for (const p of all) {
-    if ((p.category === 'Recipe' || p.category === 'Menu') && (p.image || p.body) && recipes.length < 1500) {
-      recipes.push(p);
-    } else if ((p.category === 'Cooking Video' || Boolean(p.video) || Boolean(p.embedUrl)) && (p.video || p.embedUrl || p.image) && videos.length < 800) {
-      videos.push(p);
-    } else if (p.image && photos.length < 1500) {
-      photos.push(p);
-    }
-    if (recipes.length >= 1500 && videos.length >= 800 && photos.length >= 1500) break;
-  }
-  const nextPools = {
-    expiresAt: now + LIVE_POSTS_CACHE_TTL_MS,
-    recipes: recipes.length > 0 ? recipes : (FALLBACK_EXTERNAL_FEEDS.recipes ?? []),
-    videos: videos.length > 0 ? videos : (FALLBACK_EXTERNAL_FEEDS.videos ?? []),
-    photos: photos.length > 0 ? photos : (FALLBACK_EXTERNAL_FEEDS.media ?? []),
-  };
-  cachedWorkPools = nextPools;
-  return nextPools;
-}
-
 export function queryChefProfilePosts(
   chefId: string,
   chefName?: string,
-  chefMeta?: {
+  _chefMeta?: {
     title?: string;
     currentWorkplace?: string;
     avatar?: string;
@@ -1617,61 +1541,6 @@ export function queryChefProfilePosts(
     }
   }
 
-  // Ensure every synced & sharded directory chef always displays real culinary works (Photo, Cooking Video, Recipe)
-  if (isDirectoryOrSyncedChefId(cleanId) && byId.size < 3) {
-    const pools = getDirectoryWorkPools();
-    const existingList = Array.from(byId.values());
-    const hasVideo = existingList.some(
-      (p) => p.category === 'Cooking Video' || Boolean(p.video) || Boolean(p.embedUrl)
-    );
-    const hasRecipe = existingList.some((p) => p.category === 'Recipe' || p.category === 'Menu');
-    const hasPhoto = existingList.some((p) => Boolean(p.image) && p.category === 'Photo');
-
-    const cityLabel = [chefMeta?.city, chefMeta?.country].filter(Boolean).join(', ') || 'International Kitchen';
-    const stampWork = (template: CommunityPost, slotKey: string, ageHours: number): CommunityPost => {
-      const workId = `${cleanId}-work-${slotKey}`;
-      const createdMs = nowMs - ageHours * 3_600_000;
-      return {
-        ...template,
-        id: workId,
-        authorId: cleanId,
-        authorName: chefName || template.authorName,
-        authorRole: chefMeta?.title || template.authorRole,
-        authorWorkplace: chefMeta?.currentWorkplace || template.authorWorkplace,
-        authorExperienceYears: chefMeta?.experienceYears ?? template.authorExperienceYears,
-        authorAvatar: chefMeta?.avatar || template.authorAvatar,
-        city: cityLabel || template.city,
-        isUserPost: false,
-        isExtracted: false,
-        createdAtMs: createdMs,
-        timestamp: formatLiveRelativeTimestamp(createdMs, nowMs),
-      };
-    };
-
-    if (!hasRecipe && pools.recipes.length > 0 && byId.size < 3) {
-      const tpl = pools.recipes[hashWorkSeed(cleanId, 0x11) % pools.recipes.length];
-      const post = stampWork(tpl, 'recipe', 18 + (hashWorkSeed(cleanId, 0x12) % 96));
-      byId.set(post.id, post);
-    }
-    if (!hasVideo && pools.videos.length > 0 && byId.size < 3) {
-      const tpl = pools.videos[hashWorkSeed(cleanId, 0x21) % pools.videos.length];
-      const post = stampWork(tpl, 'video', 48 + (hashWorkSeed(cleanId, 0x22) % 120));
-      byId.set(post.id, post);
-    }
-    if (!hasPhoto && pools.photos.length > 0 && byId.size < 3) {
-      const tpl = pools.photos[hashWorkSeed(cleanId, 0x31) % pools.photos.length];
-      const post = stampWork(tpl, 'photo', 72 + (hashWorkSeed(cleanId, 0x32) % 168));
-      byId.set(post.id, post);
-    }
-    let extraSlot = 1;
-    while (byId.size < 3 && pools.photos.length > 0 && extraSlot <= 3) {
-      const tpl = pools.photos[hashWorkSeed(cleanId, 0x40 + extraSlot) % pools.photos.length];
-      const post = stampWork(tpl, `dish-${extraSlot}`, 96 + extraSlot * 24);
-      byId.set(post.id, post);
-      extraSlot += 1;
-    }
-  }
-
   return Array.from(byId.values())
     .map((p, idx) => {
       const createdMs = inferPostCreatedAtMs(p, idx, nowMs);
@@ -1702,7 +1571,6 @@ export function invalidateReadCache() {
   readMicroCache.clear();
   cachedLivePosts = null;
   cachedLivePostsExpiresAt = 0;
-  cachedWorkPools = null;
 }
 
 export function sendCompressedJson(

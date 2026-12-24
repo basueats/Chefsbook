@@ -171,10 +171,13 @@ interface ResolvedPageSeo {
   crawlerHtml: string;
 }
 
-function buildNavLinksHtml(origin: string): string {
+function buildNavLinksHtml(origin: string, formattedTotalChefs = ''): string {
+  const dirLabel = formattedTotalChefs
+    ? `Verified Chefs Directory (${formattedTotalChefs} Chefs)`
+    : 'Verified Chefs Directory';
   const links = [
     { href: `${origin}/`, label: 'Chef Community Feed' },
-    { href: `${origin}/chefs`, label: 'Verified Chefs Directory (100,000+ Chefs)' },
+    { href: `${origin}/chefs`, label: dirLabel },
     { href: `${origin}/recipes`, label: 'Chef Recipes & Culinary Formulas' },
     { href: `${origin}/books`, label: 'Culinary Books & Kitchen Manuals' },
     { href: `${origin}/media`, label: 'Kitchen Photos & Cooking Videos' },
@@ -309,13 +312,13 @@ function buildSeoForRequest(req: express.Request): ResolvedPageSeo {
     const title = clampLength(
       filterLabel
         ? `${filterLabel} Chefs Directory | Chefsbook`
-        : `Verified Chefs Directory (${formattedTotalChefs}+ Chefs) | Chefsbook`,
+        : `Verified Chefs Directory (${formattedTotalChefs} Chefs) | Chefsbook`,
       60
     );
     const description = clampLength(
       filterLabel
         ? `Browse verified ${filterLabel} chefs, executive culinary leaders, private chefs, recipes, and cooking reels on Chefsbook.`
-        : `Discover ${formattedTotalChefs}+ verified executive chefs, pastry masters, private chefs, and culinary creators worldwide with photos, videos, and recipes.`,
+        : `Discover ${formattedTotalChefs} verified executive chefs, pastry masters, private chefs, and culinary creators worldwide with photos, videos, and recipes.`,
       158
     );
     const qsSuffix = ctx.cuisine
@@ -353,7 +356,7 @@ function buildSeoForRequest(req: express.Request): ResolvedPageSeo {
 
     const crawlerHtml = `<main style="max-width:900px;margin:0 auto;padding:24px;font-family:sans-serif">
       ${buildNavLinksHtml(origin)}
-      <h1>${escapeHtml(filterLabel ? `${filterLabel} Chefs Directory` : `Global Verified Chefs Directory (${formattedTotalChefs}+ Chefs)`)}</h1>
+      <h1>${escapeHtml(filterLabel ? `${filterLabel} Chefs Directory` : `Global Verified Chefs Directory (${formattedTotalChefs} Chefs)`)}</h1>
       <p>${escapeHtml(description)}</p>
       <ul>${sampleChefs
         .map(
@@ -575,8 +578,7 @@ function buildSeoForRequest(req: express.Request): ResolvedPageSeo {
 
   // Default Home / Community Feed ('/')
   const title = 'Chefsbook — Global Networking Platform for Chefs';
-  const description =
-    'Connect with 100,000+ verified chefs worldwide. Share plating photos, cooking videos, recipes, culinary books, and hospitality jobs on Chefsbook.';
+  const description = `Connect with ${formattedTotalChefs} verified chefs worldwide. Share plating photos, cooking videos, recipes, culinary books, and hospitality jobs on Chefsbook.`;
   const canonicalUrl = `${origin}/`;
   const feedSample = queryCommunityFeed({ page: 1, limit: 10, category: 'All', communityId: 'all', sort: 'top' }).posts;
 
@@ -611,9 +613,9 @@ function buildSeoForRequest(req: express.Request): ResolvedPageSeo {
   };
 
   const crawlerHtml = `<main style="max-width:900px;margin:0 auto;padding:24px;font-family:sans-serif">
-    <h1>Chefsbook — Global Networking Platform for ${escapeHtml(formattedTotalChefs)}+ Chefs</h1>
+    <h1>Chefsbook — Global Networking Platform for ${escapeHtml(formattedTotalChefs)} Verified Chefs</h1>
     <p>${escapeHtml(description)}</p>
-    ${buildNavLinksHtml(origin)}
+    ${buildNavLinksHtml(origin, formattedTotalChefs)}
     <section><h2>Featured Culinary Works &amp; Chef Highlights</h2><ul>${feedSample
       .map((p) => `<li><strong>${escapeHtml(p.title)}</strong> by ${escapeHtml(p.authorName)} (${escapeHtml(p.category)})</li>`)
       .join('')}</ul></section>

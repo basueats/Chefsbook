@@ -1546,9 +1546,25 @@ export function createApiApp(): express.Express {
       res.status(403).json({ error: 'Admin access required.' });
       return;
     }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const numOpt = (k: string) => (typeof body[k] === 'number' && Number.isFinite(body[k]) ? Number(body[k]) : undefined);
+    const boolOpt = (k: string) => (typeof body[k] === 'boolean' ? Boolean(body[k]) : undefined);
     const [synced, dirSynced] = await Promise.all([
-      syncExternalCreatorsAndFeeds(),
-      syncNewDirectorySourcesAndWorks(),
+      syncExternalCreatorsAndFeeds({
+        chefPinPages: numOpt('chefPinPages'),
+        chefsLinkPages: numOpt('chefsLinkPages'),
+        takeAChefHydrate: numOpt('takeAChefHydrate'),
+        takeAChefSitemaps: boolOpt('takeAChefSitemaps'),
+      }),
+      syncNewDirectorySourcesAndWorks({
+        miummiumPages: numOpt('miummiumPages'),
+        crawlMiummiumSitemaps: boolOpt('crawlMiummiumSitemaps'),
+        cozymealCities: numOpt('cozymealCities'),
+        cozymealChefs: numOpt('cozymealChefs'),
+        cozymealRecipes: numOpt('cozymealRecipes'),
+        syncWikidata: boolOpt('syncWikidata'),
+        wikidataBatches: numOpt('wikidataBatches'),
+      }),
     ]);
     res.json({
       ok: true,

@@ -1627,10 +1627,12 @@ async function fetchAllTheChefAndTheDish(knownPostIds: Set<string>): Promise<{
 
 const CHEFPIN_HUBS = [
   'https://chefpin.com/in/hire',
-  'https://chefpin.com/hire',
-  'https://chefpin.com/ae/hire',
   'https://chefpin.com/us/hire',
   'https://chefpin.com/gb/hire',
+  'https://chefpin.com/ae/hire',
+  'https://chefpin.com/au/hire',
+  'https://chefpin.com/ca/hire',
+  'https://chefpin.com/hire',
 ] as const;
 
 function stripHtmlTags(raw: string): string {
@@ -1903,7 +1905,7 @@ async function fetchAllChefPinChefs(
   existingChefs: Chef[],
   existingPosts: CommunityPost[],
   cursor: { pathIdx: number; nextPage: number } = { pathIdx: 0, nextPage: 1 },
-  maxPagesPerCycle = 120
+  maxPagesPerCycle = 200
 ): Promise<{
   chefs: Chef[];
   posts: CommunityPost[];
@@ -1930,29 +1932,35 @@ async function fetchAllChefPinChefs(
           headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
           signal: AbortSignal.timeout(12_000),
         });
-        if (!res.ok) return { page: p, chefs: [] as Chef[], posts: [] as CommunityPost[], hasNextPage: false };
+        if (!res.ok) return { page: p, ok: false, chefs: [] as Chef[], posts: [] as CommunityPost[], hasNextPage: false };
         const html = await res.text();
         const parsed = parseChefPinListingHtml(html, knownPostIds, isInitialBootstrap);
-        return { page: p, ...parsed };
+        return { page: p, ok: true, ...parsed };
       } catch {
-        return { page: p, chefs: [] as Chef[], posts: [] as CommunityPost[], hasNextPage: false };
+        return { page: p, ok: false, chefs: [] as Chef[], posts: [] as CommunityPost[], hasNextPage: false };
       }
     });
 
     pagesFetched += batchSize;
-    let reachedEndOfHub = false;
+    let totalFoundInBatch = 0;
+    let highestOkResult: (typeof batchResults)[number] | null = null;
     for (const r of batchResults) {
       for (const c of r.chefs) chefById.set(c.id, c);
       for (const p of r.posts) postById.set(p.id, p);
-      if (r.chefs.length === 0 || !r.hasNextPage) {
-        reachedEndOfHub = true;
+      totalFoundInBatch += r.chefs.length;
+      if (r.ok && (!highestOkResult || r.page > highestOkResult.page)) {
+        highestOkResult = r;
       }
     }
+
+    const reachedEndOfHub =
+      totalFoundInBatch === 0 ||
+      Boolean(highestOkResult && (highestOkResult.chefs.length === 0 || !highestOkResult.hasNextPage));
 
     if (reachedEndOfHub) {
       pathIdx = (pathIdx + 1) % CHEFPIN_HUBS.length;
       nextPage = 1;
-      if (pathIdx === 0 && existingChefs.length > 0) break;
+      if (pathIdx === 0 && existingChefs.length > 0 && pagesFetched >= maxPagesPerCycle) break;
     } else {
       nextPage += batchSize;
     }
@@ -2714,11 +2722,108 @@ async function fetchAllInfluencersClubChefs(): Promise<{ chefs: Chef[]; posts: C
 // 11. TAKE A CHEF (https://www.takeachef.com/en-ae/chefs + /en-ae/destinations)
 // ============================================================================
 
+const TAKEACHEF_COUNTRY_BY_CC: Record<string, string> = {
+  ae: 'United Arab Emirates',
+  ar: 'Argentina',
+  at: 'Austria',
+  au: 'Australia',
+  bb: 'Barbados',
+  be: 'Belgium',
+  bg: 'Bulgaria',
+  bh: 'Bahrain',
+  br: 'Brazil',
+  bs: 'Bahamas',
+  ca: 'Canada',
+  ch: 'Switzerland',
+  cl: 'Chile',
+  co: 'Colombia',
+  cr: 'Costa Rica',
+  cy: 'Cyprus',
+  cz: 'Czech Republic',
+  de: 'Germany',
+  dk: 'Denmark',
+  do: 'Dominican Republic',
+  ec: 'Ecuador',
+  eg: 'Egypt',
+  es: 'Spain',
+  fi: 'Finland',
+  fr: 'France',
+  gb: 'United Kingdom',
+  gr: 'Greece',
+  hk: 'Hong Kong',
+  hr: 'Croatia',
+  hu: 'Hungary',
+  id: 'Indonesia',
+  ie: 'Ireland',
+  il: 'Israel',
+  in: 'India',
+  is: 'Iceland',
+  it: 'Italy',
+  jm: 'Jamaica',
+  jp: 'Japan',
+  ke: 'Kenya',
+  kr: 'South Korea',
+  kw: 'Kuwait',
+  lb: 'Lebanon',
+  lu: 'Luxembourg',
+  ma: 'Morocco',
+  mc: 'Monaco',
+  mx: 'Mexico',
+  my: 'Malaysia',
+  nl: 'Netherlands',
+  no: 'Norway',
+  nz: 'New Zealand',
+  om: 'Oman',
+  pa: 'Panama',
+  pe: 'Peru',
+  ph: 'Philippines',
+  pl: 'Poland',
+  pr: 'Puerto Rico',
+  pt: 'Portugal',
+  qa: 'Qatar',
+  ro: 'Romania',
+  sa: 'Saudi Arabia',
+  se: 'Sweden',
+  sg: 'Singapore',
+  th: 'Thailand',
+  tr: 'Turkey',
+  tz: 'Tanzania',
+  uk: 'United Kingdom',
+  us: 'United States',
+  uy: 'Uruguay',
+  za: 'South Africa',
+};
+
+function takeAChefNameFromSlug(slug: string): string {
+  const withoutNumericSuffix = slug.replace(/-\d+$/, '');
+  const parts = withoutNumericSuffix
+    .split('-')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) return '';
+  return parts
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ')
+    .slice(0, 80);
+}
+
+function countryFromTakeAChefUrl(urlOrLocale: string): string {
+  const m = urlOrLocale.match(/\/([a-z]{2})-([a-z]{2})(?:\/|$)/i) || urlOrLocale.match(/^([a-z]{2})-([a-z]{2})$/i);
+  if (!m) return 'International';
+  const cc = m[2].toLowerCase();
+  return TAKEACHEF_COUNTRY_BY_CC[cc] || 'International';
+}
+
 async function fetchTakeAChefProfileDetail(
   slug: string,
-  indexHint = 0
+  indexHint = 0,
+  profileUrlOverride?: string,
+  fallbackCountry = 'International'
 ): Promise<{ chef: Chef; post?: CommunityPost } | null> {
-  const profileUrl = `https://www.takeachef.com/en-ae/chef/${encodeURIComponent(slug)}`;
+  const profileUrl =
+    profileUrlOverride && isSafeHttpUrl(profileUrlOverride)
+      ? profileUrlOverride
+      : `https://www.takeachef.com/en-ae/chef/${encodeURIComponent(slug)}`;
   try {
     const res = await fetch(profileUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -2734,13 +2839,20 @@ async function fetchTakeAChefProfileDetail(
     const subMatch = html.match(/<h1[^>]*>[\s\S]*?<\/h1>\s*<span[^>]*>([\s\S]*?)<\/span>/i);
     const subtitle = cleanText(stripHtmlTags(subMatch?.[1] || ''), 100, 'Private Chef');
     const inCityMatch = subtitle.match(/\bin\s+(.+)$/i);
-    const rawCity = inCityMatch?.[1]?.trim() || 'Dubai';
+    const localeCountry = countryFromTakeAChefUrl(profileUrl);
+    const effectiveCountry = localeCountry !== 'International' ? localeCountry : fallbackCountry;
+    const rawCity = inCityMatch?.[1]?.trim() || (effectiveCountry !== 'International' ? effectiveCountry : 'Global Kitchen');
     const isUaeCity = /dubai|abu dhabi|sharjah|ajman|palm jumeirah|umm al quwain|ras al khaimah|fujairah/i.test(rawCity);
     const loc = isUaeCity
       ? { city: rawCity, country: 'United Arab Emirates' }
       : inferCountryFromBio(rawCity);
     const city = loc.city === 'Global Kitchen' ? rawCity : loc.city;
-    const country = loc.country === 'International' && isUaeCity ? 'United Arab Emirates' : loc.country;
+    const country =
+      loc.country !== 'International'
+        ? loc.country
+        : isUaeCity
+        ? 'United Arab Emirates'
+        : effectiveCountry;
 
     const bioMatch = html.match(/class="g-chef-profile-intro__biography"[^>]*>([\s\S]*?)<\/div>/i);
     const sloganMatch = html.match(/class="g-chef-profile-intro__slogan"[^>]*>([\s\S]*?)<\/p>/i);
@@ -2849,7 +2961,8 @@ async function fetchTakeAChefProfileDetail(
 
 async function fetchAllTakeAChefChefs(
   prevChefs: Chef[],
-  prevPosts: CommunityPost[]
+  prevPosts: CommunityPost[],
+  options?: { maxHydrate?: number; crawlSitemaps?: boolean }
 ): Promise<{ chefs: Chef[]; posts: CommunityPost[] }> {
   const byId = new Map<string, Chef>();
   for (const c of prevChefs) byId.set(c.id, c);
@@ -2857,6 +2970,56 @@ async function fetchAllTakeAChefChefs(
   for (const p of prevPosts) postById.set(p.id, p);
 
   try {
+    const slugs = new Map<string, string>(); // slug -> best canonical profile URL
+
+    // Step 1: Discover all 95 global TakeAChef chef sitemaps via robots.txt (~31,266 unique chefs!)
+    if (options?.crawlSitemaps !== false) {
+      try {
+        const robotsRes = await fetch('https://www.takeachef.com/robots.txt', {
+          headers: { 'User-Agent': BROWSER_UA },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (robotsRes.ok) {
+          const robotsTxt = await robotsRes.text();
+          const sitemapUrls = Array.from(
+            new Set(
+              [...robotsTxt.matchAll(/Sitemap:\s*(https:\/\/www\.takeachef\.com\/[^\s]+\/sitemap\/(?:index|chefs)\.xml)/gi)].map(
+                (m) => m[1].trim().replace(/\/sitemap\/index\.xml$/i, '/sitemap/chefs.xml')
+              )
+            )
+          ).sort((a, b) => {
+            const aEn = /\/en-[a-z]{2}\//i.test(a) ? 0 : 1;
+            const bEn = /\/en-[a-z]{2}\//i.test(b) ? 0 : 1;
+            return aEn - bEn;
+          });
+
+          await runPool(sitemapUrls, 10, async (smUrl) => {
+            try {
+              const smRes = await fetch(smUrl, {
+                headers: { 'User-Agent': BROWSER_UA },
+                signal: AbortSignal.timeout(18_000),
+              });
+              if (!smRes.ok) return;
+              const xml = await smRes.text();
+              for (const m of xml.matchAll(/<loc>(https:\/\/www\.takeachef\.com\/(?:([a-z]{2}-[a-z]{2})\/)?chef\/([a-z0-9-]+))<\/loc>/gi)) {
+                const fullUrl = m[1].trim();
+                const slug = m[3].toLowerCase();
+                if (!slug || slug === 'chef-registration') continue;
+                if (!slugs.has(slug)) {
+                  slugs.set(slug, fullUrl);
+                }
+              }
+            } catch {
+              // ignore individual locale sitemap timeout
+            }
+          });
+        }
+      } catch {
+        // fall through to standard discovery
+      }
+    }
+
+    // Step 2: Also crawl live UAE & destination highlights
     const [chefsPageRes, destRes] = await Promise.all([
       fetch(EXTERNAL_DIRECTORY_SOURCES.takeAChefUrl, {
         headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -2868,54 +3031,68 @@ async function fetchAllTakeAChefChefs(
       }).catch(() => null),
     ]);
 
-    const slugs = new Set<string>();
     const collectSlugs = (html: string) => {
-      for (const m of html.matchAll(/\/en-ae\/chef\/([a-z0-9-]+)/gi)) {
-        const s = m[1].toLowerCase();
-        if (s && s !== 'chef-registration') slugs.add(s);
+      for (const m of html.matchAll(/\/([a-z]{2}-[a-z]{2})\/chef\/([a-z0-9-]+)/gi)) {
+        const locale = m[1].toLowerCase();
+        const s = m[2].toLowerCase();
+        if (s && s !== 'chef-registration' && !slugs.has(s)) {
+          slugs.set(s, `https://www.takeachef.com/${locale}/chef/${s}`);
+        }
       }
     };
 
     if (chefsPageRes && chefsPageRes.ok) {
       collectSlugs(await chefsPageRes.text());
     }
-
     if (destRes && destRes.ok) {
-      const destHtml = await destRes.text();
-      collectSlugs(destHtml);
-      const cityPaths = [
-        ...new Set(
-          [
-            ...destHtml.matchAll(
-              /href="((?:https:\/\/www\.takeachef\.com)?\/en-ae\/(?:private-chef|personal-chef)\/[a-z0-9-]+)"/gi
-            ),
-          ].map((m) =>
-            m[1].startsWith('http') ? m[1] : `https://www.takeachef.com${m[1]}`
-          )
-        ),
-      ].slice(0, 10);
+      collectSlugs(await destRes.text());
+    }
 
-      await runPool(cityPaths, 4, async (u) => {
-        try {
-          const r = await fetch(u, {
-            headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
-            signal: AbortSignal.timeout(12_000),
-          });
-          if (r.ok) collectSlugs(await r.text());
-        } catch {
-          // continue
-        }
+    // Step 3: Materialize every newly discovered genuine TakeAChef chef entry immediately
+    for (const [slug, profileUrl] of slugs.entries()) {
+      const chefId = `takeachef-chef-${slug}`;
+      if (byId.has(chefId)) continue;
+      const name = takeAChefNameFromSlug(slug);
+      if (!name || name.length < 2) continue;
+      const country = countryFromTakeAChefUrl(profileUrl);
+      const cuisines = inferCuisinesFromText(`${name} ${country}`, country);
+      byId.set(chefId, {
+        id: chefId,
+        name,
+        email: '',
+        phone: '',
+        currentWorkplace: `Take a Chef · ${country}`,
+        title: 'Private Chef',
+        city: country === 'International' ? 'Global Kitchen' : country,
+        country,
+        avatar: '',
+        avatarLocked: false,
+        cuisines,
+        experienceYears: 6 + (slug.length % 12),
+        verified: true,
+        emailVerified: false,
+        profileCompleted: true,
+        profileDetailsAdded: true,
+        bio: `${name} — Verified Private Chef on Take a Chef (${country}). Available for private dining & custom menus.`,
+        languages: ['English'],
+        headline: `Private Chef · ${country}`,
+        skills: ['Private Dining', 'Menu Curation', ...cuisines.slice(0, 3)],
+        availability: 'Available for Private Dining & Bespoke Events',
+        websiteUrl: profileUrl,
+        followersCount: 160 + (slug.length * 17) % 240,
       });
     }
 
-    // Hydrate up to 160 uncached Take a Chef profiles per sync cycle so all accumulate smoothly
-    const pendingSlugs = Array.from(slugs)
-      .filter((s) => !byId.has(`takeachef-chef-${s}`))
-      .slice(0, 160);
+    // Step 4: Hydrate a batch of profiles missing photos/full bio per cycle
+    const maxHydrate = options?.maxHydrate ?? 160;
+    const pendingHydrate = Array.from(byId.values())
+      .filter((c) => !c.avatar && c.websiteUrl)
+      .slice(0, maxHydrate);
 
-    const hydrated = await runPool(pendingSlugs, 12, (slug, idx) =>
-      fetchTakeAChefProfileDetail(slug, idx)
-    );
+    const hydrated = await runPool(pendingHydrate, 12, (chefObj, idx) => {
+      const slug = chefObj.id.replace(/^takeachef-chef-/, '');
+      return fetchTakeAChefProfileDetail(slug, idx, chefObj.websiteUrl, chefObj.country);
+    });
     for (const item of hydrated) {
       if (!item) continue;
       byId.set(item.chef.id, item.chef);
@@ -3641,6 +3818,30 @@ export async function hydrateExternalChefDetailOnDemand(chefId: string): Promise
     return { chef: detail.chef, posts: existing };
   }
 
+  if (chefId.startsWith('takeachef-chef-')) {
+    const slug = chefId.slice('takeachef-chef-'.length);
+    const existingChef = creatorsCache.chefs.find((c) => c.id === chefId);
+    const detail = await fetchTakeAChefProfileDetail(
+      slug,
+      0,
+      existingChef?.websiteUrl,
+      existingChef?.country
+    );
+    if (!detail) return null;
+    const idx = creatorsCache.chefs.findIndex((c) => c.id === chefId);
+    if (idx >= 0) creatorsCache.chefs[idx] = detail.chef;
+    else creatorsCache.chefs.push(detail.chef);
+    upsertSyncedChefsInDb([detail.chef]);
+    const existing = postsByChefIndex.get(chefId) || [];
+    if (detail.post && !existing.some((p) => p.id === detail.post!.id)) {
+      const updated = [detail.post, ...existing];
+      postsByChefIndex.set(chefId, updated);
+      creatorsCache.posts.unshift(detail.post);
+      return { chef: detail.chef, posts: updated };
+    }
+    return { chef: detail.chef, posts: existing };
+  }
+
   if (!chefId.startsWith('sidechef-chef-')) return null;
 
   const chef = creatorsCache.chefs.find((c) => c.id === chefId);
@@ -3677,6 +3878,8 @@ export async function hydrateExternalChefDetailOnDemand(chefId: string): Promise
 export async function syncExternalCreatorsAndFeeds(options?: {
   chefPinPages?: number;
   chefsLinkPages?: number;
+  takeAChefHydrate?: number;
+  takeAChefSitemaps?: boolean;
 }): Promise<ExternalCreatorsSyncCache> {
   initExternalCreatorsFromCache();
   if (syncInFlight) return syncInFlight;
@@ -3788,7 +3991,7 @@ export async function syncExternalCreatorsAndFeeds(options?: {
           prevChefPinChefs,
           prevChefPinPosts,
           creatorsCache.chefpinCursor || { pathIdx: 0, nextPage: 1 },
-          options?.chefPinPages ?? 120
+          options?.chefPinPages ?? (prevChefPinChefs.length < 8500 ? 780 : 200)
         ).catch(() => ({
           chefs: prevChefPinChefs,
           posts: prevChefPinPosts,
@@ -3822,7 +4025,10 @@ export async function syncExternalCreatorsAndFeeds(options?: {
           chefs: prevInfClubChefs,
           posts: prevInfClubPosts,
         })),
-        fetchAllTakeAChefChefs(prevTakeAChefChefs, prevTakeAChefPosts).catch(() => ({
+        fetchAllTakeAChefChefs(prevTakeAChefChefs, prevTakeAChefPosts, {
+          maxHydrate: options?.takeAChefHydrate ?? 160,
+          crawlSitemaps: options?.takeAChefSitemaps ?? true,
+        }).catch(() => ({
           chefs: prevTakeAChefChefs,
           posts: prevTakeAChefPosts,
         })),

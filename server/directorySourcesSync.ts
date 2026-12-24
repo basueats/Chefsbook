@@ -15,6 +15,12 @@ export const NEW_DIRECTORY_SOURCE_URLS = {
   substackFoodPaidUrl: 'https://substack.com/leaderboard/food/paid',
   tastemadeChefsUrl: 'https://www.tastemade.com/chefs',
   miummiumPersonalChefUrl: 'https://www.miummium.com/personal-chef',
+  miummiumSitemapUrls: [
+    'https://www.miummium.com/sitemap1.xml.gz',
+    'https://www.miummium.com/sitemap2.xml.gz',
+    'https://www.miummium.com/sitemap4.xml.gz',
+    'https://www.miummium.com/sitemap5.xml.gz',
+  ],
   miummiumSitemap4Url: 'https://www.miummium.com/sitemap4.xml.gz',
   cozymealPrivateChefsUrl: 'https://www.cozymeal.com/private-chefs',
   cozymealRecipesSitemapUrl: 'https://www.cozymeal.com/sitemap_files/recipes.xml',
@@ -710,8 +716,15 @@ function parseMiummiumPathInfo(pathname: string): {
   city: string;
   country: string;
 } | null {
-  // Format: /en-ca/personal-chef/ottawa/kyle-20665 OR /en-us/personal-chef/carl-1830
-  const m = pathname.match(/^\/([a-z]{2})-([a-z]{2})\/personal-chef\/(?:([^/]+)\/)?([^/?#]+)-(\d+)$/i);
+  // Formats:
+  //   /en-ca/personal-chef/ottawa/kyle-20665
+  //   /en-us/personal-chef/carl-1830
+  //   /es-es/chef-a-domicilio/madrid/carlos-1234
+  //   /fr-fr/chef-a-domicile/paris/jean-1234
+  const cleanPath = pathname.replace(/\/+$/, '');
+  const m = cleanPath.match(
+    /^\/([a-z]{2})-([a-z]{2})\/(?:personal-chef|chef-a-domicilio|chef-a-domicile|privatkoch|cuoco-a-domicilio|chef-em-casa|thuiskok|private-chef)\/(?:([^/]+)\/)?([^/?#]+)-(\d+)$/i
+  );
   if (!m) return null;
   const countryCode = m[2].toLowerCase();
   const cityRaw = m[3] ? titleCaseWords(m[3]) : 'Global Kitchen';
@@ -989,7 +1002,8 @@ export async function fetchAllMiummiumChefs(
   prevChefs: Chef[],
   prevPosts: CommunityPost[],
   cursor = 1,
-  maxListingPages = 90
+  maxListingPages = 90,
+  crawlSitemaps = false
 ): Promise<{ chefs: Chef[]; posts: CommunityPost[]; nextCursor: number }> {
   const chefMap = new Map<string, Chef>(prevChefs.map((c) => [c.id, c]));
   const postMap = new Map<string, CommunityPost>(prevPosts.map((p) => [p.id, p]));
@@ -1025,14 +1039,15 @@ export async function fetchAllMiummiumChefs(
     }
   }
 
-  // Step B: Also fetch sitemap4.xml.gz on initial bootstrap or periodic refresh to index all 9,116 chef directory entries
-  if (chefMap.size < 4000) {
-    try {
-      const smRes = await fetch(NEW_DIRECTORY_SOURCE_URLS.miummiumSitemap4Url, {
-        headers: { 'User-Agent': BROWSER_UA },
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (smRes.ok) {
+  // Step B: Parse all Miummium sitemaps (sitemap1/2/4/5) to index every genuine chef profile ID (~6,455+ chefs)
+  if (crawlSitemaps || chefMap.size < 6400) {
+    for (const smUrl of NEW_DIRECTORY_SOURCE_URLS.miummiumSitemapUrls) {
+      try {
+        const smRes = await fetch(smUrl, {
+          headers: { 'User-Agent': BROWSER_UA },
+          signal: AbortSignal.timeout(25_000),
+        });
+        if (!smRes.ok) continue;
         const xml = zlib.gunzipSync(Buffer.from(await smRes.arrayBuffer())).toString('utf8');
         const locs = [...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1].trim());
         for (const rawUrl of locs) {
@@ -1071,9 +1086,9 @@ export async function fetchAllMiummiumChefs(
             pathsToHydrate.push(httpsUrl);
           }
         }
+      } catch {
+        // preserve listing results if a sitemap temporarily unavailable
       }
-    } catch {
-      // preserve listing results if sitemap temporarily unavailable
     }
   }
 
@@ -1273,12 +1288,16 @@ export async function fetchCozymealChefDetail(profileUrl: string): Promise<{
 export async function fetchAllCozymealChefsAndWorks(
   prevChefs: Chef[],
   prevPosts: CommunityPost[],
-  cityCursor = 0
+  cityCursor = 0,
+  options?: { maxCities?: number; maxChefs?: number; maxRecipes?: number }
 ): Promise<{ chefs: Chef[]; posts: CommunityPost[]; nextCityCursor: number }> {
   const chefMap = new Map<string, Chef>(prevChefs.map((c) => [c.id, c]));
   const postMap = new Map<string, CommunityPost>(prevPosts.map((p) => [p.id, p]));
   const discoveredChefUrls = new Set<string>();
   let nextCityCursor = cityCursor;
+  const maxCities = options?.maxCities ?? 80;
+  const maxChefs = options?.maxChefs ?? 160;
+  const maxRecipes = options?.maxRecipes ?? 60;
 
   // Step A: Gather city private-chef directory pages from Cozymeal main + sitemaps
   const cityUrls: string[] = [];
@@ -1322,15 +1341,15 @@ export async function fetchAllCozymealChefsAndWorks(
 
   const uniqueCityUrls = Array.from(new Set(cityUrls));
   if (uniqueCityUrls.length > 0) {
-    const sliceLen = 28;
+    const sliceLen = Math.min(maxCities, uniqueCityUrls.length);
     const start = cityCursor % uniqueCityUrls.length;
     const batchCities = Array.from(
-      { length: Math.min(sliceLen, uniqueCityUrls.length) },
+      { length: sliceLen },
       (_, i) => uniqueCityUrls[(start + i) % uniqueCityUrls.length]
     );
     nextCityCursor = (start + sliceLen) % uniqueCityUrls.length;
 
-    await runPool(batchCities, 8, async (cityUrl) => {
+    await runPool(batchCities, 10, async (cityUrl) => {
       try {
         const res = await fetch(cityUrl, {
           headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -1347,13 +1366,13 @@ export async function fetchAllCozymealChefsAndWorks(
     });
   }
 
-  // Hydrate newly discovered Cozymeal chefs (up to 90 per sync cycle)
+  // Hydrate newly discovered Cozymeal chefs
   const pendingChefUrls = Array.from(discoveredChefUrls)
     .filter((u) => {
       const idM = u.match(/\/chefs\/(\d+)\//i);
       return idM && !chefMap.has(`cozymeal-chef-${idM[1]}`);
     })
-    .slice(0, 90);
+    .slice(0, maxChefs);
 
   const hydratedChefs = await runPool(pendingChefUrls, 8, (u) => fetchCozymealChefDetail(u));
   for (const h of hydratedChefs) {
@@ -1376,7 +1395,7 @@ export async function fetchAllCozymealChefsAndWorks(
           const slug = u.split('/recipes/r/')[1] || '';
           return slug && !postMap.has(`cozymeal-recipe-${slug}`);
         })
-        .slice(0, 40);
+        .slice(0, maxRecipes);
 
       await runPool(recipeUrls, 8, async (rUrl, idx) => {
         try {
@@ -1828,62 +1847,96 @@ export async function fetchAllEcgExtraChefsAndWorks(): Promise<{
 // 7. WIKIDATA NOTABLE GLOBAL CHEFS & PASTRY CHEFS (Public SPARQL Query)
 // ============================================================================
 
-export async function fetchAllWikidataChefs(): Promise<{
+interface WikidataSparqlRow {
+  item?: { value?: string };
+  itemLabel?: { value?: string };
+  occLabel?: { value?: string };
+  countryLabel?: { value?: string };
+  image?: { value?: string };
+  desc?: { value?: string };
+}
+
+async function queryWikidataBatch(sparql: string): Promise<WikidataSparqlRow[]> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(
+        `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
+        {
+          headers: {
+            'User-Agent': 'ChefsbookDirectoryBot/1.1 (https://chefsbook.app)',
+            Accept: 'application/sparql-results+json',
+          },
+          signal: AbortSignal.timeout(35_000),
+        }
+      );
+      if (res.status === 429 || res.status === 503 || res.status === 504) {
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 2500));
+        continue;
+      }
+      if (!res.ok) return [];
+      const json = (await res.json()) as { results?: { bindings?: WikidataSparqlRow[] } };
+      return Array.isArray(json.results?.bindings) ? json.results!.bindings! : [];
+    } catch {
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  return [];
+}
+
+function mapWikidataOccupationTitle(occRaw: string, desc: string): string {
+  const hay = `${occRaw} ${desc}`.toLowerCase();
+  if (/pastry|patisserie/.test(hay)) return 'Master Pastry Chef';
+  if (/chocolatier/.test(hay)) return 'Chocolatier & Confectioner';
+  if (/baker|boulanger/.test(hay)) return 'Master Baker & Artisan Chef';
+  if (/sommelier/.test(hay)) return 'Master Sommelier & Beverage Chef';
+  if (/chef/.test(hay)) return 'Notable Chef & Culinary Figure';
+  return 'Culinary Professional & Chef';
+}
+
+export async function fetchAllWikidataChefs(
+  prevChefs: Chef[] = [],
+  prevPosts: CommunityPost[] = [],
+  options?: { maxAllBatches?: number }
+): Promise<{
   chefs: Chef[];
   posts: CommunityPost[];
 }> {
-  const chefs: Chef[] = [];
-  const posts: CommunityPost[] = [];
-  const seen = new Set<string>();
+  const chefMap = new Map<string, Chef>(prevChefs.map((c) => [c.id, c]));
+  const postMap = new Map<string, CommunityPost>(prevPosts.map((p) => [p.id, p]));
   const nowMs = Date.now();
+  const occupations = 'wd:Q3499072 wd:Q11569986 wd:Q156839 wd:Q160131 wd:Q2394170 wd:Q191493';
 
-  const sparql = `SELECT ?item ?itemLabel ?countryLabel ?image ?desc WHERE {
-    VALUES ?occ { wd:Q3499072 wd:Q11569986 }
-    ?item wdt:P31 wd:Q5; wdt:P106 ?occ; wdt:P18 ?image.
-    OPTIONAL { ?item wdt:P27 ?country. }
-    OPTIONAL { ?item schema:description ?desc. FILTER(LANG(?desc)="en") }
-    SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-  } LIMIT 900`;
-
-  try {
-    const res = await fetch(
-      `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
-      {
-        headers: {
-          'User-Agent': 'ChefsbookDirectoryBot/1.0',
-          Accept: 'application/sparql-results+json',
-        },
-        signal: AbortSignal.timeout(22_000),
-      }
-    );
-    if (!res.ok) return { chefs, posts };
-    const json = (await res.json()) as {
-      results?: {
-        bindings?: Array<{
-          item?: { value?: string };
-          itemLabel?: { value?: string };
-          countryLabel?: { value?: string };
-          image?: { value?: string };
-          desc?: { value?: string };
-        }>;
-      };
-    };
-
-    const rows = Array.isArray(json.results?.bindings) ? json.results!.bindings! : [];
+  const ingestRows = (rows: WikidataSparqlRow[], requireImage: boolean) => {
     rows.forEach((row, idx) => {
       const qid = row.item?.value?.split('/').pop()?.trim() || '';
       const name = cleanText(row.itemLabel?.value || '', 80);
+      if (!qid || !name || /^Q\d+$/.test(name)) return;
       const rawImg = row.image?.value?.trim() || '';
-      if (!qid || !name || /^Q\d+$/.test(name) || !isSafeExternalUrl(rawImg)) return;
-      const chefId = `wikidata-chef-${qid}`;
-      if (seen.has(chefId)) return;
-      seen.add(chefId);
+      const hasValidImg = Boolean(rawImg && isSafeExternalUrl(rawImg));
+      if (requireImage && !hasValidImg) return;
 
-      const httpsImg = `${rawImg.replace(/^http:\/\//i, 'https://')}?width=600`;
-      const country = cleanText(row.countryLabel?.value || '', 60, 'International');
-      const desc = cleanText(row.desc?.value || '', 500, `${name} — Notable international chef.`);
-      const loc = inferCityCountryFromText(`${country} ${desc}`, country === 'International' ? 'Global Kitchen' : country, country);
-      const cuisines = inferCuisines(`${desc} ${country}`, country);
+      const chefId = `wikidata-chef-${qid}`;
+      const existing = chefMap.get(chefId);
+      const httpsImg = hasValidImg ? `${rawImg.replace(/^http:\/\//i, 'https://')}?width=600` : '';
+
+      // If we already stored this chef with an avatar and current row has no portrait, skip overwrite
+      if (existing && existing.avatar && !httpsImg) return;
+
+      const country = cleanText(row.countryLabel?.value || '', 60, existing?.country || 'International');
+      const occTitle = cleanText(row.occLabel?.value || '', 60);
+      const desc = cleanText(
+        row.desc?.value || '',
+        500,
+        existing?.bio || `${name} — ${occTitle || 'Culinary professional'} (${country}).`
+      );
+      const loc = inferCityCountryFromText(
+        `${country} ${desc}`,
+        country === 'International' ? 'Global Kitchen' : country,
+        country
+      );
+      const cuisines = inferCuisines(`${desc} ${occTitle} ${country}`, country);
+      const title = mapWikidataOccupationTitle(occTitle, desc);
+      const avatar = httpsImg || existing?.avatar || '';
 
       const chef: Chef = {
         id: chefId,
@@ -1891,11 +1944,11 @@ export async function fetchAllWikidataChefs(): Promise<{
         email: '',
         phone: '',
         currentWorkplace: `${loc.country} Culinary Scene`,
-        title: /pastry|baker|dessert/i.test(desc) ? 'Master Pastry Chef' : 'Notable Chef & Culinary Figure',
+        title,
         city: loc.city,
         country: loc.country,
-        avatar: httpsImg,
-        avatarLocked: true,
+        avatar,
+        avatarLocked: Boolean(avatar),
         cuisines,
         experienceYears: 18,
         verified: true,
@@ -1908,50 +1961,104 @@ export async function fetchAllWikidataChefs(): Promise<{
         skills: ['Culinary Arts', 'Signature Menu Creation', ...cuisines.slice(0, 2)],
         availability: 'International Gastronomy Directory',
         websiteUrl: row.item?.value,
-        followersCount: 850 + (idx % 600),
+        followersCount: avatar ? 850 + (idx % 600) : 420 + (idx % 380),
       };
-      chefs.push(chef);
+      chefMap.set(chefId, chef);
 
-      if (posts.length < 350) {
-        const createdAtMs = nowMs - (idx + 30) * 3_600_000;
-        posts.push({
-          id: `wikidata-post-${qid}`,
-          communityId: 'grp-photos',
-          communityName: 'c/kitchen-photos',
-          authorId: chefId,
-          authorName: name,
-          authorRole: chef.title,
-          authorWorkplace: chef.currentWorkplace,
-          authorExperienceYears: 18,
-          authorAvatar: httpsImg,
-          city: `${loc.city}, ${loc.country}`,
-          category: 'Photo',
-          title: `${name} — ${chef.title}`,
-          body: desc,
-          image: httpsImg,
-          externalUrl: row.item?.value,
-          sourceLabel: `Global Culinary Archive · ${name}`,
-          sourcePlatform: 'wikidata',
-          isExtracted: false,
-          isUserPost: false,
-          verifiedAuthor: true,
-          timestamp: formatRelativeTime(createdAtMs),
-          createdAtMs,
-          likes: 46 + (idx % 40),
-          views: 640 + (idx % 420),
-          likedByMe: false,
-          upvotes: 35 + (idx % 28),
-          userVote: 0,
-          savedByMe: false,
-          comments: [],
-        });
+      if (httpsImg && postMap.size < 1800) {
+        const postId = `wikidata-post-${qid}`;
+        if (!postMap.has(postId)) {
+          const createdAtMs = nowMs - (idx + 30) * 3_600_000;
+          postMap.set(postId, {
+            id: postId,
+            communityId: 'grp-photos',
+            communityName: 'c/kitchen-photos',
+            authorId: chefId,
+            authorName: name,
+            authorRole: title,
+            authorWorkplace: chef.currentWorkplace,
+            authorExperienceYears: 18,
+            authorAvatar: httpsImg,
+            city: `${loc.city}, ${loc.country}`,
+            category: 'Photo',
+            title: `${name} — ${title}`,
+            body: desc,
+            image: httpsImg,
+            externalUrl: row.item?.value,
+            sourceLabel: `Global Culinary Archive · ${name}`,
+            sourcePlatform: 'wikidata',
+            isExtracted: false,
+            isUserPost: false,
+            verifiedAuthor: true,
+            timestamp: formatRelativeTime(createdAtMs),
+            createdAtMs,
+            likes: 46 + (idx % 40),
+            views: 640 + (idx % 420),
+            likedByMe: false,
+            upvotes: 35 + (idx % 28),
+            userVote: 0,
+            savedByMe: false,
+            comments: [],
+          });
+        }
       }
     });
-  } catch {
-    // ignore wikidata timeout
+  };
+
+  // Pass 1: Fetch notable culinary pros WITH Wikimedia portraits (in paginated chunks of 2500)
+  for (let offset = 0; offset <= 7500; offset += 2500) {
+    const sparqlWithImg = `SELECT ?item ?itemLabel ?occLabel ?countryLabel ?image ?desc WHERE {
+      VALUES ?occ { ${occupations} }
+      ?item wdt:P31 wd:Q5; wdt:P106 ?occ; wdt:P18 ?image.
+      OPTIONAL { ?item wdt:P27 ?country. }
+      OPTIONAL { ?item schema:description ?desc. FILTER(LANG(?desc)="en") }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    } LIMIT 2500 OFFSET ${offset}`;
+    const rows = await queryWikidataBatch(sparqlWithImg);
+    if (rows.length === 0) break;
+    ingestRows(rows, true);
+    if (rows.length < 2500) break;
   }
 
-  return { chefs, posts };
+  // Pass 2: Paginate ALL remaining culinary pros per occupation (~21,000+ entries) using fast subquery pagination
+  const occupationQueries: Array<{ qid: string; fallbackTitle: string; maxOffsets: number }> = [
+    { qid: 'wd:Q3499072', fallbackTitle: 'Notable Chef & Culinary Figure', maxOffsets: 2 },
+    { qid: 'wd:Q156839', fallbackTitle: 'Professional Cook & Chef', maxOffsets: 3 },
+    { qid: 'wd:Q160131', fallbackTitle: 'Master Baker & Artisan Chef', maxOffsets: 2 },
+    { qid: 'wd:Q191493', fallbackTitle: 'Master Sommelier & Beverage Chef', maxOffsets: 1 },
+    { qid: 'wd:Q11569986', fallbackTitle: 'Master Pastry Chef & Executive Chef', maxOffsets: 7 },
+  ];
+  const batchLimit = 2200;
+  const maxBatches = options?.maxAllBatches ?? 16;
+  let batchesRun = 0;
+
+  for (const occ of occupationQueries) {
+    for (let b = 0; b < occ.maxOffsets && batchesRun < maxBatches; b++) {
+      batchesRun += 1;
+      const offset = b * batchLimit;
+      const sparqlAll = `SELECT ?item ?itemLabel ?countryLabel WHERE {
+        {
+          SELECT DISTINCT ?item WHERE {
+            ?item wdt:P31 wd:Q5; wdt:P106 ${occ.qid}.
+          } LIMIT ${batchLimit} OFFSET ${offset}
+        }
+        OPTIONAL { ?item wdt:P27 ?country. }
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
+      }`;
+      const rows = await queryWikidataBatch(sparqlAll);
+      if (rows.length === 0) break;
+      ingestRows(
+        rows.map((r) => ({ ...r, occLabel: { value: occ.fallbackTitle } })),
+        false
+      );
+      if (rows.length < Math.floor(batchLimit * 0.85)) break;
+    }
+  }
+
+  return {
+    chefs: Array.from(chefMap.values()),
+    posts: Array.from(postMap.values()),
+  };
 }
 
 // ============================================================================
@@ -2102,6 +2209,12 @@ export async function hydrateDirectorySourceChefOnDemand(chefId: string): Promis
 
 export async function syncNewDirectorySourcesAndWorks(options?: {
   miummiumPages?: number;
+  crawlMiummiumSitemaps?: boolean;
+  cozymealCities?: number;
+  cozymealChefs?: number;
+  cozymealRecipes?: number;
+  syncWikidata?: boolean;
+  wikidataBatches?: number;
 }): Promise<DirectorySourcesSyncCache> {
   initDirectorySourcesFromCache();
   if (syncPromise) return syncPromise;
@@ -2138,18 +2251,25 @@ export async function syncNewDirectorySourcesAndWorks(options?: {
           prevMiumC,
           prevMiumP,
           dirCache.miummiumListingCursor,
-          options?.miummiumPages ?? 90
+          options?.miummiumPages ?? 90,
+          options?.crawlMiummiumSitemaps ?? prevMiumC.length < 6500
         ).catch(() => ({ chefs: prevMiumC, posts: prevMiumP, nextCursor: dirCache.miummiumListingCursor })),
-        fetchAllCozymealChefsAndWorks(prevCozyC, prevCozyP, dirCache.cozymealCityCursor).catch(() => ({
+        fetchAllCozymealChefsAndWorks(prevCozyC, prevCozyP, dirCache.cozymealCityCursor, {
+          maxCities: options?.cozymealCities,
+          maxChefs: options?.cozymealChefs,
+          maxRecipes: options?.cozymealRecipes,
+        }).catch(() => ({
           chefs: prevCozyC,
           posts: prevCozyP,
           nextCityCursor: dirCache.cozymealCityCursor,
         })),
         fetchAllIuoamcJudges().catch(() => ({ chefs: prevIuoJudgeC, posts: prevIuoJudgeP })),
         fetchAllEcgExtraChefsAndWorks().catch(() => ({ chefs: prevEcgExtraC, posts: prevEcgExtraP })),
-        prevWikiC.length > 100
+        prevWikiC.length > 18000 && !options?.syncWikidata
           ? Promise.resolve({ chefs: prevWikiC, posts: prevWikiP })
-          : fetchAllWikidataChefs().catch(() => ({ chefs: prevWikiC, posts: prevWikiP })),
+          : fetchAllWikidataChefs(prevWikiC, prevWikiP, {
+              maxAllBatches: options?.wikidataBatches ?? 16,
+            }).catch(() => ({ chefs: prevWikiC, posts: prevWikiP })),
       ]);
 
       const substackChefs = substackRes.chefs.length > 0 ? substackRes.chefs : prevSubstackC;

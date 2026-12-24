@@ -39,6 +39,33 @@ export const GRONDA_SEARCH_SOURCES: ReadonlyArray<{
   },
 ];
 
+const GRONDA_EXTRA_COUNTRIES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'IT', label: 'Italy' },
+  { code: 'DE', label: 'Germany' },
+  { code: 'ES', label: 'Spain' },
+  { code: 'AT', label: 'Austria' },
+  { code: 'US', label: 'United States' },
+  { code: 'FR', label: 'France' },
+  { code: 'CH', label: 'Switzerland' },
+  { code: 'GB', label: 'United Kingdom' },
+  { code: 'NL', label: 'Netherlands' },
+  { code: 'BE', label: 'Belgium' },
+  { code: 'PT', label: 'Portugal' },
+  { code: 'AU', label: 'Australia' },
+  { code: 'CA', label: 'Canada' },
+  { code: 'BR', label: 'Brazil' },
+  { code: 'MX', label: 'Mexico' },
+  { code: 'SG', label: 'Singapore' },
+  { code: 'JP', label: 'Japan' },
+  { code: 'DK', label: 'Denmark' },
+  { code: 'SE', label: 'Sweden' },
+  { code: 'NO', label: 'Norway' },
+  { code: 'GR', label: 'Greece' },
+  { code: 'TR', label: 'Turkey' },
+  { code: 'SA', label: 'Saudi Arabia' },
+  { code: 'TH', label: 'Thailand' },
+];
+
 interface GrondaLocationFilter {
   place_id: string;
   description?: string;
@@ -564,6 +591,45 @@ async function fetchSearchChefsForLocation(source: (typeof GRONDA_SEARCH_SOURCES
     if (page * 50 >= (Number(json.total) || 0)) break;
   }
   return collected;
+}
+
+async function fetchGrondaChefsByCountryCode(
+  code: string,
+  label: string,
+  maxPages = 8
+): Promise<GrondaSearchChefRaw[]> {
+  const collected: GrondaSearchChefRaw[] = [];
+  const payload = { country_code: code, isCountry: true, description: label };
+  for (let page = 1; page <= maxPages; page++) {
+    const json = await postGrondaSearchPage(page, 100, payload);
+    if (!json) break;
+    const rows = Array.isArray(json.data) ? json.data : [];
+    if (rows.length === 0) break;
+    for (const r of rows) {
+      collected.push({ ...r, _region: label });
+    }
+    if (page * 100 >= (Number(json.total) || 0)) break;
+  }
+  return collected;
+}
+
+async function fetchGrondaSitemapUserSlugs(): Promise<string[]> {
+  try {
+    const res = await fetch('https://gronda.com/sitemaps/sitemap-users.xml', {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const slugs = new Set<string>();
+    for (const m of xml.matchAll(/<loc>https:\/\/gronda\.com\/@([^<\s?#]+)<\/loc>/gi)) {
+      const slug = m[1].trim();
+      if (slug) slugs.add(slug);
+    }
+    return Array.from(slugs);
+  } catch {
+    return [];
+  }
 }
 
 async function fetchSingleGrondaProfile(publicUrl: string): Promise<GrondaInitialUserRaw | null> {
@@ -1118,13 +1184,67 @@ export async function syncGrondaChefsAndFeeds(options?: {
       const searchBatches = await Promise.all(
         GRONDA_SEARCH_SOURCES.map((src) => fetchSearchChefsForLocation(src).catch(() => []))
       );
+      const extraCountryBatches = await runPool([...GRONDA_EXTRA_COUNTRIES], 6, (c) =>
+        fetchGrondaChefsByCountryCode(c.code, c.label, 8).catch(() => [] as GrondaSearchChefRaw[])
+      );
+      const sitemapSlugs = await fetchGrondaSitemapUserSlugs().catch(() => []);
 
       const dedupedSearchChefs = new Map<number, GrondaSearchChefRaw>();
-      for (const batch of searchBatches) {
+      for (const batch of [...searchBatches, ...extraCountryBatches]) {
         for (const row of batch) {
           const id = Number(row.user_id || row.id);
           if (!id || dedupedSearchChefs.has(id)) continue;
           dedupedSearchChefs.set(id, row);
+        }
+      }
+
+      // Include any cached/previously hydrated chefs from earlier runs
+      for (const [idKey, prevDetail] of Object.entries(grondaCache.profilesById)) {
+        const numId = Number(idKey);
+        if (numId && prevDetail && !dedupedSearchChefs.has(numId)) {
+          dedupedSearchChefs.set(numId, {
+            id: prevDetail.id,
+            user_id: prevDetail.id,
+            first_name: prevDetail.first_name,
+            last_name: prevDetail.last_name,
+            public_url: prevDetail.public_url,
+            profile_img: prevDetail.profile_img,
+            is_creator: prevDetail.is_creator,
+            is_pro: prevDetail.is_pro,
+            location_name: prevDetail.location_name,
+            storiesCount: prevDetail.stories_count,
+            stories: prevDetail.stories || [],
+          });
+        }
+      }
+
+      // Discover extra profile slugs from sitemap-users.xml not yet in profilesById/searchRows
+      const knownPublicUrls = new Set<string>();
+      for (const r of dedupedSearchChefs.values()) {
+        if (r.public_url) knownPublicUrls.add(r.public_url.toLowerCase());
+      }
+      const extraSlugs = sitemapSlugs
+        .filter((s) => !knownPublicUrls.has(s.toLowerCase()))
+        .slice(0, options?.forceFull ? 400 : 60);
+      if (extraSlugs.length > 0) {
+        const extraProfiles = await runPool(extraSlugs, 10, (s) => fetchSingleGrondaProfile(s));
+        for (const prof of extraProfiles) {
+          if (prof && prof.id && !dedupedSearchChefs.has(prof.id)) {
+            grondaCache.profilesById[String(prof.id)] = prof;
+            dedupedSearchChefs.set(prof.id, {
+              id: prof.id,
+              user_id: prof.id,
+              first_name: prof.first_name,
+              last_name: prof.last_name,
+              public_url: prof.public_url,
+              profile_img: prof.profile_img,
+              is_creator: prof.is_creator,
+              is_pro: prof.is_pro,
+              location_name: prof.location_name,
+              storiesCount: prof.stories_count,
+              stories: prof.stories || [],
+            });
+          }
         }
       }
 
