@@ -20,6 +20,7 @@ import {
   getSharedServerSecret,
   IS_SERVERLESS,
   resolveDataFilePath,
+  safeReadJsonSync,
   safeWriteJsonAtomicAsync,
   safeWriteJsonAtomicSync,
 } from './storagePaths.ts';
@@ -27,7 +28,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DB_FILE = resolveDataFilePath('chefs-db.json');
+const DB_FILE = resolveDataFilePath('chefs-db.json.gz');
 const FOLLOWS_FILE = resolveDataFilePath('chef-follows.json');
 const DELETED_CHEFS_FILE = resolveDataFilePath('deleted-chefs.json');
 
@@ -1003,25 +1004,16 @@ export function getDeletedChefIds(): Set<string> {
 }
 
 function ensureDbInitialized(): Chef[] {
-  if (!fs.existsSync(DB_FILE)) {
-    safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
-    return [...SEED_CHEFS];
-  }
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      const { cleaned, changed } = sanitizeLoadedChefs(parsed as Chef[]);
-      const withoutDeleted = cleaned.filter(
-        (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
-      );
-      if (changed || withoutDeleted.length !== cleaned.length) {
-        safeWriteJsonAtomicSync(DB_FILE, withoutDeleted);
-      }
-      return withoutDeleted;
+  const parsed = safeReadJsonSync<unknown>(DB_FILE);
+  if (Array.isArray(parsed)) {
+    const { cleaned, changed } = sanitizeLoadedChefs(parsed as Chef[]);
+    const withoutDeleted = cleaned.filter(
+      (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
+    );
+    if (changed || withoutDeleted.length !== cleaned.length) {
+      safeWriteJsonAtomicSync(DB_FILE, withoutDeleted);
     }
-  } catch {
-    // Fallback to empty real-only DB if file was corrupted
+    return withoutDeleted;
   }
   safeWriteJsonAtomicSync(DB_FILE, SEED_CHEFS);
   return [...SEED_CHEFS];

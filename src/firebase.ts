@@ -134,6 +134,21 @@ let isPageExiting = false;
 let networkPaused = false;
 let connectionTestSucceeded = false;
 
+function isFirestoreOfflineError(error: unknown): boolean {
+  const msg =
+    error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code).toLowerCase()
+      : '';
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network error')
+  );
+}
+
 export async function pauseFirestoreNetwork(): Promise<void> {
   if (networkPaused) return;
   networkPaused = true;
@@ -237,23 +252,14 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
     connectionTestSucceeded = true;
   } catch (error) {
-    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    const code =
-      error && typeof error === 'object' && 'code' in error
-        ? String((error as { code?: unknown }).code).toLowerCase()
-        : '';
-    const isTransientOffline =
-      msg.includes('client is offline') ||
-      msg.includes('unavailable') ||
-      code === 'unavailable';
+    const isTransientOffline = isFirestoreOfflineError(error);
     if (!isTransientOffline) {
       // Reaching Firestore and receiving permission-denied confirms healthy connectivity
       connectionTestSucceeded = true;
       return;
     }
-    // REST already confirmed project/database config is valid; cycle network quietly if still online
-    if (!isPageExiting && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-      await pauseFirestoreNetwork();
+    // REST already confirmed project/database config is valid; ensure network is enabled without disabling active queries
+    if (!isPageExiting && networkPaused && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       await resumeFirestoreNetwork();
     }
   }
@@ -279,8 +285,16 @@ function attachNetworkLifecycleListeners() {
   window.addEventListener('pagehide', handleExit);
   window.addEventListener('beforeunload', handleExit);
   window.addEventListener('online', handleResume);
+  window.addEventListener('focus', handleResume);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleResume();
+      }
+    });
+  }
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted || networkPaused) {
+    if (e.persisted || networkPaused || isPageExiting) {
       handleResume();
     }
   });
@@ -2347,6 +2361,7 @@ export function subscribeDirectMessagesFromFirestore(params: {
   );
 
   const onErr = (err: unknown) => {
+    if (isFirestoreOfflineError(err)) return;
     try {
       handleFirestoreError(err, OperationType.LIST, path);
     } catch {
@@ -2446,6 +2461,7 @@ export function subscribeFeedBroadcastsFromFirestore(params: {
       params.onNewBroadcasts(items);
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       try {
         handleFirestoreError(err, OperationType.LIST, path);
       } catch {
@@ -2696,6 +2712,7 @@ export function subscribeActiveStoriesFromFirestore(
       onStories(active);
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       try {
         handleFirestoreError(err, OperationType.LIST, path);
       } catch {
@@ -2714,6 +2731,13 @@ export async function updateChefPresenceInFirestore(
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
+  if (
+    isPageExiting ||
+    networkPaused ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  ) {
+    return;
+  }
 
   const nowMs = Date.now();
   // Throttle duplicate online heartbeats to at most once every 20s unless online status flipped
@@ -2762,6 +2786,10 @@ export async function updateChefPresenceInFirestore(
       updatedAt: serverTimestamp(),
     });
   } catch (err: unknown) {
+    if (isFirestoreOfflineError(err)) {
+      lastPresenceWriteState = null;
+      return;
+    }
     const code =
       err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
     if (code === 'not-found' || code === 'permission-denied') {
@@ -2773,6 +2801,10 @@ export async function updateChefPresenceInFirestore(
           return;
         }
       } catch (retryErr) {
+        if (isFirestoreOfflineError(retryErr)) {
+          lastPresenceWriteState = null;
+          return;
+        }
         try {
           handleFirestoreError(retryErr, OperationType.WRITE, path);
         } catch {
@@ -2825,6 +2857,7 @@ export function subscribeChefPresenceFromFirestore(
       onPresence(map);
     },
     (err) => {
+      if (isFirestoreOfflineError(err)) return;
       try {
         handleFirestoreError(err, OperationType.LIST, path);
       } catch {

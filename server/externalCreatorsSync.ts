@@ -2,10 +2,10 @@ import fs from 'fs';
 import type { Chef, CommunityPost } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { isChefDeletedTombstone, upsertSyncedChefsInDb } from './chefStore.ts';
-import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
+import { resolveDataFilePath, safeReadJsonSync, safeWriteJsonAtomicSync } from './storagePaths.ts';
 import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
-const EXTERNAL_CREATORS_CACHE_FILE = resolveDataFilePath('external-creators-sync.json');
+const EXTERNAL_CREATORS_CACHE_FILE = resolveDataFilePath('external-creators-sync.json.gz');
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -3724,12 +3724,10 @@ function pushActiveStoriesFromExternalCreators(chefs: Chef[], posts: CommunityPo
 export function initExternalCreatorsFromCache(): ExternalCreatorsSyncCache {
   if (cacheLoadedFromDisk) return creatorsCache;
   cacheLoadedFromDisk = true;
-  if (!fs.existsSync(EXTERNAL_CREATORS_CACHE_FILE)) return creatorsCache;
 
   try {
-    const raw = fs.readFileSync(EXTERNAL_CREATORS_CACHE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<ExternalCreatorsSyncCache>;
-    if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
+    const parsed = safeReadJsonSync<Partial<ExternalCreatorsSyncCache>>(EXTERNAL_CREATORS_CACHE_FILE);
+    if (parsed && Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
       const activeChefs = parsed.chefs.filter(
         (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
       );

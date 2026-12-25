@@ -4,10 +4,10 @@ import zlib from 'zlib';
 import type { Chef, CommunityPost } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { isChefDeletedTombstone, upsertSyncedChefsInDb } from './chefStore.ts';
-import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
+import { resolveDataFilePath, safeReadJsonSync, safeWriteJsonAtomicSync } from './storagePaths.ts';
 import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
-const DIRECTORY_SOURCES_CACHE_FILE = resolveDataFilePath('directory-sources-sync.json');
+const DIRECTORY_SOURCES_CACHE_FILE = resolveDataFilePath('directory-sources-sync.json.gz');
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -2103,12 +2103,10 @@ function pushStoriesFromDirectorySources(chefs: Chef[], posts: CommunityPost[]) 
 export function initDirectorySourcesFromCache(): DirectorySourcesSyncCache {
   if (cacheLoaded) return dirCache;
   cacheLoaded = true;
-  if (!fs.existsSync(DIRECTORY_SOURCES_CACHE_FILE)) return dirCache;
 
   try {
-    const raw = fs.readFileSync(DIRECTORY_SOURCES_CACHE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<DirectorySourcesSyncCache>;
-    if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
+    const parsed = safeReadJsonSync<Partial<DirectorySourcesSyncCache>>(DIRECTORY_SOURCES_CACHE_FILE);
+    if (parsed && Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
       const activeChefs = parsed.chefs.filter(
         (c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid)
       );

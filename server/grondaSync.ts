@@ -3,10 +3,10 @@ import type { Chef, CommunityPost } from '../src/types.ts';
 import { upgradeImageUrlToHd } from '../src/utils/hdImageUrl.ts';
 import { computeChefProfileCompleteness } from '../src/utils/profileCompleteness.ts';
 import { isChefDeletedTombstone, upsertSyncedChefsInDb } from './chefStore.ts';
-import { resolveDataFilePath, safeWriteJsonAtomicSync } from './storagePaths.ts';
+import { resolveDataFilePath, safeReadJsonSync, safeWriteJsonAtomicSync } from './storagePaths.ts';
 import { STORY_TTL_MS, syncExternalStoriesIntoDb } from './storiesStore.ts';
 
-const GRONDA_CACHE_FILE = resolveDataFilePath('gronda-sync.json');
+const GRONDA_CACHE_FILE = resolveDataFilePath('gronda-sync.json.gz');
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -1039,11 +1039,9 @@ function stripGrondaPublicBrandingFromPost(post: CommunityPost): { post: Communi
 export function initGrondaFromCache(): GrondaSyncCache {
   if (cacheLoadedFromDisk) return grondaCache;
   cacheLoadedFromDisk = true;
-  if (!fs.existsSync(GRONDA_CACHE_FILE)) return grondaCache;
   try {
-    const raw = fs.readFileSync(GRONDA_CACHE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<GrondaSyncCache>;
-    if (Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
+    const parsed = safeReadJsonSync<Partial<GrondaSyncCache>>(GRONDA_CACHE_FILE);
+    if (parsed && Array.isArray(parsed.chefs) && parsed.chefs.length > 0) {
       let cacheMutated = false;
       const sanitizedChefs = parsed.chefs
         .filter((c) => !isChefDeletedTombstone(c.id, c.email, c.firebaseUid))
